@@ -3043,10 +3043,14 @@ fn tv_detail_error(err: TvAuthedError) -> String {
     }
 }
 
-/// The text of a TV text object, or `None` when it has none. Text made only
-/// of blank fillers is there, just empty, so a song titled that way still
-/// gets a row.
+/// The text of a TV text object, or `None` when it shows nothing.
 fn parse_tv_text(value: &serde_json::Value) -> Option<String> {
+    parse_tv_title(value).filter(|text| !text.is_empty())
+}
+
+/// Like [`parse_tv_text`], but text made only of blank fillers is there,
+/// just empty, so a song titled that way still gets a row.
+fn parse_tv_title(value: &serde_json::Value) -> Option<String> {
     if let Some(simple) = value.get("simpleText").and_then(|v| v.as_str()) {
         let t = simple.trim();
         return (!t.is_empty()).then(|| shown(t.to_string()));
@@ -3081,7 +3085,7 @@ fn parse_tv_lines(lines: Option<&serde_json::Value>) -> String {
             else {
                 continue;
             };
-            if matches!(text.as_str(), "•" | "·" | "-") || text.is_empty() {
+            if matches!(text.as_str(), "•" | "·" | "-") {
                 continue;
             }
             parts.push(text);
@@ -3432,7 +3436,7 @@ fn parse_tv_tiles(
         let meta = tile
             .get("metadata")
             .and_then(|m| m.get("tileMetadataRenderer"));
-        let Some(title) = meta.and_then(|m| m.get("title")).and_then(parse_tv_text) else {
+        let Some(title) = meta.and_then(|m| m.get("title")).and_then(parse_tv_title) else {
             continue;
         };
         if !seen.insert(id.to_string()) {
@@ -3661,7 +3665,7 @@ fn parse_tv_track_tiles(root: &serde_json::Value) -> Vec<TrackRow> {
         let meta = tile
             .get("metadata")
             .and_then(|m| m.get("tileMetadataRenderer"));
-        let Some(title) = meta.and_then(|m| m.get("title")).and_then(parse_tv_text) else {
+        let Some(title) = meta.and_then(|m| m.get("title")).and_then(parse_tv_title) else {
             continue;
         };
         let subtitle = parse_tv_lines(meta.and_then(|m| m.get("lines")));
@@ -3680,7 +3684,6 @@ fn parse_tv_track_tiles(root: &serde_json::Value) -> Vec<TrackRow> {
                     o.get("thumbnailOverlayTimeStatusRenderer")
                         .and_then(|r| r.get("text"))
                         .and_then(parse_tv_text)
-                        .filter(|text| !text.is_empty())
                 })
             });
         let duration_secs = length.as_deref().and_then(parse_tv_duration_secs);
@@ -3744,7 +3747,7 @@ fn parse_tv_playlist_detail(id: &str, json: &serde_json::Value) -> Option<Playli
             return None;
         }
     }
-    let title = header_title.filter(|t| !t.is_empty()).unwrap_or_else(|| {
+    let title = header_title.unwrap_or_else(|| {
         if id == "VLLM" {
             "Liked Music".to_string()
         } else {
@@ -4015,20 +4018,18 @@ fn artist_refs(
     });
     artists
         .into_iter()
+        .map(|ar| (shown(ar.name), ar.id))
         .enumerate()
-        .filter(|(_, ar)| !ar.name.is_empty())
-        .map(|(i, ar)| {
-            let id = ar.id.filter(|id| !id.is_empty()).or_else(|| {
+        .filter(|(_, (name, _))| !name.is_empty())
+        .map(|(i, (name, id))| {
+            let id = id.filter(|id| !id.is_empty()).or_else(|| {
                 if i == 0 && !fallback_taken {
                     fallback_id.clone()
                 } else {
                     None
                 }
             });
-            ArtistRef {
-                id,
-                name: shown(ar.name),
-            }
+            ArtistRef { id, name }
         })
         .collect()
 }
@@ -4095,6 +4096,7 @@ fn album_detail(a: MusicAlbum) -> AlbumDetail {
             id: ar.id,
             name: shown(ar.name),
         })
+        .filter(|ar| !ar.name.is_empty())
         .collect();
     let tracks = a
         .tracks
@@ -4432,10 +4434,11 @@ mod tests {
 
         let runs = serde_json::json!({ "runs": [{ "text": blank }] });
         assert_eq!(
-            parse_tv_text(&runs).as_deref(),
+            parse_tv_title(&runs).as_deref(),
             Some(""),
             "kept, so the song keeps its row"
         );
+        assert_eq!(parse_tv_text(&runs), None, "elsewhere it is no text");
         assert_eq!(
             dotted([Some(blank.as_str()), Some("13M"), Some("4mo ago")]),
             "13M · 4mo ago"
