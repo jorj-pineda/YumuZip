@@ -7,27 +7,49 @@
 use eframe::egui::{self, Color32, CornerRadius, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 
-/// Which appearance the user picked.
+/// Which appearance the user picked, saved by name in settings.json.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
     #[default]
     Dark,
+    /// Dark grey rather than near black.
+    Graphite,
+    /// Deep violet, with a purple accent.
+    Purple,
     Light,
+    /// Light with a lilac-grey tint and a purple accent.
+    Lilac,
 }
 
 impl ThemeMode {
-    pub fn toggle(self) -> Self {
+    /// Every theme, in the order the Settings menu lists them.
+    pub const ALL: [ThemeMode; 5] = [
+        ThemeMode::Dark,
+        ThemeMode::Graphite,
+        ThemeMode::Purple,
+        ThemeMode::Light,
+        ThemeMode::Lilac,
+    ];
+
+    /// What the Settings menu calls it.
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Dark => Self::Light,
-            Self::Light => Self::Dark,
+            Self::Dark => "Dark theme",
+            Self::Graphite => "Graphite theme",
+            Self::Purple => "Purple theme",
+            Self::Light => "Light theme",
+            Self::Lilac => "Lilac theme",
         }
     }
 
     pub fn palette(self) -> Palette {
         match self {
             Self::Dark => Palette::dark(),
+            Self::Graphite => Palette::graphite(),
+            Self::Purple => Palette::purple(),
             Self::Light => Palette::light(),
+            Self::Lilac => Palette::lilac(),
         }
     }
 }
@@ -95,6 +117,66 @@ impl Palette {
             on_accent: Color32::WHITE,
             accent_text: Color32::from_rgb(0xb0, 0x12, 0x2c),
             danger: Color32::from_rgb(0x8a, 0x50, 0x00),
+            shadow: Color32::from_black_alpha(50),
+        }
+    }
+
+    /// Dark grey: the dark theme's layout a few steps lighter, red accent.
+    pub fn graphite() -> Self {
+        Self {
+            dark: true,
+            window: Color32::from_rgb(0x1e, 0x1e, 0x21),
+            panel: Color32::from_rgb(0x26, 0x26, 0x29),
+            surface: Color32::from_rgb(0x30, 0x30, 0x34),
+            surface_hover: Color32::from_rgb(0x3a, 0x3a, 0x3e),
+            surface_active: Color32::from_rgb(0x44, 0x44, 0x49),
+            outline: Color32::from_rgb(0x3c, 0x3c, 0x41),
+            text: Color32::from_rgb(0xf4, 0xf4, 0xf5),
+            secondary: Color32::from_rgb(0xc0, 0xc0, 0xc6),
+            accent: Color32::from_rgb(0xd4, 0x2a, 0x40),
+            on_accent: Color32::WHITE,
+            accent_text: Color32::from_rgb(0xff, 0x9a, 0xa6),
+            danger: Color32::from_rgb(0xf2, 0xb8, 0x5c),
+            shadow: Color32::from_black_alpha(140),
+        }
+    }
+
+    /// Deep violet backgrounds with a purple accent.
+    pub fn purple() -> Self {
+        Self {
+            dark: true,
+            window: Color32::from_rgb(0x13, 0x0e, 0x1c),
+            panel: Color32::from_rgb(0x1b, 0x14, 0x27),
+            surface: Color32::from_rgb(0x25, 0x1b, 0x34),
+            surface_hover: Color32::from_rgb(0x30, 0x24, 0x42),
+            surface_active: Color32::from_rgb(0x3a, 0x2c, 0x4f),
+            outline: Color32::from_rgb(0x34, 0x28, 0x47),
+            text: Color32::from_rgb(0xf6, 0xf2, 0xfb),
+            secondary: Color32::from_rgb(0xbf, 0xb3, 0xd3),
+            accent: Color32::from_rgb(0x8b, 0x4c, 0xe0),
+            on_accent: Color32::WHITE,
+            accent_text: Color32::from_rgb(0xcd, 0xa8, 0xff),
+            danger: Color32::from_rgb(0xf2, 0xb8, 0x5c),
+            shadow: Color32::from_black_alpha(150),
+        }
+    }
+
+    /// Light with a lilac-grey tint and a purple accent.
+    pub fn lilac() -> Self {
+        Self {
+            dark: false,
+            window: Color32::from_rgb(0xf3, 0xf1, 0xf7),
+            panel: Color32::from_rgb(0xfb, 0xfa, 0xfd),
+            surface: Color32::from_rgb(0xe9, 0xe5, 0xf0),
+            surface_hover: Color32::from_rgb(0xdf, 0xda, 0xe9),
+            surface_active: Color32::from_rgb(0xd3, 0xcd, 0xe0),
+            outline: Color32::from_rgb(0xd0, 0xc9, 0xde),
+            text: Color32::from_rgb(0x1a, 0x16, 0x22),
+            secondary: Color32::from_rgb(0x4b, 0x44, 0x58),
+            accent: Color32::from_rgb(0x74, 0x38, 0xc4),
+            on_accent: Color32::WHITE,
+            accent_text: Color32::from_rgb(0x62, 0x2a, 0xae),
+            danger: Color32::from_rgb(0x75, 0x44, 0x00),
             shadow: Color32::from_black_alpha(50),
         }
     }
@@ -210,7 +292,7 @@ mod tests {
 
     #[test]
     fn text_is_readable_on_every_background_in_dark_and_light() {
-        for p in [Palette::dark(), Palette::light()] {
+        for p in ThemeMode::ALL.map(ThemeMode::palette) {
             for background in [
                 p.window,
                 p.panel,
@@ -220,23 +302,19 @@ mod tests {
             ] {
                 assert!(
                     contrast(p.text, background) >= 7.0,
-                    "dark={} bg={background:?}",
-                    p.dark
+                    "{p:?} bg={background:?}",
                 );
                 assert!(
                     contrast(p.secondary, background) >= 4.5,
-                    "dark={} bg={background:?}",
-                    p.dark
+                    "{p:?} bg={background:?}",
                 );
                 assert!(
                     contrast(p.accent_text, background) >= 4.5,
-                    "dark={} bg={background:?}",
-                    p.dark
+                    "{p:?} bg={background:?}",
                 );
                 assert!(
                     contrast(p.danger, background) >= 4.5,
-                    "dark={} bg={background:?}",
-                    p.dark
+                    "{p:?} bg={background:?}",
                 );
             }
             // Text on a red button, and the red itself against the window.
@@ -250,7 +328,10 @@ mod tests {
         let ctx = egui::Context::default();
         for (palette, system_theme) in [
             (Palette::dark(), egui::Theme::Light),
+            (Palette::graphite(), egui::Theme::Light),
+            (Palette::purple(), egui::Theme::Light),
             (Palette::light(), egui::Theme::Dark),
+            (Palette::lilac(), egui::Theme::Dark),
         ] {
             apply(&ctx, &palette);
             let input = egui::RawInput {

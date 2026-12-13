@@ -24,6 +24,9 @@ fn default_autoplay() -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// A theme this version does not know (saved by a newer one) reads as
+    /// the default rather than discarding the other settings.
+    #[serde(deserialize_with = "theme_or_default")]
     pub theme: ThemeMode,
     /// Remembered listening volume from `0.0` to `1.0`.
     #[serde(default = "default_volume")]
@@ -34,6 +37,11 @@ pub struct Settings {
     /// Whether a radio of the last song carries on when the queue ends.
     #[serde(default = "default_autoplay")]
     pub autoplay: bool,
+}
+
+fn theme_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<ThemeMode, D::Error> {
+    let value = serde_json::Value::deserialize(value)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 impl Default for Settings {
@@ -115,6 +123,25 @@ mod tests {
         let loaded = Settings::load_from(&dir.path("settings.json"));
         assert_eq!(loaded, Settings::default());
         assert_eq!(loaded.theme, ThemeMode::Dark);
+    }
+
+    #[test]
+    fn every_theme_round_trips_and_an_unknown_one_keeps_the_rest() {
+        let dir = TestDir::new("themes");
+        let path = dir.path("settings.json");
+        for theme in ThemeMode::ALL {
+            let saved = Settings {
+                theme,
+                ..Settings::default()
+            };
+            saved.save_to(&path).unwrap();
+            assert_eq!(Settings::load_from(&path), saved);
+        }
+        fs::write(&path, r#"{"theme": "sepia", "volume": 0.4, "muted": true}"#).unwrap();
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.theme, ThemeMode::Dark);
+        assert_eq!(loaded.volume, 0.4);
+        assert!(loaded.muted);
     }
 
     #[test]

@@ -264,8 +264,8 @@ pub enum Action {
     RemoveFromQueue(u64),
     /// Clear all tracks scheduled after the currently playing song.
     ClearUpNext,
-    /// Switch between dark and light themes.
-    ToggleTheme,
+    /// Switch to a theme from the Settings menu.
+    SetTheme(crate::theme::ThemeMode),
     /// Close the app window (Cmd/Ctrl+W or Cmd/Ctrl+Q).
     CloseWindow,
     /// Fetch and decode a visible cover thumbnail off the UI thread.

@@ -1331,8 +1331,8 @@ impl App {
                     self.sync_player_next();
                 }
             }
-            Action::ToggleTheme => {
-                self.theme = self.theme.toggle();
+            Action::SetTheme(theme) => {
+                self.theme = theme;
                 self.palette = self.theme.palette();
                 self.theme_dirty = true;
                 self.volume_dirty = false;
@@ -4630,7 +4630,11 @@ mod tests {
         );
         draw(&mut app, vec![key(egui::Key::Enter)]);
         let tree = draw(&mut app, vec![]);
-        assert_eq!(focused_label(&tree).as_deref(), Some("Light theme"));
+        assert_eq!(
+            focused_label(&tree).as_deref(),
+            Some("Dark theme"),
+            "opening the menu focuses the theme in use"
+        );
         let (_, open) = node(&tree, "Settings").expect("Settings is shown");
         assert_eq!(open.is_expanded(), Some(true));
 
@@ -4645,20 +4649,23 @@ mod tests {
         let (_, closed) = node(&tree, "Settings").expect("Settings is shown");
         assert_eq!(closed.is_expanded(), Some(false));
 
-        // Choosing an item with Enter applies it and closes the menu, with
-        // focus back on Settings.
-        let theme_before = app.theme;
+        // Tab moves to the next theme; Enter applies it and closes the menu,
+        // with focus back on Settings.
         draw(&mut app, vec![key(egui::Key::Enter)]);
         let tree = draw(&mut app, vec![]);
-        assert_eq!(focused_label(&tree).as_deref(), Some("Light theme"));
+        assert_eq!(focused_label(&tree).as_deref(), Some("Dark theme"));
+        draw(&mut app, vec![key(egui::Key::Tab)]);
+        let tree = draw(&mut app, vec![]);
+        assert_eq!(focused_label(&tree).as_deref(), Some("Graphite theme"));
         draw(&mut app, vec![key(egui::Key::Enter)]);
         let tree = draw(&mut app, vec![]);
-        assert_ne!(
-            app.theme, theme_before,
-            "Enter on the item toggles the theme"
+        assert_eq!(
+            app.theme,
+            ThemeMode::Graphite,
+            "Enter applies the focused theme"
         );
         assert!(
-            node(&tree, "Dark theme").is_none() && node(&tree, "Light theme").is_none(),
+            node(&tree, "Dark theme").is_none() && node(&tree, "Graphite theme").is_none(),
             "choosing an item closes the menu"
         );
         assert_eq!(focused_label(&tree).as_deref(), Some("Settings"));
@@ -5442,7 +5449,7 @@ mod tests {
         );
         assert_ne!(app.theme, theme_before_carried_click);
         // Restore dark theme so the next test finds "Light theme".
-        app.apply(Action::ToggleTheme);
+        app.apply(Action::SetTheme(ThemeMode::Dark));
         draw(&mut app, vec![]);
 
         // With the Library button focused on Home, an AccessKit click on the
@@ -6752,10 +6759,10 @@ mod tests {
             let mut app =
                 App::with_settings(backend, PlayerController::noop(loaded.volume), loaded);
             assert_eq!(app.theme, ThemeMode::Dark);
-            // Rapid toggles coalesce off the UI thread and persist the final choice.
-            app.apply(Action::ToggleTheme);
-            app.apply(Action::ToggleTheme);
-            app.apply(Action::ToggleTheme);
+            // Rapid theme changes coalesce off the UI thread and persist the final choice.
+            app.apply(Action::SetTheme(ThemeMode::Light));
+            app.apply(Action::SetTheme(ThemeMode::Dark));
+            app.apply(Action::SetTheme(ThemeMode::Light));
             assert_eq!(app.theme, ThemeMode::Light);
             // Dropping App flushes the pending atomic write before exit.
         }

@@ -340,8 +340,8 @@ pub fn settings_menu_id() -> egui::Id {
 }
 
 /// The Settings button at the foot of the sidebar and the menu it opens
-/// upward: the theme, then the account with Sign out. Opening it moves focus
-/// to its first item; closing it (Escape, or choosing an item) gives focus
+/// upward: the themes, then the account with Sign out. Opening it moves focus
+/// to the theme in use; closing it (Escape, or choosing an item) gives focus
 /// back to the button, and the button tells screen readers whether the menu
 /// is expanded.
 fn draw_settings_menu(
@@ -370,20 +370,24 @@ fn draw_settings_menu(
         .show(|ui| {
             ui.set_min_width(width.max(180.0) - 16.0);
             let mut items = Vec::new();
-            let theme_label = match theme {
-                ThemeMode::Dark => "Light theme",
-                ThemeMode::Light => "Dark theme",
-            };
-            let theme_button = ui.button(theme_label);
-            if !was_open {
-                theme_button.request_focus();
-            }
-            items.push(theme_button.id);
-            // Choosing an item closes the menu whichever way it was chosen;
-            // egui closes menus by itself only on pointer clicks.
-            if super::clicked(&theme_button) {
-                actions.push(Action::ToggleTheme);
-                egui::Popup::close_id(ui.ctx(), menu_id);
+            for choice in ThemeMode::ALL {
+                let button = ui.add(
+                    egui::Button::selectable(choice == theme, choice.label())
+                        .min_size(egui::vec2(ui.available_width(), 0.0)),
+                );
+                // Opening the menu puts focus on the theme in use.
+                if !was_open && choice == theme {
+                    button.request_focus();
+                }
+                items.push(button.id);
+                // Choosing an item closes the menu whichever way it was
+                // chosen; egui closes menus by itself only on pointer clicks.
+                if super::clicked(&button) {
+                    if choice != theme {
+                        actions.push(Action::SetTheme(choice));
+                    }
+                    egui::Popup::close_id(ui.ctx(), menu_id);
+                }
             }
             ui.separator();
             let account = match &auth.status {
