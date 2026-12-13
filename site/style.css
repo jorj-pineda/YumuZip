@@ -24,7 +24,7 @@ body, h1, h2, h3, p, figure, fieldset { margin: 0 }
 a { color: inherit; text-decoration: none }
 a:hover, summary:hover { color: var(--red) }
 :focus-visible, label:has(:focus-visible) { outline: 3px solid #ffa9b4; outline-offset: 4px }
-header, footer, .brand, nav, .actions, .primary, .github, .label, .signal {
+header, footer, .brand, nav, .actions, .github, .label, .signal {
   display: flex;
   align-items: center;
 }
@@ -47,10 +47,11 @@ h1 { font-size: clamp(60px, 7.55vw, 108px); margin: 25px 0; letter-spacing: -.07
 em { color: var(--red); font-style: normal }
 .lead { text-wrap: pretty; font-size: clamp(17px,1.42vw,21px); max-width: 37ch; letter-spacing: -.02em; color: #c8c6ce }
 .actions { gap: 12px; margin: 32px 0 19px; flex-wrap: wrap; font-size: 15px }
-.primary { padding: 14px 22px; line-height: 24px }
-.primary { color: white; background: #d5203b; gap: 18px }
-.primary:hover { background: #be1834; color: white }
-.primary span { font-size: 20px }
+.primary {
+  padding: 14px 22px; border: 0; font: inherit; font-weight: 600; line-height: 24px;
+  color: white; background: #d5203b; opacity: 1;
+}
+.platforms a { text-decoration: underline; text-underline-offset: 3px }
 .platforms { font-size: 13px; color: #bcbac5 }
 figure { min-width: 0; position: relative; isolation: isolate }
 .record {
