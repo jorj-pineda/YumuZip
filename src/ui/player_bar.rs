@@ -551,7 +551,22 @@ pub(super) fn draw_center_controls(
 
     let row_width = ui.available_width();
     let (row_rect, _) = ui.allocate_exact_size(vec2(row_width, 16.0), Sense::hover());
-    let clock_width = 40.0_f32.min(row_width * 0.25);
+    // Both clocks get the width of the longer one, measured, so "2:25:08"
+    // on a long track is not cut to "2:25:" and the bar stays centred.
+    let longest = [total_text.clone(), backend::length(displayed_secs as u32)]
+        .into_iter()
+        .max_by_key(|text| text.chars().count())
+        .unwrap_or_default();
+    let clock_text_width = egui::WidgetText::from(RichText::new(longest).small().monospace())
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Small,
+        )
+        .size()
+        .x;
+    let clock_width = clock_text_width.ceil().max(40.0).min(row_width * 0.25);
     let gap = 8.0;
     let bar_left = row_rect.left() + clock_width + gap;
     let bar_right = (row_rect.right() - clock_width - gap).max(bar_left + 20.0);
