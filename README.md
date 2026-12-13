@@ -1,37 +1,68 @@
-# Yumu
+<p align="center">
+  <img src="assets/app-icon.svg" width="128" height="128" alt="YumuZip logo">
+</p>
 
-A small, fast, native desktop client for YouTube Music.
+<h1 align="center">YumuZip</h1>
 
-The YouTube Music website is slow and heavy, and the desktop apps that exist
-mostly wrap it in a browser. Yumu is a real native app written in Rust, in the
-spirit of [Spotifast](https://github.com/crmne/spotifast): low memory, near
-idle CPU, and an interface built for listening.
+<p align="center">
+  <strong>Less RAM. More jam.</strong>
+</p>
 
-> **Status: early prototype.** The app window has its layout but does not
-> search or play yet. Searching and playing work from the command line.
+<p align="center">
+  Experience YouTube Music at native speed with a lightweight desktop client built in Rust.
+</p>
 
-## Try the prototype
+YumuZip runs on Windows, macOS and Linux. It draws its own interface with
+[egui](https://github.com/emilk/egui) and preloads the next song so you can
+skip ahead without waiting for a new stream to start. There's no embedded
+browser, Electron or telemetry.
 
-You need Rust and `yt-dlp` (`brew install yt-dlp` on macOS, which also
-installs the Deno runtime yt-dlp needs).
+## What you can do
+
+- Get suggestions as you type and search songs, artists, albums and playlists.
+- Open the queue beside the page you're browsing, start a radio station
+  from a song or let autoplay pick what comes next.
+- Like a track, save it to a playlist and revisit your library.
+- Read lyrics when available or switch to the Mini player with
+  `Ctrl+Shift+M` (`Cmd+Shift+M` on macOS).
+
+You can search and browse without signing in. **Playback in the app requires
+YouTube Music Premium.**
+
+## Run from source
+
+YumuZip is in early development. The window still says **Yumu** and the
+executable is `yumu`.
+
+Install [Rust](https://rustup.rs/) 1.95 or newer and Git. On Windows, install
+the Visual Studio C++ build tools with the Windows SDK. On macOS, install
+the Xcode Command Line Tools. On Ubuntu, install the build dependencies
+with `sudo apt install build-essential pkg-config libasound2-dev`.
 
 ```sh
-cargo run --release                   # the app window
-cargo run --release -- "artist song"  # search and play in the terminal
+git clone https://github.com/jorj-pineda/YumuZip.git
+cd YumuZip
+cargo run --release --locked
 ```
+
+On first launch, the app downloads and verifies yt-dlp and Deno for playback.
+Choose **Sign in** in the sidebar and follow the device-code instructions.
+Then double-click a song to play it and queue the results that follow.
+
+For the command-line prototype, run `cargo run --release --locked -- "artist song"`
+to search and play the top results in the terminal.
 
 ## Contributing
 
-Bug reports and focused fixes are welcome. Please read
-[CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Found a bug? [Search existing issues](https://github.com/jorj-pineda/YumuZip/issues)
+or share the steps to reproduce it. The [contributor guide](CONTRIBUTING.md)
+covers setup, testing and how to propose a change.
 
-## Credits
+## Credits and license
 
-Yumu builds on [Spotifast](https://github.com/crmne/spotifast) and takes ideas
-from [Kaset](https://github.com/sozercan/kaset). See
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+YumuZip builds on [Spotifast](https://github.com/crmne/spotifast) and takes
+inspiration from [Kaset](https://github.com/sozercan/kaset).
+See the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
-## License
-
-[MIT](LICENSE). Yumu is an unofficial client. It is not affiliated with,
-endorsed by or sponsored by Google or YouTube.
+YumuZip is an independent project. It is not affiliated with, endorsed by
+or sponsored by Google or YouTube.
