@@ -56,8 +56,9 @@ fn main() {
 
 /// Gives the terminal player the terminal it was started from. A Windows
 /// window program gets no console, so started straight from cmd or
-/// PowerShell its output would go nowhere. Started through `cargo run`, or
-/// with its output redirected, it already has handles and keeps them.
+/// PowerShell its output would go nowhere. When it already has an output
+/// handle (through `cargo run`, or with output redirected), it attaches
+/// nothing.
 #[cfg(windows)]
 fn attach_terminal() {
     const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
