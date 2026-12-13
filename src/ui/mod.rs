@@ -68,7 +68,6 @@ pub enum Page {
     Home,
     Search,
     Library,
-    Queue,
     Detail {
         kind: DetailKind,
         id: String,
@@ -104,7 +103,6 @@ impl Page {
             Self::Home => "Home",
             Self::Search => "Search",
             Self::Library => "Library",
-            Self::Queue => "Queue",
             Self::Detail { title, .. } => title,
         }
     }
@@ -226,7 +224,7 @@ pub enum Action {
     AdjustVolume(f32),
     /// Toggle mute while remembering the previous non-zero volume.
     ToggleMute,
-    /// Open the Queue page, or return to the previous page if already on it.
+    /// Open or close the Queue panel at the window's right edge.
     ToggleQueue,
     /// Show or hide the lyrics panel.
     ToggleLyrics,

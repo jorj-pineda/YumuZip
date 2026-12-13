@@ -703,7 +703,7 @@ fn match_key(
             Key::F | Key::K | Key::Num2 => Some(Action::Open(Page::Search)),
             Key::Num1 => Some(Action::Open(Page::Home)),
             Key::Num3 => Some(Action::Open(Page::Library)),
-            Key::Num4 => Some(Action::Open(Page::Queue)),
+            Key::Num4 => Some(Action::ToggleQueue),
             Key::OpenBracket => Some(Action::GoBack),
             Key::CloseBracket => Some(Action::GoForward),
             Key::Q | Key::W => Some(Action::CloseWindow),
