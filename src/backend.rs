@@ -3043,20 +3043,21 @@ fn tv_detail_error(err: TvAuthedError) -> String {
     }
 }
 
+/// The text of a TV text object, or `None` when it has none. Text made only
+/// of blank fillers is there, just empty, so a song titled that way still
+/// gets a row.
 fn parse_tv_text(value: &serde_json::Value) -> Option<String> {
     if let Some(simple) = value.get("simpleText").and_then(|v| v.as_str()) {
-        let t = shown(simple.to_string());
-        let t = t.trim();
-        return (!t.is_empty()).then(|| t.to_string());
+        let t = simple.trim();
+        return (!t.is_empty()).then(|| shown(t.to_string()));
     }
     let runs = value.get("runs")?.as_array()?;
     let joined: String = runs
         .iter()
         .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
         .collect();
-    let joined = shown(joined);
     let trimmed = joined.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    (!trimmed.is_empty()).then(|| shown(trimmed.to_string()))
 }
 
 fn parse_tv_lines(lines: Option<&serde_json::Value>) -> String {
@@ -4427,7 +4428,11 @@ mod tests {
         assert_eq!(shown("  Usseewa ".into()), "  Usseewa ", "others untouched");
 
         let runs = serde_json::json!({ "runs": [{ "text": blank }] });
-        assert_eq!(parse_tv_text(&runs), None);
+        assert_eq!(
+            parse_tv_text(&runs).as_deref(),
+            Some(""),
+            "kept, so the song keeps its row"
+        );
         assert_eq!(
             dotted([Some(blank.as_str()), Some("13M"), Some("4mo ago")]),
             "13M · 4mo ago"
