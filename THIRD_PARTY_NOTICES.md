@@ -231,3 +231,11 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
+
+## Website platform logos
+
+The Apple, Windows 11 and Linux SVGs in `site/platforms/` come from
+[Simple Icons 11.15.0](https://github.com/simple-icons/simple-icons/tree/11.15.0)
+([CC0 1.0](https://github.com/simple-icons/simple-icons/blob/11.15.0/LICENSE.md)).
+They are colored white for the download button. The marks belong to their
+respective owners.
