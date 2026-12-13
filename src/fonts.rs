@@ -332,13 +332,53 @@ fn missing(ctx: &egui::Context, text: &str, skip: &HashSet<char>) -> Vec<char> {
 }
 
 /// The first candidate that has a glyph for any of `chars`.
-fn read_covering(candidates: &[Candidate], chars: &[char]) -> Option<egui::FontData> {
+/// The characters a font file has, as sorted ranges: a few kilobytes even
+/// for a CJK font, so a file read once need not be read again to learn it
+/// lacks a character.
+struct Coverage(Vec<(u32, u32)>);
+
+impl Coverage {
+    fn of(charmap: &skrifa::charmap::Charmap<'_>) -> Self {
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        let mut codes: Vec<u32> = charmap.mappings().map(|(code, _)| code).collect();
+        codes.sort_unstable();
+        for code in codes {
+            match ranges.last_mut() {
+                Some((_, end)) if code <= *end + 1 => *end = (*end).max(code),
+                _ => ranges.push((code, code)),
+            }
+        }
+        Self(ranges)
+    }
+
+    fn has(&self, c: char) -> bool {
+        let code = u32::from(c);
+        let i = self.0.partition_point(|&(_, end)| end < code);
+        self.0.get(i).is_some_and(|&(start, _)| start <= code)
+    }
+}
+
+/// The first candidate that has a glyph for any of `chars`. What each file
+/// read covers is kept in `known`, so a file that lacks them is not read
+/// again for the next character.
+fn read_covering(
+    candidates: &[Candidate],
+    chars: &[char],
+    known: &mut std::collections::HashMap<PathBuf, Coverage>,
+) -> Option<egui::FontData> {
     use skrifa::MetadataProvider;
     candidates.iter().find_map(|candidate| {
+        if let Some(coverage) = known.get(&candidate.path)
+            && !chars.iter().any(|&c| coverage.has(c))
+        {
+            return None;
+        }
         let bytes = std::fs::read(&candidate.path).ok()?;
         let face = skrifa::FontRef::from_index(&bytes, candidate.index).ok()?;
-        let charmap = face.charmap();
-        if !chars.iter().any(|&c| charmap.map(c).is_some()) {
+        let coverage = Coverage::of(&face.charmap());
+        let covers = chars.iter().any(|&c| coverage.has(c));
+        known.insert(candidate.path.clone(), coverage);
+        if !covers {
             return None;
         }
         let mut font = egui::FontData::from_owned(bytes);
@@ -386,6 +426,7 @@ pub fn install_fallback(ctx: &egui::Context) {
             let mut loaded = Vec::new();
             // Characters no candidate has, or that a loaded font lacks.
             let mut hopeless = HashSet::new();
+            let mut known = std::collections::HashMap::new();
             for text in receiver {
                 let chars = missing(&ctx, &text, &hopeless);
                 for extra in Extra::ALL {
@@ -400,7 +441,7 @@ pub fn install_fallback(ctx: &egui::Context) {
                     let font = if loaded.contains(&extra) {
                         None
                     } else {
-                        read_covering(&extra.candidates(), &wanted)
+                        read_covering(&extra.candidates(), &wanted, &mut known)
                     };
                     match font {
                         Some(font) => {
@@ -496,8 +537,14 @@ mod tests {
             return;
         }
         let candidates = [Candidate::new(segoe)];
-        assert!(read_covering(&candidates, &['\u{A78B}']).is_some());
-        assert!(read_covering(&candidates, &['가']).is_none());
+        let mut known = std::collections::HashMap::new();
+        assert!(read_covering(&candidates, &['\u{A78B}'], &mut known).is_some());
+        assert!(read_covering(&candidates, &['가'], &mut known).is_none());
+        assert!(
+            known
+                .values()
+                .all(|c| c.has('\u{A78B}') && !c.has('가') && c.has('A'))
+        );
     }
 
     #[test]

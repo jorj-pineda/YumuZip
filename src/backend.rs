@@ -1149,6 +1149,7 @@ impl Backend {
             answer(match task.await {
                 Ok(Ok(lyrics)) => Ok(lyrics.map(|l| {
                     crate::fonts::notice(&l.body);
+                    crate::fonts::notice(&l.footer);
                     Lyrics {
                         body: l.body.replace("\r\n", "\n"),
                         source: l.footer,
