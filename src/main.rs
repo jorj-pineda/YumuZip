@@ -3,6 +3,11 @@
 //! `yumu` opens the app window. `yumu artist song` is the command-line
 //! prototype: it searches and plays the top results in the terminal.
 
+// On Windows Yumu is a window program, so opening it from Explorer, Start or
+// a shortcut shows no console window beside it. The terminal player attaches
+// to the terminal it was started from instead; see `attach_terminal`.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod app;
 mod backend;
 mod fonts;
@@ -27,6 +32,9 @@ fn main() {
     quiet_rustypipe_panics();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let query = args.join(" ");
+    if !args.is_empty() {
+        attach_terminal();
+    }
     let result = if args.is_empty() {
         // The window must run on the main thread (macOS requires it).
         app::run().map_err(|e| e.to_string().into())
@@ -45,6 +53,32 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+/// Gives the terminal player the terminal it was started from. A Windows
+/// window program gets no console, so started straight from cmd or
+/// PowerShell its output would go nowhere. When it already has an output
+/// handle (through `cargo run`, or with output redirected), it attaches
+/// nothing.
+#[cfg(windows)]
+fn attach_terminal() {
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+        fn AttachConsole(process: u32) -> i32;
+    }
+    // SAFETY: both are plain Win32 calls with no pointers passed in.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out as isize == -1 {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_terminal() {}
 
 async fn run_cli(query: String) -> Result<(), Box<dyn Error>> {
     // Search only, with its own metadata cache separate from GUI sign-in.
