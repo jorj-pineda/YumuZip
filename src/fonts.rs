@@ -13,8 +13,11 @@
 //! [`notice`]): Korean (Malgun Gothic is 13 MB), Simplified-only Chinese
 //! (Microsoft YaHei, 19 MB) and other letters and symbols (Segoe UI, 1 MB).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
+use std::time::Duration;
 
 use eframe::egui;
 
@@ -270,64 +273,134 @@ impl Extra {
 }
 
 /// Where [`notice`] sends text, once [`install_fallback`] has started.
-static NOTICED: OnceLock<mpsc::Sender<String>> = OnceLock::new();
+static NOTICED: OnceLock<mpsc::SyncSender<String>> = OnceLock::new();
+
+/// Set once the fonts thread has stopped listening, so [`notice`] stops
+/// copying text for it.
+static STOPPED: AtomicBool = AtomicBool::new(false);
+
+/// How many texts may wait for the fonts thread. More are dropped: a title
+/// needing a font is rarely alone, and the next one brings it up again.
+const BACKLOG: usize = 256;
 
 /// Tells the fonts thread about text that is about to be shown, so a font
 /// that can draw it is loaded if none is yet. Cheap: plain ASCII, the bulk
 /// of it, is skipped here, and nothing is sent before the app has started.
 pub fn notice(text: &str) {
-    if text.is_ascii() {
+    if text.is_ascii() || STOPPED.load(Ordering::Relaxed) {
         return;
     }
     if let Some(sender) = NOTICED.get() {
-        let _ = sender.send(text.to_string());
+        let _ = sender.try_send(text.to_string());
     }
 }
 
-/// Characters in `text` that no loaded font draws, by the font that would.
-fn needed(ctx: &egui::Context, text: &str, tried: &[Extra]) -> Vec<Extra> {
-    let mut needed = Vec::new();
+/// Characters in `text` that no loaded font draws, skipping `skip`. egui's
+/// check also calls a character missing when the face that draws its
+/// replacement box draws it (some symbols and emoji), so the fonts thread
+/// still checks a candidate has the character before loading it.
+fn missing(ctx: &egui::Context, text: &str, skip: &HashSet<char>) -> Vec<char> {
+    let font = egui::FontId::proportional(14.0);
+    let mut missing = Vec::new();
     for c in text.chars() {
-        if c.is_ascii() || c.is_whitespace() || c.is_control() {
+        if c.is_ascii()
+            || c.is_whitespace()
+            || c.is_control()
+            || skip.contains(&c)
+            || missing.contains(&c)
+        {
             continue;
         }
-        let extra = Extra::for_char(c);
-        if tried.contains(&extra) || needed.contains(&extra) {
-            continue;
-        }
-        let font = egui::FontId::proportional(14.0);
         if !ctx.fonts_mut(|fonts| fonts.has_glyph(&font, c)) {
-            needed.push(extra);
+            missing.push(c);
         }
     }
-    needed
+    missing
+}
+
+/// The first candidate that has a glyph for any of `chars`.
+fn read_covering(candidates: &[Candidate], chars: &[char]) -> Option<egui::FontData> {
+    use skrifa::MetadataProvider;
+    candidates.iter().find_map(|candidate| {
+        let bytes = std::fs::read(&candidate.path).ok()?;
+        let face = skrifa::FontRef::from_index(&bytes, candidate.index).ok()?;
+        let charmap = face.charmap();
+        if !chars.iter().any(|&c| charmap.map(c).is_some()) {
+            return None;
+        }
+        let mut font = egui::FontData::from_owned(bytes);
+        font.index = candidate.index;
+        font.tweak.y_offset_factor = candidate.drop;
+        Some(font)
+    })
+}
+
+/// Waits until egui has finished `passes` more passes from `since`, asking
+/// for them, so fonts added before then are in use. Checks every 50 ms, and
+/// only while the fonts thread has something to wait for.
+fn wait_for_passes(ctx: &egui::Context, since: u64, passes: u64) {
+    while ctx.cumulative_pass_nr() < since + passes {
+        ctx.request_repaint();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Adds `font` and waits until egui uses it: it takes effect at the start of
+/// the pass after the one running now.
+fn add_and_wait(ctx: &egui::Context, name: &str, font: egui::FontData) {
+    let since = ctx.cumulative_pass_nr();
+    add_behind(ctx, name, font);
+    wait_for_passes(ctx, since, 2);
 }
 
 /// Starts the fonts thread. It reads the Japanese fallback first, because it
 /// is several megabytes of disk, and adds it behind the built-in fonts. Then
 /// it waits for [`notice`]d text and loads each [`Extra`] font the first
-/// time text needs it. Each is tried once, found or not.
+/// time text needs a character that font has. Glyph checks wait for egui's
+/// first pass, since its fonts do not exist before it.
 pub fn install_fallback(ctx: &egui::Context) {
-    let (sender, receiver) = mpsc::channel::<String>();
+    let (sender, receiver) = mpsc::sync_channel::<String>(BACKLOG);
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new()
         .name("yumu-fonts".into())
         .spawn(move || {
-            if let Some(font) = read_first(&candidates()) {
-                add_behind(&ctx, NAME, font);
+            let base = read_first(&candidates());
+            wait_for_passes(&ctx, 0, 1);
+            if let Some(font) = base {
+                add_and_wait(&ctx, NAME, font);
             }
-            let mut tried = Vec::new();
+            let mut loaded = Vec::new();
+            // Characters no candidate has, or that a loaded font lacks.
+            let mut hopeless = HashSet::new();
             for text in receiver {
-                for extra in needed(&ctx, &text, &tried) {
-                    tried.push(extra);
-                    if let Some(font) = read_first(&extra.candidates()) {
-                        add_behind(&ctx, extra.name(), font);
+                let chars = missing(&ctx, &text, &hopeless);
+                for extra in Extra::ALL {
+                    let wanted: Vec<char> = chars
+                        .iter()
+                        .copied()
+                        .filter(|&c| Extra::for_char(c) == extra)
+                        .collect();
+                    if wanted.is_empty() {
+                        continue;
+                    }
+                    let font = if loaded.contains(&extra) {
+                        None
+                    } else {
+                        read_covering(&extra.candidates(), &wanted)
+                    };
+                    match font {
+                        Some(font) => {
+                            add_and_wait(&ctx, extra.name(), font);
+                            loaded.push(extra);
+                        }
+                        None => hopeless.extend(wanted),
                     }
                 }
-                if tried.len() == Extra::ALL.len() {
+                if loaded.len() == Extra::ALL.len() {
                     break;
                 }
             }
+            STOPPED.store(true, Ordering::Relaxed);
         });
     // Without the thread, text simply stays as it was.
     if spawned.is_ok() {
@@ -370,10 +443,47 @@ mod tests {
             .textures_delta
             .clear();
         // Inter draws é and the middle dot; nothing draws the others yet.
-        let text = "Ado · é 가나 Ꞌꞌ";
-        assert_eq!(needed(&ctx, text, &[]), [Extra::Korean, Extra::Other]);
-        assert_eq!(needed(&ctx, text, &[Extra::Korean]), [Extra::Other]);
-        assert!(needed(&ctx, "Ado · é", &[]).is_empty());
+        let text = "Ado · é 가나 Ꞌꞌ 가";
+        assert_eq!(missing(&ctx, text, &HashSet::new()), ['가', '나', 'Ꞌ', 'ꞌ']);
+        let skip = HashSet::from(['가', '나']);
+        assert_eq!(missing(&ctx, text, &skip), ['Ꞌ', 'ꞌ']);
+        assert!(missing(&ctx, "Ado · é", &HashSet::new()).is_empty());
+    }
+
+    /// A title noticed before egui's first pass must not stop the fonts
+    /// thread: it waits for the pass, then loads Segoe UI for the saltillo.
+    #[cfg(windows)]
+    #[test]
+    fn text_noticed_before_the_first_pass_still_gets_its_font() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        install_fallback(&ctx);
+        notice("ꞋꞌꞋꞌ");
+        let font = egui::FontId::proportional(14.0);
+        let mut drawn = false;
+        for _ in 0..200 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .textures_delta
+                .clear();
+            if ctx.fonts_mut(|fonts| fonts.has_glyph(&font, 'Ꞌ')) {
+                drawn = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(drawn, "the saltillo never got a font");
+    }
+
+    #[test]
+    fn a_font_is_read_only_when_it_has_a_wanted_character() {
+        let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+        let segoe = Path::new(&windows).join("Fonts").join("segoeui.ttf");
+        if !segoe.exists() {
+            return;
+        }
+        let candidates = [Candidate::new(segoe)];
+        assert!(read_covering(&candidates, &['\u{A78B}']).is_some());
+        assert!(read_covering(&candidates, &['가']).is_none());
     }
 
     #[test]
