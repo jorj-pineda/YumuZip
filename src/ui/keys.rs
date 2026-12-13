@@ -451,6 +451,7 @@ fn process_events_tagged(
                             Action::TogglePause
                                 | Action::ToggleMute
                                 | Action::ToggleLyrics
+                                | Action::ToggleQueue
                                 | Action::ToggleMiniPlayer
                         );
                     if !suppress_repeat {

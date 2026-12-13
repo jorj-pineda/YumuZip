@@ -774,6 +774,7 @@ impl App {
 
     fn apply(&mut self, action: Action) {
         // Going somewhere in the app needs the full window to show it.
+        let leaving_mini = self.mini;
         if self.mini
             && matches!(
                 action,
@@ -1200,7 +1201,9 @@ impl App {
                 self.sync_lyrics();
             }
             Action::ToggleQueue => {
-                self.queue_open = !self.queue_open;
+                // From the Mini player it always opens: the panel was hidden,
+                // so closing it would look like nothing happened.
+                self.queue_open = leaving_mini || !self.queue_open;
                 if self.queue_open && self.lyrics.open {
                     self.lyrics.open = false;
                     self.sync_lyrics();
@@ -8276,6 +8279,10 @@ mod tests {
         assert!(app.lyrics.open && !app.queue_open);
         app.apply(Action::ToggleQueue);
         assert!(app.queue_open && !app.lyrics.open);
+        // From the Mini player the shortcut shows the queue, never hides it.
+        app.apply(Action::ToggleMiniPlayer);
+        app.apply(Action::ToggleQueue);
+        assert!(!app.mini && app.queue_open);
 
         // Press/release on a Remove button keeps its stable UID-derived widget
         // identity even when a queue edit shifts the row's position between
