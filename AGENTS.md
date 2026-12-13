@@ -128,6 +128,6 @@ honestly: say "compiled" when a platform was only compiled, not tested.
 ## Local files to leave alone
 
 - `cache/` held sign-in, settings and rustypipe's state before they moved to
-  the user's data folder (`src/paths.rs`). Yumu no longer reads it. It is
-  gitignored.
+  the user's data folder (`src/paths.rs`). Yumu uses it only when the system
+  names no data folder. It is gitignored.
 - Never put build output or large scratch files in `/tmp`.

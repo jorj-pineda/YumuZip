@@ -7,8 +7,9 @@
 //!
 //! Sign-in, settings and rustypipe's cache sit at its top; downloaded
 //! programs go in `tools/`. Before this folder held them, they lived in
-//! `cache/` under the folder Yumu was started from. That folder is not read
-//! any more: Yumu had no release then, so the few who used it sign in again.
+//! `cache/` under the folder Yumu was started from. Nothing is copied from
+//! there (Yumu had no release then, so the few who used it sign in again);
+//! it is used only when the system names no data folder.
 
 use std::path::PathBuf;
 
