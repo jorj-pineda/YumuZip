@@ -22,10 +22,16 @@ const NAME: &str = "cjk-fallback";
 /// How far to lower Hiragino, as a share of the text size. egui lines each
 /// font up by its own ascent, and Hiragino's taller one left Japanese sitting
 /// above the Latin text beside it; this puts it on Inter's baseline. Measured
-/// by screenshot on macOS only: the other fonts are left where they fall,
-/// since the same drop pushes Noto Sans CJK out of the bottom of the search
-/// field.
+/// by screenshot on macOS. Linux's fonts are left where they fall, since the
+/// same drop pushes Noto Sans CJK out of the bottom of the search field.
 const HIRAGINO_DROP: f32 = 0.2;
+
+/// The same for Yu Gothic, Windows' Japanese font, which egui left about 0.3
+/// of the text size above Inter's baseline (4 px at 13 pt). Measured from
+/// egui's own layout on Windows 11 at 13, 14, 20 and 28 pt: with this drop the
+/// baselines meet, as MS Gothic's do untouched. Meiryo, used only when Yu
+/// Gothic is missing, sits about 1 px high and is left as it is.
+const YU_GOTHIC_DROP: f32 = 0.3;
 
 /// The font family page titles and headings use, once [`install`] has run.
 const SEMIBOLD: &str = "semibold";
@@ -115,7 +121,11 @@ fn candidates() -> Vec<Candidate> {
     } else if cfg!(target_os = "windows") {
         let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
         let fonts = Path::new(&windows).join("Fonts");
-        for file in ["YuGothR.ttc", "meiryo.ttc", "msgothic.ttc"] {
+        found.push(Candidate {
+            drop: YU_GOTHIC_DROP,
+            ..Candidate::new(fonts.join("YuGothR.ttc"))
+        });
+        for file in ["meiryo.ttc", "msgothic.ttc"] {
             found.push(Candidate::new(fonts.join(file)));
         }
     } else {
