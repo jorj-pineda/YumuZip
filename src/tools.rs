@@ -221,6 +221,20 @@ pub fn installed_yt_dlp(tools: &Path) -> Option<PathBuf> {
     installed(&YT_DLP, tools)
 }
 
+/// Starts a tool without a console window of its own. On Windows, Yumu is a
+/// window program with no console to share, so yt-dlp (a console program)
+/// would otherwise open a terminal window for every song. What yt-dlp starts
+/// in turn, such as Deno, shares its hidden console.
+pub fn without_console(command: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// The yt-dlp playback runs: Yumu's own copy when it is installed, otherwise
 /// whatever `yt-dlp` the system finds on PATH.
 pub fn yt_dlp_program() -> PathBuf {
@@ -563,7 +577,7 @@ fn installed_version(tool: &Tool, tools: &Path) -> Option<String> {
 /// once, for the system's check of a new program (about 10 s for yt-dlp),
 /// so the first song does not.
 fn runs(name: &str, program: &Path) -> Result<(), String> {
-    let status = std::process::Command::new(program)
+    let status = without_console(&mut std::process::Command::new(program))
         .arg("--version")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
