@@ -662,6 +662,31 @@ pub(super) fn draw_center_controls(
     total_ui.label(RichText::new(total_text).small().weak().monospace());
 }
 
+/// Paints the volume slider like the seek bar. The track spans the range the
+/// slider maps values over (its rect less the handle radius at each end, as
+/// egui computes it), so the knob lands where a click sets the volume.
+fn draw_volume_track(ui: &egui::Ui, slider: &egui::Response, frac: f32, palette: &Palette) {
+    let rect = slider.rect;
+    let span = rect.x_range().shrink(rect.height() / 2.5);
+    let active = slider.hovered() || slider.dragged() || slider.has_focus();
+    let height = if active { 6.0 } else { 4.0 };
+    let track = egui::Rect::from_x_y_ranges(
+        span,
+        egui::Rangef::point(rect.center().y).expand(height / 2.0),
+    );
+    let radius = CornerRadius::same((height / 2.0) as u8);
+    let painter = ui.painter();
+    painter.rect_filled(track, radius, palette.surface_hover);
+    let knob_x = egui::lerp(span, frac.clamp(0.0, 1.0));
+    if frac > 0.0 {
+        let fill = egui::Rect::from_min_max(track.min, egui::pos2(knob_x, track.max.y));
+        painter.rect_filled(fill, radius, palette.accent);
+    }
+    if active {
+        painter.circle_filled(egui::pos2(knob_x, track.center().y), 6.0, palette.accent);
+    }
+}
+
 fn draw_volume_controls(
     ui: &mut egui::Ui,
     playback: &PlaybackState,
@@ -670,15 +695,11 @@ fn draw_volume_controls(
     actions: &mut Vec<Action>,
 ) {
     let pct_num = (playback.volume * 100.0).round().clamp(0.0, 100.0);
-    let pct_text = RichText::new(format!("{pct_num:>3.0}%"))
-        .small()
-        .weak()
-        .monospace();
-    // What the buttons need, so the slider and the percentage take only the
-    // room that is left: the percentage goes first, then the slider shrinks.
-    let spacing = ui.spacing().item_spacing.x;
-    let buttons = 4.0 * ICON_BUTTON + 6.0 + 6.0 + 6.0 + 4.0 + 5.0 * spacing;
-    let pct_width = egui::WidgetText::from(pct_text.clone())
+    let pct_rich = |text: &str| RichText::new(text).small().weak().monospace();
+    // The percentage keeps the width of "100%" whatever it reads. egui drops
+    // a label's leading spaces, so padding the text did not hold it, and the
+    // slider and buttons beside it moved with every digit.
+    let pct_text_width = egui::WidgetText::from(pct_rich("100%"))
         .into_galley(
             ui,
             Some(egui::TextWrapMode::Extend),
@@ -686,20 +707,53 @@ fn draw_volume_controls(
             egui::TextStyle::Small,
         )
         .size()
-        .x
-        + 4.0
-        + spacing;
+        .x;
+    // What the buttons need, so the slider and the percentage take only the
+    // room that is left: the percentage goes first, then the slider shrinks.
+    let spacing = ui.spacing().item_spacing.x;
+    let buttons = 4.0 * ICON_BUTTON + 6.0 + 6.0 + 6.0 + 4.0 + 5.0 * spacing;
+    let pct_width = pct_text_width + 4.0 + spacing;
     let room = ui.available_width() - buttons;
     let show_pct = room - pct_width >= 72.0;
     if show_pct {
-        ui.label(pct_text);
+        let (slot, _) = ui.allocate_exact_size(
+            vec2(pct_text_width, ui.spacing().interact_size.y),
+            Sense::hover(),
+        );
+        ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(slot)
+                .layout(Layout::right_to_left(Align::Center)),
+        )
+        .label(pct_rich(&format!("{pct_num:.0}%")));
         ui.add_space(4.0);
     }
 
     let mut pct = pct_num;
     let slider_room = if show_pct { room - pct_width } else { room };
-    ui.spacing_mut().slider_width = slider_room.clamp(40.0, 72.0);
-    let slider = ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).show_value(false));
+    ui.spacing_mut().slider_width = slider_room.clamp(40.0, 100.0);
+    // egui's slider still takes the clicks, drags, arrow keys and screen
+    // reader value; only its look is replaced, by the seek bar's: a thin
+    // track with the knob shown on hover, instead of a large ringed handle.
+    let slider = ui
+        .scope(|ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            for state in [
+                &mut widgets.inactive,
+                &mut widgets.hovered,
+                &mut widgets.active,
+            ] {
+                state.bg_fill = egui::Color32::TRANSPARENT;
+                state.fg_stroke = egui::Stroke::NONE;
+            }
+            ui.add(
+                egui::Slider::new(&mut pct, 0.0..=100.0)
+                    .show_value(false)
+                    .trailing_fill(false),
+            )
+        })
+        .inner;
+    draw_volume_track(ui, &slider, pct / 100.0, palette);
     if slider.changed() {
         actions.push(Action::SetVolume {
             volume: pct / 100.0,
