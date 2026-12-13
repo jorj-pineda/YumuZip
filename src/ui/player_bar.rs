@@ -629,8 +629,7 @@ pub(super) fn draw_center_controls(
     let track_rect =
         egui::Rect::from_center_size(bar_rect.center(), vec2(bar_rect.width(), track_height));
     let radius = CornerRadius::same((track_height / 2.0) as u8);
-    ui.painter()
-        .rect_filled(track_rect, radius, palette.surface_hover);
+    ui.painter().rect_filled(track_rect, radius, palette.track);
     if frac > 0.0 {
         let fill_rect = egui::Rect::from_min_max(
             track_rect.min,
@@ -676,7 +675,7 @@ fn draw_volume_track(ui: &egui::Ui, slider: &egui::Response, frac: f32, palette:
     );
     let radius = CornerRadius::same((height / 2.0) as u8);
     let painter = ui.painter();
-    painter.rect_filled(track, radius, palette.surface_hover);
+    painter.rect_filled(track, radius, palette.track);
     let knob_x = egui::lerp(span, frac.clamp(0.0, 1.0));
     if frac > 0.0 {
         let fill = egui::Rect::from_min_max(track.min, egui::pos2(knob_x, track.max.y));

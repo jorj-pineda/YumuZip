@@ -67,6 +67,9 @@ pub struct Palette {
     pub surface_hover: Color32,
     pub surface_active: Color32,
     pub outline: Color32,
+    /// The empty part of the seek bar and the volume slider, visible on the
+    /// player bar so the slider reads as a slider even at zero.
+    pub track: Color32,
     pub text: Color32,
     /// Less important text: artists under a title, hints.
     pub secondary: Color32,
@@ -92,6 +95,7 @@ impl Palette {
             surface_hover: Color32::from_rgb(0x29, 0x2a, 0x2f),
             surface_active: Color32::from_rgb(0x33, 0x34, 0x3a),
             outline: Color32::from_rgb(0x2b, 0x2c, 0x31),
+            track: Color32::from_rgb(0x3a, 0x3b, 0x42),
             text: Color32::from_rgb(0xf4, 0xf4, 0xf5),
             secondary: Color32::from_rgb(0xa8, 0xaa, 0xb1),
             accent: Color32::from_rgb(0xd4, 0x2a, 0x40),
@@ -111,6 +115,7 @@ impl Palette {
             surface_hover: Color32::from_rgb(0xe3, 0xe6, 0xeb),
             surface_active: Color32::from_rgb(0xd7, 0xdb, 0xe1),
             outline: Color32::from_rgb(0xd5, 0xda, 0xe1),
+            track: Color32::from_rgb(0xc3, 0xc8, 0xd0),
             text: Color32::from_rgb(0x14, 0x17, 0x1a),
             secondary: Color32::from_rgb(0x4a, 0x51, 0x5c),
             accent: Color32::from_rgb(0xc8, 0x1e, 0x37),
@@ -131,6 +136,7 @@ impl Palette {
             surface_hover: Color32::from_rgb(0x3a, 0x3a, 0x3e),
             surface_active: Color32::from_rgb(0x44, 0x44, 0x49),
             outline: Color32::from_rgb(0x3c, 0x3c, 0x41),
+            track: Color32::from_rgb(0x4e, 0x4e, 0x54),
             text: Color32::from_rgb(0xf4, 0xf4, 0xf5),
             secondary: Color32::from_rgb(0xc0, 0xc0, 0xc6),
             accent: Color32::from_rgb(0xd4, 0x2a, 0x40),
@@ -151,6 +157,7 @@ impl Palette {
             surface_hover: Color32::from_rgb(0x30, 0x24, 0x42),
             surface_active: Color32::from_rgb(0x3a, 0x2c, 0x4f),
             outline: Color32::from_rgb(0x34, 0x28, 0x47),
+            track: Color32::from_rgb(0x45, 0x37, 0x5e),
             text: Color32::from_rgb(0xf6, 0xf2, 0xfb),
             secondary: Color32::from_rgb(0xbf, 0xb3, 0xd3),
             accent: Color32::from_rgb(0x8b, 0x4c, 0xe0),
@@ -171,6 +178,7 @@ impl Palette {
             surface_hover: Color32::from_rgb(0xdf, 0xda, 0xe9),
             surface_active: Color32::from_rgb(0xd3, 0xcd, 0xe0),
             outline: Color32::from_rgb(0xd0, 0xc9, 0xde),
+            track: Color32::from_rgb(0xc9, 0xc1, 0xd9),
             text: Color32::from_rgb(0x1a, 0x16, 0x22),
             secondary: Color32::from_rgb(0x4b, 0x44, 0x58),
             accent: Color32::from_rgb(0x74, 0x38, 0xc4),
@@ -317,6 +325,9 @@ mod tests {
                     "{p:?} bg={background:?}",
                 );
             }
+            // The empty slider track stands out from the player bar. (The
+            // filled part differs from it by hue, which this ratio ignores.)
+            assert!(contrast(p.track, p.panel) >= 1.5, "{p:?}");
             // Text on a red button, and the red itself against the window.
             assert!(contrast(p.on_accent, p.accent) >= 4.5);
             assert!(contrast(p.accent, p.window) >= 3.0);
