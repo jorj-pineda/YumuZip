@@ -1,5 +1,5 @@
 [package]
-name = "yumu"
+name = "yumuzip"
 version = "0.1.0"
 edition = "2024"
 # egui 0.36 needs Rust 1.95.
@@ -38,7 +38,7 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 # The media keys and the system's Now Playing panel on macOS and Windows
 # (src/media_keys.rs). No default features: those are its Linux (D-Bus) side,
-# which Yumu does not use yet.
+# which YumuZip does not use yet.
 souvlaki = { version = "0.9.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
@@ -51,7 +51,7 @@ raw-window-handle = "0.6"
 # when the app is built (build.rs), so the running app parses no SVG and
 # carries no SVG code. Only the renderer: no text, fonts or embedded images.
 resvg = { version = "0.45.1", default-features = false }
-# Puts the app icon into yumu.exe on Windows. rc.exe is not on PATH; this
+# Puts the app icon into yumuzip.exe on Windows. rc.exe is not on PATH; this
 # finds the Windows SDK's copy. The .ico itself is rendered from
 # assets/app-icon.svg in build.rs. The egui window icon is separate.
 embed-resource = "3.0"

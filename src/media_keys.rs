@@ -310,8 +310,8 @@ mod platform {
         send: impl Fn(Command) + Send + 'static,
     ) -> Option<Box<dyn Panel>> {
         let config = PlatformConfig {
-            display_name: "Yumu",
-            dbus_name: "yumu",
+            display_name: "YumuZip",
+            dbus_name: "yumuzip",
             hwnd: window_handle(cc)?,
         };
         let mut controls = MediaControls::new(config).ok()?;

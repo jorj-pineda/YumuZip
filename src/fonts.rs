@@ -1,7 +1,7 @@
 //! A fallback font for Japanese titles.
 //!
 //! egui's built-in fonts have no Japanese characters, so a title like
-//! "うっせぇわ" drew as empty boxes. Like Spotifast, Yumu borrows a font the
+//! "うっせぇわ" drew as empty boxes. Like Spotifast, YumuZip borrows a font the
 //! system already has rather than shipping one: nothing added to the download,
 //! no font licence to carry. If none is installed, text looks as it did
 //! before.

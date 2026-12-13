@@ -123,7 +123,7 @@ pub fn show(ui: &mut egui::Ui, auth: &Auth, palette: &Palette, actions: &mut Vec
                     ui.label("Signed in (free account).");
                     ui.label(
                         RichText::new(
-                            "You can browse and search freely. Playback in Yumu requires YouTube Music Premium.",
+                            "You can browse and search freely. Playback in YumuZip requires YouTube Music Premium.",
                         )
                         .weak(),
                     );
@@ -235,7 +235,7 @@ fn show_signed_out(
     ui.heading("Sign in to YouTube Music");
     ui.add_space(8.0);
     ui.label(
-        "Sign in with a one-time code at google.com/device. Yumu never sees your password or browser data.",
+        "Sign in with a one-time code at google.com/device. YumuZip never sees your password or browser data.",
     );
     if let Some(why) = error {
         ui.add_space(8.0);

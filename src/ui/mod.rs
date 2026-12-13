@@ -200,7 +200,7 @@ pub enum Action {
     CancelSignIn,
     /// Mark the current device code as copied so the button confirms it.
     CodeCopied,
-    /// Try again to get Yumu's own yt-dlp after it failed.
+    /// Try again to get YumuZip's own yt-dlp after it failed.
     RetrySetup,
     /// Start playing `tracks[start_index]` and queue the remaining tracks after it.
     PlayQueue {

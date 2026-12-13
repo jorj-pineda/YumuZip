@@ -104,7 +104,7 @@ pub fn show_signed_in(
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(
-                        "Signed in (free account) · Playback in Yumu requires YouTube Music Premium.",
+                        "Signed in (free account) · Playback in YumuZip requires YouTube Music Premium.",
                     )
                     .weak(),
                 );

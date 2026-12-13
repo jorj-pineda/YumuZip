@@ -5470,7 +5470,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "yumu"
+name = "yumuzip"
 version = "0.1.0"
 dependencies = [
  "eframe",

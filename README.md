@@ -17,6 +17,13 @@ YumuZip runs on Windows, macOS and Linux. It draws its own interface with
 possible to shorten the wait when you skip ahead. There's no embedded
 browser, Electron or telemetry.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/home-dark.png">
+  <img src="assets/home-light.png" alt="YumuZip Home showing new releases, top artists and playback controls" width="1100">
+</picture>
+
+[Dark theme](assets/home-dark.png) · [Light theme](assets/home-light.png)
+
 ## What you can do
 
 - Get suggestions as you type and search songs, artists, albums and playlists.
@@ -31,8 +38,9 @@ YouTube Music Premium.**
 
 ## Run from source
 
-YumuZip is in early development. The window still says **Yumu** and the
-executable is `yumu`.
+YumuZip is in early development. The executable is `yumuzip`. Existing users keep
+their sign-in, settings and playback tools in the original `Yumu` data folder
+(`yumu` on Linux).
 
 Install [Rust](https://rustup.rs/) 1.95 or newer and Git. On Windows, install
 the Visual Studio C++ build tools with the Windows SDK. On macOS, install
@@ -52,6 +60,33 @@ Then double-click a song to play it and queue the results that follow.
 The command-line prototype skips tool setup. Let the desktop app finish
 setup first, or install yt-dlp and Deno on your PATH. Then run `cargo run --release --locked -- "artist song"`
 to search and play the top results in the terminal.
+
+## Performance on Windows 11
+
+With Home open and playback stopped, YumuZip used **82–83 MiB** of private
+memory in three runs and **137 MiB** in a fourth. Idle CPU stayed below
+**0.1% of one logical processor** in all four runs.
+
+| What we measured | Result |
+| --- | ---: |
+| Private working set across 24 samples | 82–137 MiB |
+| Process CPU time per ~32 seconds idle | 16–31 ms |
+| Release executable, excluding yt-dlp and Deno | 21.4 MiB |
+
+<details>
+<summary>How we measured</summary>
+
+On December 13, 2026, we ran the [release build](https://github.com/jorj-pineda/YumuZip/commit/d88884e)
+on a Ryzen 7 5700, twice per theme. The app ran signed out on a separate
+Windows desktop with a 1100 × 700 Home view and playback tools already
+installed. We waited 18 seconds after launch, then sampled the Windows
+private working set every five seconds for six samples per run. We divided
+the change in process CPU time by elapsed time to get single-core usage.
+
+These figures cover the idle app process only. Artwork, fonts and playback
+can change memory use, especially when playing long tracks.
+
+</details>
 
 ## Contributing
 

@@ -1,16 +1,13 @@
-# Yumu
+# YumuZip
 
-Yumu is a small, fast, native desktop client for YouTube Music, written in
+YumuZip is a small, fast, native desktop client for YouTube Music, written in
 Rust. It is to YouTube Music what [Spotifast](https://github.com/crmne/spotifast)
 is to Spotify: a real app with low memory and CPU use, instead of a browser tab
 or an Electron wrapper around the website.
 
-Status: early prototype. `yumu` opens the egui app window (`src/app.rs`,
-`src/ui/`), which searches through `src/backend.rs` but does not play yet:
-playback in the window waits for sign-in, because it is for YouTube Music
-Premium accounts only. `yumu artist song` is the command-line player: it
-searches with rustypipe and plays the top results through yt-dlp
-(`src/player.rs`).
+Status: early development. `yumuzip` opens the egui app window. Search
+and browsing work without signing in. Window playback requires a signed-in
+Premium account. `yumuzip artist song` runs the command-line prototype.
 
 ## Read first
 
@@ -32,7 +29,7 @@ searches with rustypipe and plays the top results through yt-dlp
 3. **Never on the UI thread.** Network, yt-dlp, decoding and disk work run on
    the async runtime or the player thread. The UI draws state and emits
    actions.
-4. **Not a downloader.** Yumu streams for listening. Do not add saving,
+4. **Not a downloader.** YumuZip streams for listening. Do not add saving,
    exporting or offline copies of audio. That is what draws takedowns.
 5. **Not affiliated with Google.** Never use "YouTube", "YT" or Google's logos
    in the app name, icon or branding. Plain descriptive text ("a client for
@@ -128,6 +125,6 @@ honestly: say "compiled" when a platform was only compiled, not tested.
 ## Local files to leave alone
 
 - `cache/` held sign-in, settings and rustypipe's state before they moved to
-  the user's data folder (`src/paths.rs`). Yumu uses it only when the system
+  the user's data folder (`src/paths.rs`). YumuZip uses it only when the system
   names no data folder. It is gitignored.
 - Never put build output or large scratch files in `/tmp`.

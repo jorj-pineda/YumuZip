@@ -39,13 +39,13 @@ const FULL_MIN_SIZE: [f32; 2] = [760.0, 480.0];
 /// The signed-in user's Liked Music playlist.
 const LIKED_MUSIC: &str = "VLLM";
 
-/// Whether playback can run yet, while Yumu gets its own yt-dlp.
+/// Whether playback can run yet, while YumuZip gets its own yt-dlp.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Setup {
-    /// Playback can run: Yumu's own copy is in, or a system copy plays
+    /// Playback can run: YumuZip's own copy is in, or a system copy plays
     /// meanwhile.
     Ready,
-    /// Checking for or downloading Yumu's copy, with no system copy to play.
+    /// Checking for or downloading YumuZip's copy, with no system copy to play.
     Waiting(Option<crate::tools::Progress>),
     /// Getting it failed, and no system copy can play.
     Failed(String),
@@ -131,15 +131,15 @@ pub fn run() -> eframe::Result {
     let settings = Settings::load_from(&crate::paths::settings_file());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Yumu")
-            .with_app_id("yumu")
+            .with_title("YumuZip")
+            .with_app_id("yumuzip")
             .with_inner_size(FULL_SIZE)
             .with_min_inner_size(FULL_MIN_SIZE)
             .with_icon(app_icon()),
         ..Default::default()
     };
     eframe::run_native(
-        "Yumu",
+        "YumuZip",
         options,
         Box::new(move |cc| {
             let mut app = App::with_settings(
@@ -193,11 +193,11 @@ pub struct App {
     mini_resize_pending: Option<Instant>,
     /// The window must be resized and raised or lowered to match `mini`.
     window_mode_dirty: bool,
-    /// Whether playback can run yet, while Yumu gets its own yt-dlp.
+    /// Whether playback can run yet, while YumuZip gets its own yt-dlp.
     setup: Setup,
     /// A song was started while playback had to wait for yt-dlp.
     waiting_for_setup: bool,
-    /// When a refused stream last made Yumu look for a newer yt-dlp.
+    /// When a refused stream last made YumuZip look for a newer yt-dlp.
     forced_update_at: Option<Instant>,
     /// Covers the sidebar drew this frame that are waiting to upload.
     sidebar_uploads: Vec<crate::backend::ArtworkKey>,
@@ -390,7 +390,7 @@ impl App {
             AuthStatus::SignedIn {
                 premium: PremiumStatus::Free,
                 ..
-            } => ("Playback in Yumu requires YouTube Music Premium.", true),
+            } => ("Playback in YumuZip requires YouTube Music Premium.", true),
             AuthStatus::SignedIn {
                 premium: PremiumStatus::Failed(_),
                 ..
@@ -464,7 +464,7 @@ impl App {
         }
     }
 
-    /// Makes sure Yumu's own yt-dlp is there, getting it when it is missing.
+    /// Makes sure YumuZip's own yt-dlp is there, getting it when it is missing.
     fn prepare_playback(&mut self) {
         self.setup = Setup::Waiting(None);
         self.sync_setup_notice();
@@ -3927,7 +3927,7 @@ mod tests {
     fn clicking_an_album_title_text_in_search_opens_its_detail_page() {
         let ctx = egui::Context::default();
         let palette = Palette::dark();
-        // Use Yumu's real theme so label selection behavior matches the app.
+        // Use YumuZip's real theme so label selection behavior matches the app.
         theme::apply(&ctx, &palette);
         ctx.enable_accesskit();
         let mut search = Search {

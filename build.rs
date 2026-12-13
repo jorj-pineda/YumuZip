@@ -1,7 +1,7 @@
 //! Rasterizes the Lucide icons in assets/icons/ into 64×64 alpha masks in
 //! OUT_DIR, which src/ui/icons.rs builds into the app, and the app icon
 //! (assets/app-icon.svg) into raw RGBA for the window. On Windows that same
-//! drawing is also written as an .ico and embedded in yumu.exe, so Explorer
+//! drawing is also written as an .ico and embedded in yumuzip.exe, so Explorer
 //! and the taskbar show it. Doing it here keeps SVG parsing off the app's
 //! UI thread and out of the binary entirely.
 
