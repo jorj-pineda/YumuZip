@@ -31,8 +31,9 @@ YouTube Music Premium.**
 
 ## Run from source
 
-YumuZip is in early development. The window still says **Yumu** and the
-executable is `yumu`.
+YumuZip is in early development. The executable is `yumuzip`. Existing users keep
+their sign-in, settings and playback tools in the original `Yumu` data folder
+(`yumu` on Linux).
 
 Install [Rust](https://rustup.rs/) 1.95 or newer and Git. On Windows, install
 the Visual Studio C++ build tools with the Windows SDK. On macOS, install

@@ -1,9 +1,9 @@
-//! Yumu's own copies of yt-dlp and Deno, downloaded on first run into its
+//! YumuZip's own copies of yt-dlp and Deno, downloaded on first run into its
 //! data folder.
 //!
 //! Each comes from its project's GitHub releases, is checked against the
 //! SHA-256 sums published with the same release, and is unpacked next to a
-//! version file. Playback runs Yumu's yt-dlp when it exists, and a yt-dlp on
+//! version file. Playback runs YumuZip's yt-dlp when it exists, and a yt-dlp on
 //! PATH otherwise, so a system copy carries playback until the download
 //! finishes. yt-dlp needs Deno only for its default clients, the fallback
 //! when the fast visionOS client gives no audio.
@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 /// 24 MB on Windows) and Deno's (about 45 MB).
 const MAX_DOWNLOAD: u64 = 300 * 1024 * 1024;
 
-/// A program Yumu downloads and keeps up to date itself.
+/// A program YumuZip downloads and keeps up to date itself.
 #[derive(Debug)]
 pub struct Tool {
     /// Its name in messages.
@@ -124,7 +124,7 @@ fn record_check(tool: &Tool, tools: &Path, now: u64) {
 /// The file in that folder naming the release it came from.
 const VERSION_FILE: &str = "yumu-version.txt";
 
-/// Where Yumu keeps the programs it downloads, or `None` when the system
+/// Where YumuZip keeps the programs it downloads, or `None` when the system
 /// does not say where the user's data goes.
 pub fn tools_dir() -> Option<PathBuf> {
     crate::paths::data_dir().map(|dir| dir.join("tools"))
@@ -188,7 +188,7 @@ fn deno_asset() -> Option<Asset> {
     Some(Asset { zip, program })
 }
 
-/// Yumu's own copy of `tool` under `tools`, when it is installed.
+/// YumuZip's own copy of `tool` under `tools`, when it is installed.
 ///
 /// The version file is written only once the copy has been checked to run,
 /// so a copy still being checked, or one an interrupted install left, is not
@@ -199,12 +199,12 @@ pub fn installed(tool: &Tool, tools: &Path) -> Option<PathBuf> {
     (program.is_file() && dir.join(VERSION_FILE).is_file()).then_some(program)
 }
 
-/// Yumu's own yt-dlp under `tools`, when it is installed.
+/// YumuZip's own yt-dlp under `tools`, when it is installed.
 pub fn installed_yt_dlp(tools: &Path) -> Option<PathBuf> {
     installed(&YT_DLP, tools)
 }
 
-/// Starts a tool without a console window of its own. On Windows, Yumu is a
+/// Starts a tool without a console window of its own. On Windows, YumuZip is a
 /// window program with no console to share, so yt-dlp (a console program)
 /// would otherwise open a terminal window for every song. What yt-dlp starts
 /// in turn, such as Deno, shares its hidden console.
@@ -218,7 +218,7 @@ pub fn without_console(command: &mut std::process::Command) -> &mut std::process
     command
 }
 
-/// The yt-dlp playback runs: Yumu's own copy when it is installed, otherwise
+/// The yt-dlp playback runs: YumuZip's own copy when it is installed, otherwise
 /// whatever `yt-dlp` the system finds on PATH.
 pub fn yt_dlp_program() -> PathBuf {
     tools_dir()
@@ -226,13 +226,13 @@ pub fn yt_dlp_program() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("yt-dlp"))
 }
 
-/// Yumu's own Deno, for yt-dlp's fallback clients, when it is installed.
+/// YumuZip's own Deno, for yt-dlp's fallback clients, when it is installed.
 /// Without it yt-dlp looks for a Deno on PATH itself.
 pub fn deno_program() -> Option<PathBuf> {
     installed(&DENO, &tools_dir()?)
 }
 
-/// Whether a `yt-dlp` is on PATH, to carry playback while Yumu's own copy
+/// Whether a `yt-dlp` is on PATH, to carry playback while YumuZip's own copy
 /// downloads. Reads directories, so call it off the UI thread.
 pub fn system_yt_dlp_exists() -> bool {
     let Some(path) = std::env::var_os("PATH") else {
@@ -309,7 +309,7 @@ pub async fn install(
     let asset = (tool.asset)().ok_or(format!("{name} has no build for this computer."))?;
     std::fs::create_dir_all(tools)
         .map_err(|e| format!("Could not create {}: {e}", tools.display()))?;
-    // One install at a time, even across two Yumu windows: the other one
+    // One install at a time, even across two YumuZip windows: the other one
     // waits, and finds the copy this one put in place.
     let _lock = InstallLock::acquire(tools).await?;
     recover(tools, tool.dir);
@@ -534,7 +534,7 @@ fn recover(tools: &Path, name: &str) {
     }
 }
 
-/// Removes what an interrupted install left, unless another Yumu is
+/// Removes what an interrupted install left, unless another YumuZip is
 /// installing right now. Touches the disk: call it off the UI thread.
 pub fn tidy(tools: &Path) {
     let Ok(file) = std::fs::OpenOptions::new()
@@ -551,7 +551,7 @@ pub fn tidy(tools: &Path) {
     }
 }
 
-/// The release of Yumu's copy of `tool`, from its version file.
+/// The release of YumuZip's copy of `tool`, from its version file.
 fn installed_version(tool: &Tool, tools: &Path) -> Option<String> {
     std::fs::read_to_string(tools.join(tool.dir).join(VERSION_FILE)).ok()
 }
@@ -575,15 +575,15 @@ fn runs(name: &str, program: &Path) -> Result<(), String> {
     }
 }
 
-/// An OS lock on a file in the tools folder, held while one Yumu installs.
-/// The system releases it when the file closes, even if Yumu crashes.
+/// An OS lock on a file in the tools folder, held while one YumuZip installs.
+/// The system releases it when the file closes, even if YumuZip crashes.
 struct InstallLock {
     /// Held, never read: closing it releases the lock.
     _file: std::fs::File,
 }
 
 impl InstallLock {
-    /// Waits for any other Yumu's install to finish.
+    /// Waits for any other YumuZip's install to finish.
     async fn acquire(tools: &Path) -> Result<Self, String> {
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -622,7 +622,7 @@ fn unpack(reader: impl Read + std::io::Seek, into: &Path) -> Result<(), String> 
             continue;
         }
         if entry.is_symlink() {
-            return Err("The download has a link, which Yumu does not unpack.".into());
+            return Err("The download has a link, which YumuZip does not unpack.".into());
         }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("Could not unpack: {e}"))?;
@@ -839,7 +839,7 @@ Path      : C:\\a\\deno\\target\\release\\deno-x86_64-pc-windows-msvc.zip\n";
         std::fs::write(&part, b"half").unwrap();
         let busy = InstallLock::acquire(&tools).await.unwrap();
         tidy(&tools);
-        assert!(part.exists(), "another Yumu is downloading it");
+        assert!(part.exists(), "another YumuZip is downloading it");
         drop(busy);
         tidy(&tools);
         assert!(!part.exists(), "left by an interrupted install");

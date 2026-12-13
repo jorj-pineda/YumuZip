@@ -1,9 +1,9 @@
-//! Yumu, a native client for YouTube Music.
+//! YumuZip, a native client for YouTube Music.
 //!
-//! `yumu` opens the app window. `yumu artist song` is the command-line
+//! `yumuzip` opens the app window. `yumuzip artist song` is the command-line
 //! prototype: it searches and plays the top results in the terminal.
 
-// On Windows Yumu is a window program, so opening it from Explorer, Start or
+// On Windows YumuZip is a window program, so opening it from Explorer, Start or
 // a shortcut shows no console window beside it. The terminal player attaches
 // to the terminal it was started from instead; see `attach_terminal`.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
@@ -41,7 +41,7 @@ fn main() {
         app::run().map_err(|e| e.to_string().into())
     } else if query.trim().is_empty() {
         // Asked for the terminal player, but with nothing to search.
-        eprintln!("usage: yumu [search terms]");
+        eprintln!("usage: yumuzip [search terms]");
         std::process::exit(2);
     } else {
         tokio::runtime::Runtime::new()

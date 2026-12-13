@@ -1,6 +1,6 @@
 # Third-party notices
 
-Yumu builds on the work of the projects below. Code adapted from them keeps
+YumuZip builds on the work of the projects below. Code adapted from them keeps
 its original copyright and license, reproduced here. Each source file that
 adapts their code names its origin in a comment at the top.
 
@@ -8,7 +8,7 @@ adapts their code names its origin in a comment at the top.
 
 <https://github.com/crmne/spotifast>
 
-Yumu's architecture, player engine and interface are modelled on Spotifast,
+YumuZip's architecture, player engine and interface are modelled on Spotifast,
 and parts of its code are adapted from it.
 
 ```
@@ -39,7 +39,7 @@ SOFTWARE.
 
 <https://github.com/sozercan/kaset>
 
-Several of Yumu's features are inspired by Kaset, a native macOS YouTube
+Several of YumuZip's features are inspired by Kaset, a native macOS YouTube
 Music client.
 
 ```
@@ -70,7 +70,7 @@ SOFTWARE.
 
 <https://github.com/rsms/inter>
 
-Yumu's interface text is set in Inter (Regular and SemiBold, version 4.1),
+YumuZip's interface text is set in Inter (Regular and SemiBold, version 4.1),
 the typeface Spotifast uses. The font files are in `assets/fonts/` and are
 built into the app.
 
@@ -173,7 +173,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 <https://lucide.dev>
 
-Yumu's icons are Lucide icons (lucide-static 0.460.0), the set Spotifast
+YumuZip's icons are Lucide icons (lucide-static 0.460.0), the set Spotifast
 uses. The SVG files are in `assets/icons/` and are built into the app. They
 are recoloured white so the app can tint them, and the play, pause and skip
 shapes are filled.

@@ -15,7 +15,7 @@ permissions:
 jobs:
   checks:
     name: checks (${{ matrix.os }})
-    # Yumu targets macOS, Linux and Windows; each must build and pass.
+    # YumuZip targets macOS, Linux and Windows; each must build and pass.
     strategy:
       fail-fast: false
       matrix:

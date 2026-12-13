@@ -390,10 +390,10 @@ pub enum SignOutOutcome {
 }
 
 /// What the backend has to tell the window.
-/// A step in getting Yumu's own yt-dlp (see [`Backend::prepare_playback`]).
+/// A step in getting YumuZip's own yt-dlp (see [`Backend::prepare_playback`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SetupUpdate {
-    /// Yumu's own copy is installed and playback uses it.
+    /// YumuZip's own copy is installed and playback uses it.
     Ready,
     /// Not installed yet; `system` says whether a yt-dlp on PATH can play
     /// meanwhile.
@@ -406,7 +406,7 @@ pub enum SetupUpdate {
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
-    /// How far getting Yumu's own yt-dlp has come.
+    /// How far getting YumuZip's own yt-dlp has come.
     Setup(SetupUpdate),
     /// Search terms that complete what is typed in the search field.
     /// Failures are quiet: the field just shows no suggestions.
@@ -801,7 +801,7 @@ impl Backend {
         }
     }
 
-    /// Makes sure Yumu's own yt-dlp is installed, downloading it when it is
+    /// Makes sure YumuZip's own yt-dlp is installed, downloading it when it is
     /// missing, and reports each step as an [`Event::Setup`]. Then gets Deno
     /// the same way, quietly.
     pub fn prepare_playback(&self) {
@@ -819,7 +819,7 @@ impl Backend {
         runtime.spawn(async move {
             let Some(tools) = crate::tools::tools_dir() else {
                 return send(SetupUpdate::Failed {
-                    why: "Yumu could not find a folder for its files.".into(),
+                    why: "YumuZip could not find a folder for its files.".into(),
                     system: crate::tools::system_yt_dlp_exists(),
                 });
             };
@@ -3916,7 +3916,7 @@ const ARTWORK_HEADER_TARGET_PX: u32 = 224;
 /// user agent. No overall timeout: the downloads are large.
 fn tools_http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .user_agent(concat!("yumu/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("yumuzip/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(60))
         .build()
@@ -4225,7 +4225,7 @@ fn dotted<'a>(parts: impl IntoIterator<Item = Option<&'a str>>) -> String {
 
 /// Characters some uploads use as invisible padding, often a whole "blank"
 /// title: the Hangul filler and its halfwidth form, and the empty Braille
-/// pattern. They are meant to show nothing, but no font Yumu loads has them,
+/// pattern. They are meant to show nothing, but no font YumuZip loads has them,
 /// so egui would draw a box for each one. The Hangul choseong and jungseong
 /// fillers (U+115F, U+1160) stay: they help spell real Korean syllables.
 fn is_blank_filler(c: char) -> bool {
