@@ -50,13 +50,6 @@ pub fn install(ctx: &egui::Context) {
 
 fn definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
-    // Inter sits ahead of Ubuntu-Light for all proportional text, so keeping
-    // Ubuntu-Light in memory only wastes RAM. Keep Hack (monospace) and the
-    // emoji fallbacks.
-    fonts.font_data.remove("Ubuntu-Light");
-    for family in fonts.families.values_mut() {
-        family.retain(|name| name != "Ubuntu-Light");
-    }
     for (name, bytes) in [
         (
             "inter",
@@ -163,26 +156,26 @@ fn japanese_candidates() -> Vec<Candidate> {
     found
 }
 
-/// Adds `font` behind every font already there, in every family text uses.
-fn add_behind(ctx: &egui::Context, name: &str, font: egui::FontData) {
-    ctx.add_font(egui::epaint::text::FontInsert::new(
-        name,
-        font,
-        [
+/// Builds font definitions with every loaded [`Extra`] placed behind the
+/// built-in fonts in canonical [`Extra::ALL`] priority order, regardless of
+/// which script triggered a load first.
+fn definitions_with(loaded: &[(Extra, Arc<egui::FontData>)]) -> egui::FontDefinitions {
+    let mut fonts = definitions();
+    for extra in Extra::ALL {
+        let Some((_, data)) = loaded.iter().find(|(e, _)| *e == extra) else {
+            continue;
+        };
+        let name = extra.name().to_string();
+        fonts.font_data.insert(name.clone(), Arc::clone(data));
+        for family in [
             egui::FontFamily::Proportional,
             egui::FontFamily::Monospace,
-            heading_family(ctx),
-        ]
-        .into_iter()
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .map(|family| egui::epaint::text::InsertFontFamily {
-            family,
-            priority: egui::epaint::text::FontPriority::Lowest,
-        })
-        .collect(),
-    ));
-    ctx.request_repaint();
+            egui::FontFamily::Name(SEMIBOLD.into()),
+        ] {
+            fonts.families.entry(family).or_default().push(name.clone());
+        }
+    }
+    fonts
 }
 
 /// A font loaded only once text needs it.
@@ -220,14 +213,17 @@ impl Extra {
                     &[Extra::Japanese]
                 }
             }
-            // CJK ideographs and punctuation: Japanese kanji cover most of
-            // them (and Noto Sans CJK on Linux covers all of them); fall back
-            // to the Simplified Chinese font only if a glyph is still missing.
+            // CJK ideographs, CJK punctuation, and fullwidth ASCII/symbols
+            // (e.g. `～` in `Ado ～ Live ～`): Japanese covers most of them
+            // (and Noto Sans CJK on Linux covers all of them); fall back to
+            // the Simplified Chinese font only if a glyph is still missing.
             0x2E80..=0x2FDF
             | 0x3000..=0x303F
             | 0x3400..=0x4DBF
             | 0x4E00..=0x9FFF
             | 0xF900..=0xFAFF
+            | 0xFF01..=0xFF64
+            | 0xFFE0..=0xFFEE
             | 0x20000..=0x3FFFF => &[Extra::Japanese, Extra::Chinese],
             _ => &[Extra::Other],
         }
@@ -417,11 +413,13 @@ fn wait_for_passes(ctx: &egui::Context, since: u64, passes: u64) {
     }
 }
 
-/// Adds `font` and waits until egui uses it: it takes effect at the start of
-/// the pass after the one running now.
-fn add_and_wait(ctx: &egui::Context, name: &str, font: egui::FontData) {
-    add_behind(ctx, name, font);
-    // Read after adding: a pass that started before the add may still end.
+/// Applies `loaded` in canonical priority order and waits until egui uses
+/// them: `set_fonts` takes effect at the start of the pass after the one
+/// running now.
+fn apply_and_wait(ctx: &egui::Context, loaded: &[(Extra, Arc<egui::FontData>)]) {
+    ctx.set_fonts(definitions_with(loaded));
+    ctx.request_repaint();
+    // Read after setting: a pass that started before the update may still end.
     let since = ctx.cumulative_pass_nr();
     wait_for_passes(ctx, since, 2);
 }
@@ -437,7 +435,7 @@ pub fn install_fallback(ctx: &egui::Context) {
         .name("yumu-fonts".into())
         .spawn(move || {
             wait_for_passes(&ctx, 0, 1);
-            let mut loaded = Vec::new();
+            let mut loaded: Vec<(Extra, Arc<egui::FontData>)> = Vec::new();
             // Characters no candidate has, or that a loaded font lacks.
             let mut hopeless = HashSet::new();
             let mut known = std::collections::HashMap::new();
@@ -455,15 +453,15 @@ pub fn install_fallback(ctx: &egui::Context) {
                     if wanted.is_empty() {
                         continue;
                     }
-                    let font = if loaded.contains(&extra) {
+                    let font = if loaded.iter().any(|(e, _)| *e == extra) {
                         None
                     } else {
                         read_covering(&extra.candidates(), &wanted, &mut known)
                     };
                     match font {
                         Some(font) => {
-                            add_and_wait(&ctx, extra.name(), font);
-                            loaded.push(extra);
+                            loaded.push((extra, Arc::new(font)));
+                            apply_and_wait(&ctx, &loaded);
                             // Re-check what is still missing so a font that
                             // covers shared ideographs (e.g. Japanese kanji)
                             // avoids loading the Chinese fallback unnecessarily.
@@ -478,10 +476,9 @@ pub fn install_fallback(ctx: &egui::Context) {
                         }
                     }
                 }
-                if Extra::ALL
-                    .iter()
-                    .all(|extra| loaded.contains(extra) || extra.candidates().is_empty())
-                {
+                if Extra::ALL.iter().all(|extra| {
+                    loaded.iter().any(|(e, _)| e == extra) || extra.candidates().is_empty()
+                }) {
                     break;
                 }
             }
@@ -505,17 +502,12 @@ mod tests {
         crate::theme::apply(&ctx, &crate::theme::Palette::dark());
         let heading = ctx.global_style().text_styles[&egui::TextStyle::Heading].clone();
         assert_eq!(heading.family, egui::FontFamily::Name(SEMIBOLD.into()));
-        // Inter comes first, Ubuntu-Light is dropped, and Hack stays for monospace.
+        // Inter comes first, and egui's built-in fonts stay behind it for
+        // symbols, monospace, and emoji Inter lacks.
         let fonts = definitions();
         assert_eq!(fonts.families[&heading.family][0], "inter-semibold");
         assert_eq!(fonts.families[&egui::FontFamily::Proportional][0], "inter");
-        assert!(!fonts.font_data.contains_key("Ubuntu-Light"));
-        assert!(
-            fonts
-                .families
-                .values()
-                .all(|names| !names.iter().any(|n| n == "Ubuntu-Light"))
-        );
+        assert!(fonts.font_data.contains_key("Ubuntu-Light"));
         assert!(fonts.font_data.contains_key("Hack"));
         // Drawing a heading in the family must not panic: egui knows it.
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -529,6 +521,8 @@ mod tests {
         assert_eq!(Extra::for_char('う'), &[Extra::Japanese]);
         assert_eq!(Extra::for_char('ア'), &[Extra::Japanese]);
         assert_eq!(Extra::for_char('这'), &[Extra::Japanese, Extra::Chinese]);
+        assert_eq!(Extra::for_char('～'), &[Extra::Japanese, Extra::Chinese]);
+        assert_eq!(Extra::for_char('（'), &[Extra::Japanese, Extra::Chinese]);
         assert_eq!(Extra::for_char('\u{A78B}'), &[Extra::Other]);
         if cfg!(any(target_os = "macos", target_os = "windows")) {
             assert_eq!(Extra::for_char('가'), &[Extra::Korean]);
@@ -594,5 +588,30 @@ mod tests {
                 .values()
                 .all(|c| c.has('\u{A78B}') && !c.has('가') && c.has('A'))
         );
+    }
+
+    #[test]
+    fn fallback_priority_stays_canonical_regardless_of_load_order() {
+        let dummy = Arc::new(egui::FontData::from_static(b""));
+        let defs = definitions_with(&[
+            (Extra::Chinese, Arc::clone(&dummy)),
+            (Extra::Japanese, Arc::clone(&dummy)),
+        ]);
+        for family in [
+            egui::FontFamily::Proportional,
+            egui::FontFamily::Monospace,
+            egui::FontFamily::Name(SEMIBOLD.into()),
+        ] {
+            let names = &defs.families[&family];
+            let jp = names
+                .iter()
+                .position(|n| n == Extra::Japanese.name())
+                .expect("japanese fallback present");
+            let zh = names
+                .iter()
+                .position(|n| n == Extra::Chinese.name())
+                .expect("chinese fallback present");
+            assert!(jp < zh, "Japanese must stay ahead of Chinese in {family:?}");
+        }
     }
 }
