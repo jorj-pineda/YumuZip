@@ -23,9 +23,89 @@ use std::{
     time::Duration,
 };
 
-/// The AAC stream in an m4a container. symphonia decodes it; Opus in WebM
-/// does not decode yet.
-const AUDIO_FORMAT: &str = "140";
+/// The AAC stream in an m4a container, or the Opus stream in WebM when a
+/// track has no AAC (src/opus.rs). AAC first: rodio decodes it as the m4a
+/// arrives, and it is what every track was tested with.
+const AUDIO_FORMAT: &str = "140/251";
+
+/// A track's decoder: rodio's for AAC, ours for Opus.
+enum Track {
+    Aac(Box<rodio::Decoder<StreamReader>>),
+    Opus(Box<crate::opus::OpusSource>),
+}
+
+impl Track {
+    /// Open `reader`'s audio, choosing the decoder from its first bytes.
+    /// `len` is the whole download's length once it is known, which lets the
+    /// decoder seek; without it the decoder starts on the first bytes.
+    fn open(mut reader: StreamReader, len: Option<u64>) -> Result<Self, String> {
+        if crate::opus::is_webm(&mut reader).map_err(|e| e.to_string())? {
+            let source = crate::opus::OpusSource::open(reader, len)?;
+            return Ok(Self::Opus(Box::new(source)));
+        }
+        let builder = rodio::Decoder::builder()
+            .with_data(reader)
+            .with_hint("m4a")
+            .with_mime_type("audio/mp4");
+        // Not seekable while downloading: the m4a header comes first, so the
+        // decoder can start on the first bytes. A seekable one reads to the
+        // end of the file before it plays anything.
+        let builder = match len {
+            Some(len) => builder.with_byte_len(len),
+            None => builder.with_seekable(false),
+        };
+        let decoder = builder.build().map_err(|e| e.to_string())?;
+        Ok(Self::Aac(Box::new(decoder)))
+    }
+}
+
+impl Iterator for Track {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        match self {
+            Self::Aac(decoder) => decoder.next(),
+            Self::Opus(source) => source.next(),
+        }
+    }
+}
+
+impl Source for Track {
+    fn current_span_len(&self) -> Option<usize> {
+        match self {
+            Self::Aac(decoder) => decoder.current_span_len(),
+            Self::Opus(source) => source.current_span_len(),
+        }
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        match self {
+            Self::Aac(decoder) => decoder.channels(),
+            Self::Opus(source) => source.channels(),
+        }
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        match self {
+            Self::Aac(decoder) => decoder.sample_rate(),
+            Self::Opus(source) => source.sample_rate(),
+        }
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        match self {
+            Self::Aac(decoder) => decoder.total_duration(),
+            Self::Opus(source) => source.total_duration(),
+        }
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        match self {
+            Self::Aac(decoder) => decoder.try_seek(pos),
+            Self::Opus(source) => source.try_seek(pos),
+        }
+    }
+}
 
 /// What went wrong while starting or playing a track.
 #[derive(Debug)]
@@ -1044,20 +1124,15 @@ impl Playback {
         cancel_reader: Arc<AtomicBool>,
     ) -> Result<Self, PlayError> {
         let volume = volume.clamp(0.0, 1.0);
-        // Not seekable: the m4a header comes first, so the decoder can start
-        // on the first bytes. A seekable one reads to the end of the file
-        // before it plays anything.
-        let decoder = rodio::Decoder::builder()
-            .with_data(audio.download.cancellable_reader(cancel_reader.clone()))
-            .with_hint("m4a")
-            .with_mime_type("audio/mp4")
-            .with_seekable(false)
-            .build()
-            // A failed download is why there is nothing to decode; say so.
-            .map_err(|e| match audio.failure() {
-                Some(why) => PlayError::Track(why),
-                None => PlayError::Decode(e.to_string()),
-            })?;
+        let decoder = Track::open(
+            audio.download.cancellable_reader(cancel_reader.clone()),
+            None,
+        )
+        // A failed download is why there is nothing to decode; say so.
+        .map_err(|e| match audio.failure() {
+            Some(why) => PlayError::Track(why),
+            None => PlayError::Decode(e),
+        })?;
         let duration = decoder.total_duration();
         // Buffer ~1 second of decoded PCM off the audio callback thread.
         let capacity_frames = decoder.sample_rate().get() as usize;
@@ -1116,16 +1191,12 @@ impl Playback {
         }
         if let Some(target) = self.pending_paused_seek.get() {
             if target.is_zero() && !self.audio.is_done() {
-                let decoder = rodio::Decoder::builder()
-                    .with_data(self.audio.download.cancellable_reader(cancel.clone()))
-                    .with_hint("m4a")
-                    .with_mime_type("audio/mp4")
-                    .with_seekable(false)
-                    .build()
-                    .map_err(|e| match self.audio.failure() {
-                        Some(why) => PlayError::Track(why),
-                        None => PlayError::Decode(e.to_string()),
-                    })?;
+                let decoder =
+                    Track::open(self.audio.download.cancellable_reader(cancel.clone()), None)
+                        .map_err(|e| match self.audio.failure() {
+                            Some(why) => PlayError::Track(why),
+                            None => PlayError::Decode(e),
+                        })?;
                 // Retire the cancellation slot and check the flag under the
                 // same lock before installing the replacement stream so a
                 // racing `pause()` cannot poison the live decoder with EOF.
@@ -1224,13 +1295,8 @@ impl Playback {
     }
 
     fn build_seeked_stream(&self, to: Duration, len: u64) -> Result<PcmStream, PlayError> {
-        let mut decoder = rodio::Decoder::builder()
-            .with_data(self.audio.download.reader())
-            .with_hint("m4a")
-            .with_mime_type("audio/mp4")
-            .with_byte_len(len)
-            .build()
-            .map_err(|e| PlayError::Decode(e.to_string()))?;
+        let mut decoder =
+            Track::open(self.audio.download.reader(), Some(len)).map_err(PlayError::Decode)?;
         // Past the end means the end, not a position that never arrives.
         let to = decoder.total_duration().map_or(to, |total| to.min(total));
         // Seek the new decoder before touching the playing one, so a failed

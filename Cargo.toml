@@ -18,8 +18,15 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
-# Audio output and AAC/m4a decoding only; nothing else is needed yet.
+# Audio output and AAC/m4a decoding.
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp4"] }
+# Already in the build through rodio; named here with its WebM (mkv) reader
+# so src/opus.rs can open the Opus stream that tracks without AAC fall back
+# to, and hand it a decoder rodio does not have.
+symphonia = { version = "0.5.4", default-features = false, features = ["mkv"] }
+# Decodes Opus with the reference libopus (C, built from bundled source),
+# for tracks that have no AAC stream. 0.2 matches rodio's symphonia 0.5.
+symphonia-adapter-libopus = "0.2.9"
 # The app window (egui), the same stack and version as Spotifast so its UI
 # code can be adapted. glow draws with OpenGL; accesskit exposes controls to
 # screen readers; links opens sign-in URLs in the browser; wayland and x11 are
