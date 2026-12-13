@@ -3680,6 +3680,7 @@ fn parse_tv_track_tiles(root: &serde_json::Value) -> Vec<TrackRow> {
                     o.get("thumbnailOverlayTimeStatusRenderer")
                         .and_then(|r| r.get("text"))
                         .and_then(parse_tv_text)
+                        .filter(|text| !text.is_empty())
                 })
             });
         let duration_secs = length.as_deref().and_then(parse_tv_duration_secs);
@@ -4197,7 +4198,11 @@ fn rows<T>(items: Vec<T>, row: fn(T) -> Row) -> Vec<Row> {
 }
 
 fn names(artists: &[rustypipe::model::ArtistId]) -> String {
-    let names: Vec<_> = artists.iter().map(|a| shown(a.name.clone())).collect();
+    let names: Vec<_> = artists
+        .iter()
+        .map(|a| shown(a.name.clone()))
+        .filter(|name| !name.is_empty())
+        .collect();
     names.join(", ")
 }
 
