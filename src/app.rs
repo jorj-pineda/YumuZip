@@ -1,7 +1,7 @@
 //! The app window: owns what the interface shows, draws it each frame, and
 //! applies the actions the views asked for once drawing is done.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -1354,7 +1354,7 @@ impl App {
                     self.artwork.mark_in_flight(key);
                 }
             }
-            Action::UploadArtwork(_) => {}
+            Action::UploadArtwork(_) | Action::KeepArtwork(_) => {}
             Action::SignOut => {
                 let AuthStatus::SignedIn { premium, .. } = &self.auth.status else {
                     return;
@@ -2293,10 +2293,14 @@ impl App {
         let sidebar_drawn = self.sidebar_content_key();
         let sidebar_uploads = std::mem::take(&mut self.sidebar_uploads);
         let mut upload_keys = Vec::new();
+        let mut visible_artwork = HashSet::new();
         let mut draw_actions = Vec::new();
         for action in std::mem::take(&mut self.actions) {
             match action {
                 Action::UploadArtwork(key) => upload_keys.push(key),
+                Action::KeepArtwork(key) => {
+                    visible_artwork.insert(key);
+                }
                 other => draw_actions.push(other),
             }
         }
@@ -2383,14 +2387,18 @@ impl App {
         // staying on screen; discard unseen or replaced-view responses.
         if self.visible_content_key() == content_drawn {
             for key in upload_keys {
-                if self.artwork.upload_staged(ui.ctx(), &key) {
+                if self.artwork.upload_staged(ui.ctx(), &key, &visible_artwork) {
+                    visible_artwork.insert(key);
                     had_actions = true;
                 }
             }
+        } else {
+            self.artwork.clear_overflow();
         }
         if self.sidebar_content_key() == sidebar_drawn {
             for key in sidebar_uploads {
-                if self.artwork.upload_staged(ui.ctx(), &key) {
+                if self.artwork.upload_staged(ui.ctx(), &key, &visible_artwork) {
+                    visible_artwork.insert(key);
                     had_actions = true;
                 }
             }
@@ -7323,6 +7331,7 @@ mod tests {
                         .show(ui, |ui| {
                             ui::detail::draw_track_credits(
                                 ui,
+                                egui::Id::new("test_credits"),
                                 artists,
                                 album,
                                 "",
@@ -9073,7 +9082,10 @@ mod tests {
                 rgba: vec![255, 0, 0, 255],
             }),
         );
-        assert!(app.artwork.upload_staged(&ctx, &cached_art));
+        assert!(
+            app.artwork
+                .upload_staged(&ctx, &cached_art, &HashSet::new())
+        );
         assert!(app.artwork.get(&cached_art).is_some());
         app.artwork.mark_in_flight(inflight_art.clone());
 
@@ -9106,7 +9118,10 @@ mod tests {
                 rgba: vec![0, 255, 0, 255],
             }),
         );
-        assert!(app.artwork.upload_staged(&ctx, &inflight_art));
+        assert!(
+            app.artwork
+                .upload_staged(&ctx, &inflight_art, &HashSet::new())
+        );
         assert!(
             app.detail
                 .get_cached(DetailKind::Playlist, "VLLM", true)

@@ -23,8 +23,14 @@ const HEADER_ART_PT: u32 = 112;
 /// oversizing textures on 3× displays or paying 4× RAM on 1× displays.
 const MAX_ART_SCALE: f32 = 2.0;
 
-/// Maximum GPU textures kept in memory (count cap alongside [`MAX_TEXTURE_BYTES`]).
+/// Maximum GPU textures kept in memory (soft count cap alongside
+/// [`MAX_TEXTURE_BYTES`]; currently visible covers are protected from eviction
+/// up to [`HARD_MAX_TEXTURES`]).
 const MAX_TEXTURES: usize = 128;
+
+/// Absolute ceiling on cached GPU textures even if a single viewport shows
+/// hundreds of covers at once.
+const HARD_MAX_TEXTURES: usize = 256;
 
 /// Maximum decoded RGBA bytes kept across cached textures (10 MiB; ~52 2×
 /// headers or 128 1× headers).
@@ -49,6 +55,10 @@ pub struct ArtworkCache {
     staged: HashMap<ArtworkKey, DecodedImage>,
     failed: HashSet<ArtworkKey>,
     failed_order: VecDeque<ArtworkKey>,
+    /// Covers that could not upload because [`HARD_MAX_TEXTURES`] visible
+    /// covers already fill the cache; kept here so they do not re-fetch every
+    /// frame until eviction frees room or the view changes.
+    overflow: HashSet<ArtworkKey>,
 }
 
 impl ArtworkCache {
@@ -60,6 +70,21 @@ impl ArtworkCache {
         self.textures.get(key).map(|(handle, _)| handle)
     }
 
+    /// Any cached texture for `url` (preferring the largest decoded size), so
+    /// changing display DPI or zoom keeps showing the previous cover while the
+    /// new size loads or if fetching it fails.
+    pub fn get_any_size(&self, url: &str) -> Option<(&ArtworkKey, &egui::TextureHandle)> {
+        self.textures
+            .iter()
+            .filter(|(k, _)| k.url == url)
+            .max_by_key(|(k, _)| k.target_px)
+            .map(|(k, (handle, _))| (k, handle))
+    }
+
+    pub fn has_staged(&self) -> bool {
+        !self.staged.is_empty()
+    }
+
     pub fn is_staged(&self, key: &ArtworkKey) -> bool {
         self.staged.contains_key(key)
     }
@@ -69,6 +94,7 @@ impl ArtworkCache {
             && !self.in_flight.contains(key)
             && !self.staged.contains_key(key)
             && !self.failed.contains(key)
+            && !self.overflow.contains(key)
     }
 
     /// Record `key` as in-flight after the backend admitted the request.
@@ -92,15 +118,20 @@ impl ArtworkCache {
         }
     }
 
-    /// Upload a staged image confirmed visible during this frame. Returns
-    /// `true` if a new texture was uploaded.
-    pub fn upload_staged(&mut self, ctx: &egui::Context, key: &ArtworkKey) -> bool {
+    /// Upload a staged image confirmed visible during this frame, protecting
+    /// every key in `visible` from eviction so a large viewport never thrashes.
+    /// Returns `true` if a new texture was uploaded.
+    pub fn upload_staged(
+        &mut self,
+        ctx: &egui::Context,
+        key: &ArtworkKey,
+        visible: &HashSet<ArtworkKey>,
+    ) -> bool {
         let Some(decoded) = self.staged.remove(key) else {
             return false;
         };
         if let Some(color_image) = to_color_image(&decoded) {
-            self.insert_texture(ctx, key.clone(), color_image);
-            true
+            self.insert_texture(ctx, key.clone(), color_image, visible)
         } else {
             self.mark_failed(key.clone());
             false
@@ -111,6 +142,11 @@ impl ArtworkCache {
     /// off-screen or navigated-away artwork never uploads or evicts live covers.
     pub fn discard_staged(&mut self) {
         self.staged.clear();
+    }
+
+    /// Forget overflow skips (e.g. after navigating to another view).
+    pub fn clear_overflow(&mut self) {
+        self.overflow.clear();
     }
 
     /// Forget previously failed thumbnails (e.g. when the user clicks Refresh
@@ -132,6 +168,7 @@ impl ArtworkCache {
         self.staged.clear();
         self.failed.clear();
         self.failed_order.clear();
+        self.overflow.clear();
     }
 
     fn insert_texture(
@@ -139,19 +176,27 @@ impl ArtworkCache {
         ctx: &egui::Context,
         key: ArtworkKey,
         color_image: egui::ColorImage,
-    ) {
+        visible: &HashSet<ArtworkKey>,
+    ) -> bool {
         if self.textures.contains_key(&key) {
-            return;
+            return false;
         }
         let bytes = color_image.pixels.len().saturating_mul(4);
-        while !self.order.is_empty()
-            && (self.textures.len() >= MAX_TEXTURES
-                || self.total_bytes.saturating_add(bytes) > MAX_TEXTURE_BYTES)
+        while self.textures.len() >= MAX_TEXTURES
+            || self.total_bytes.saturating_add(bytes) > MAX_TEXTURE_BYTES
         {
-            if let Some(oldest) = self.order.pop_front()
+            let Some(evict_pos) = self.order.iter().position(|k| !visible.contains(k)) else {
+                if self.textures.len() >= HARD_MAX_TEXTURES {
+                    self.overflow.insert(key);
+                    return false;
+                }
+                break;
+            };
+            if let Some(oldest) = self.order.remove(evict_pos)
                 && let Some((_, old_bytes)) = self.textures.remove(&oldest)
             {
                 self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+                self.overflow.clear();
             }
         }
         let name = format!("yumu-art:{}:{}", key.target_px, key.url);
@@ -159,6 +204,7 @@ impl ArtworkCache {
         self.order.push_back(key.clone());
         self.textures.insert(key, (handle, bytes));
         self.total_bytes = self.total_bytes.saturating_add(bytes);
+        true
     }
 
     fn mark_failed(&mut self, key: ArtworkKey) {
@@ -246,15 +292,27 @@ pub fn paint(
         egui::Image::from_texture(egui::load::SizedTexture::from_handle(handle))
             .corner_radius(rounding)
             .paint_at(ui, rect);
+        if cache.has_staged() {
+            actions.push(Action::KeepArtwork(key));
+        }
         return;
     }
-    ui.painter().rect_filled(rect, rounding, palette.surface);
-    ui.painter().rect_stroke(
-        rect,
-        rounding,
-        Stroke::new(1.0, palette.outline),
-        egui::StrokeKind::Inside,
-    );
+    if let Some((fallback_key, handle)) = cache.get_any_size(url) {
+        egui::Image::from_texture(egui::load::SizedTexture::from_handle(handle))
+            .corner_radius(rounding)
+            .paint_at(ui, rect);
+        if cache.has_staged() {
+            actions.push(Action::KeepArtwork(fallback_key.clone()));
+        }
+    } else {
+        ui.painter().rect_filled(rect, rounding, palette.surface);
+        ui.painter().rect_stroke(
+            rect,
+            rounding,
+            Stroke::new(1.0, palette.outline),
+            egui::StrokeKind::Inside,
+        );
+    }
     if cache.is_staged(&key) {
         actions.push(Action::UploadArtwork(key));
     } else if cache.should_request(&key) {
@@ -303,6 +361,7 @@ mod tests {
         let capacity = MAX_TEXTURE_BYTES / each_bytes;
         assert!(capacity < MAX_TEXTURES);
 
+        let none_visible = HashSet::new();
         for i in 0..capacity + 3 {
             let k = ArtworkKey {
                 url: format!("https://example.com/header-{i}.jpg"),
@@ -317,7 +376,7 @@ mod tests {
                     rgba: vec![128; each_bytes],
                 }),
             );
-            assert!(cache.upload_staged(&ctx, &k));
+            assert!(cache.upload_staged(&ctx, &k, &none_visible));
         }
 
         assert!(cache.total_bytes <= MAX_TEXTURE_BYTES);
@@ -345,9 +404,69 @@ mod tests {
     }
 
     #[test]
+    fn visible_textures_are_protected_from_eviction_and_dpi_change_keeps_fallback() {
+        let ctx = egui::Context::default();
+        let mut cache = ArtworkCache::default();
+        let gen0 = cache.generation();
+        let side = 224;
+        let each_bytes = side * side * 4;
+        let capacity = MAX_TEXTURE_BYTES / each_bytes;
+
+        // Fill past MAX_TEXTURE_BYTES while every cover stays visible: none
+        // of the visible covers are evicted, preventing a refetch loop.
+        let mut visible = HashSet::new();
+        for i in 0..capacity + 5 {
+            let k = ArtworkKey {
+                url: format!("https://example.com/visible-{i}.jpg"),
+                target_px: side as u32,
+            };
+            cache.mark_in_flight(k.clone());
+            cache.receive(
+                gen0,
+                k.clone(),
+                Some(DecodedImage {
+                    size: [side, side],
+                    rgba: vec![128; each_bytes],
+                }),
+            );
+            assert!(cache.upload_staged(&ctx, &k, &visible));
+            visible.insert(k);
+        }
+        assert_eq!(cache.textures.len(), capacity + 5);
+        for k in &visible {
+            assert!(cache.get(k).is_some(), "visible cover must not be evicted");
+        }
+
+        // Once the user navigates away (none of those covers remain visible),
+        // the next upload evicts them back within MAX_TEXTURE_BYTES.
+        let next = ArtworkKey {
+            url: "https://example.com/next-view.jpg".into(),
+            target_px: 112,
+        };
+        cache.mark_in_flight(next.clone());
+        cache.receive(
+            gen0,
+            next.clone(),
+            Some(DecodedImage {
+                size: [112, 112],
+                rgba: vec![64; 112 * 112 * 4],
+            }),
+        );
+        assert!(cache.upload_staged(&ctx, &next, &HashSet::new()));
+        assert!(cache.total_bytes <= MAX_TEXTURE_BYTES);
+
+        // Changing DPI for a cached URL finds the previous size as a fallback.
+        let (fallback_key, _) = cache
+            .get_any_size("https://example.com/next-view.jpg")
+            .expect("cached 112px cover stays available on DPI change");
+        assert_eq!(fallback_key.target_px, 112);
+    }
+
+    #[test]
     fn evicts_oldest_texture_at_capacity_and_uploads_only_confirmed_visible_keys() {
         let ctx = egui::Context::default();
         let mut cache = ArtworkCache::default();
+        let none_visible = HashSet::new();
 
         let first = key(0);
         let gen0 = cache.generation();
@@ -359,7 +478,7 @@ mod tests {
             cache.get(&first).is_none(),
             "staged until confirmed visible"
         );
-        assert!(cache.upload_staged(&ctx, &first));
+        assert!(cache.upload_staged(&ctx, &first, &none_visible));
         assert!(cache.get(&first).is_some());
         assert!(!cache.should_request(&first));
 
@@ -375,7 +494,7 @@ mod tests {
             let k = key(i);
             cache.mark_in_flight(k.clone());
             cache.receive(gen0, k.clone(), Some(pixel_image()));
-            assert!(cache.upload_staged(&ctx, &k));
+            assert!(cache.upload_staged(&ctx, &k, &none_visible));
         }
 
         assert_eq!(cache.textures.len(), MAX_TEXTURES);
@@ -420,7 +539,7 @@ mod tests {
 
         // New request succeeds and uploads cleanly.
         cache.receive(new_gen, shared.clone(), Some(pixel_image()));
-        assert!(cache.upload_staged(&ctx, &shared));
+        assert!(cache.upload_staged(&ctx, &shared, &HashSet::new()));
         assert!(cache.get(&shared).is_some());
     }
 }
