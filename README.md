@@ -61,6 +61,33 @@ The command-line prototype skips tool setup. Let the desktop app finish
 setup first, or install yt-dlp and Deno on your PATH. Then run `cargo run --release --locked -- "artist song"`
 to search and play the top results in the terminal.
 
+## Performance on Windows 11
+
+With Home open and playback stopped, YumuZip used **82–83 MiB** of private
+memory in three runs and **137 MiB** in a fourth. Idle CPU stayed below
+**0.1% of one logical processor** in all four runs.
+
+| What we measured | Result |
+| --- | ---: |
+| Private working set across 24 samples | 82–137 MiB |
+| Process CPU time per ~32 seconds idle | 16–31 ms |
+| Release executable, excluding yt-dlp and Deno | 21.4 MiB |
+
+<details>
+<summary>How we measured</summary>
+
+On December 13, 2026, we ran the [release build](https://github.com/jorj-pineda/YumuZip/commit/d88884e)
+on a Ryzen 7 5700, twice per theme. The app ran signed out on a separate
+Windows desktop with a 1100 × 700 Home view and playback tools already
+installed. We waited 18 seconds after launch, then sampled the Windows
+private working set every five seconds for six samples per run. We divided
+the change in process CPU time by elapsed time to get single-core usage.
+
+These figures cover the idle app process only. Artwork, fonts and playback
+can change memory use, especially when playing long tracks.
+
+</details>
+
 ## Contributing
 
 Found a bug? [Search existing issues](https://github.com/jorj-pineda/YumuZip/issues)
