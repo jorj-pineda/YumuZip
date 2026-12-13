@@ -23,6 +23,9 @@ use symphonia::core::{
 };
 use symphonia_adapter_libopus::OpusDecoder;
 
+/// How far before a seek target decoding starts, so the decoder has settled.
+const PREROLL: Duration = Duration::from_millis(80);
+
 /// The first four bytes of a WebM (Matroska) file.
 const WEBM_MAGIC: [u8; 4] = [0x1a, 0x45, 0xdf, 0xa3];
 
@@ -78,6 +81,8 @@ pub struct OpusSource {
     spec: SignalSpec,
     total_duration: Option<Duration>,
     seekable: bool,
+    /// Set by a seek to the end, so nothing more plays.
+    ended: bool,
 }
 
 impl OpusSource {
@@ -128,6 +133,7 @@ impl OpusSource {
             spec,
             total_duration,
             seekable,
+            ended: false,
         })
     }
 }
@@ -164,6 +170,9 @@ impl Iterator for OpusSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
+        if self.ended {
+            return None;
+        }
         if self.offset >= self.buffer.len() {
             let decoded = next_decoded(&mut *self.format, &mut self.decoder, self.track_id)?;
             self.spec = *decoded.spec();
@@ -200,24 +209,32 @@ impl Source for OpusSource {
                 underlying_source: "an Opus stream still downloading",
             });
         }
-        let target = self.total_duration.map_or(pos, |total| pos.min(total));
+        // At or past the end is the end. The WebM demuxer cannot always find
+        // the last block's end, and would fail and leave playback where it was.
+        if self.total_duration.is_some_and(|total| pos >= total) {
+            self.ended = true;
+            self.offset = usize::MAX;
+            return Ok(());
+        }
+        // Start decoding a little early: Opus needs about 80 ms to settle
+        // after a reset, and the demuxer may land on either side of the time.
         let seeked = self
             .format
             .seek(
                 SeekMode::Accurate,
                 SeekTo::Time {
-                    time: target.into(),
+                    time: pos.saturating_sub(PREROLL).into(),
                     track_id: Some(self.track_id),
                 },
             )
             .map_err(|e| SeekError::Other(std::sync::Arc::new(e)))?;
         self.decoder.reset();
+        self.ended = false;
         self.offset = usize::MAX;
-        // The demuxer lands on the packet before the target; decode and drop
-        // samples up to the exact time.
+        // Decode and drop samples from where the demuxer landed to `pos`.
         if let Some(base) = self.decoder.codec_params().time_base {
-            let ahead =
-                Duration::from(base.calc_time(seeked.required_ts.saturating_sub(seeked.actual_ts)));
+            let landed = Duration::from(base.calc_time(seeked.actual_ts));
+            let ahead = pos.saturating_sub(landed);
             let frames = (ahead.as_secs_f64() * f64::from(self.spec.rate)).round() as usize;
             let channels = usize::from(self.channels().get());
             for _ in 0..frames * channels {
