@@ -56,7 +56,9 @@ YouTube Music has no public API. Findings so far (November 2026):
   (livestreams, for example). Skipping the webpage fetch
   (`player_skip=webpage`) triggers a bot check; do not.
 - Prefer the AAC stream (`-f 140`, m4a). `rodio` with symphonia decodes it.
-  Opus in WebM does not decode yet.
+  Tracks without it fall back to Opus in WebM (`-f 140/251`), decoded with
+  libopus in `src/opus.rs`; the player tells them apart by the first bytes.
+  Building libopus needs CMake.
 
 ## Architecture
 
