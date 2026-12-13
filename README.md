@@ -13,8 +13,8 @@
 </p>
 
 YumuZip runs on Windows, macOS and Linux. It draws its own interface with
-[egui](https://github.com/emilk/egui) and preloads the next song so you can
-skip ahead without waiting for a new stream to start. There's no embedded
+[egui](https://github.com/emilk/egui) and preloads the next song when
+possible to shorten the wait when you skip ahead. There's no embedded
 browser, Electron or telemetry.
 
 ## What you can do
@@ -49,7 +49,8 @@ On first launch, the app downloads and verifies yt-dlp and Deno for playback.
 Choose **Sign in** in the sidebar and follow the device-code instructions.
 Then double-click a song to play it and queue the results that follow.
 
-For the command-line prototype, run `cargo run --release --locked -- "artist song"`
+The command-line prototype skips tool setup. Let the desktop app finish
+setup first, or install yt-dlp and Deno on your PATH. Then run `cargo run --release --locked -- "artist song"`
 to search and play the top results in the terminal.
 
 ## Contributing

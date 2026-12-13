@@ -79,6 +79,11 @@ Leave unrelated cleanup for another change. Make small commits with plain
 [Conventional Commit](https://www.conventionalcommits.org/) titles such as
 `fix(queue): keep focus on the selected song`.
 
+For agents working in this repository, [AGENTS.md](AGENTS.md) also requires
+`/sol-loop` approval before pushing. Put
+`Reviewed with sol-loop: N rounds with GPT-6.2 Sol. Sol verdict: approved`
+just above the model and tool disclosure, using the actual round count.
+
 Push your branch with `git push -u origin HEAD`, then open a pull request
 against `jorj-pineda/YumuZip` on `main`. Fill in the [template](.github/PULL_REQUEST_TEMPLATE.md).
 
