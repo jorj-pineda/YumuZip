@@ -149,12 +149,13 @@ pub fn run() -> eframe::Result {
             );
             let ctx = cc.egui_ctx.clone();
             app.media = crate::media_keys::open(cc, move || ctx.request_repaint());
-            app.check_auth();
-            app.load_home();
-            app.prepare_playback();
+            // Fonts first, so the fonts thread hears about every title.
             crate::fonts::install(&cc.egui_ctx);
             theme::apply(&cc.egui_ctx, &app.palette);
             crate::fonts::install_fallback(&cc.egui_ctx);
+            app.check_auth();
+            app.load_home();
+            app.prepare_playback();
             Ok(Box::new(app))
         }),
     )

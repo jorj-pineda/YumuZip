@@ -1147,9 +1147,13 @@ impl Backend {
                 Ok::<_, rustypipe::error::Error>(Some(lyrics))
             });
             answer(match task.await {
-                Ok(Ok(lyrics)) => Ok(lyrics.map(|l| Lyrics {
-                    body: l.body.replace("\r\n", "\n"),
-                    source: l.footer,
+                Ok(Ok(lyrics)) => Ok(lyrics.map(|l| {
+                    crate::fonts::notice(&l.body);
+                    crate::fonts::notice(&l.footer);
+                    Lyrics {
+                        body: l.body.replace("\r\n", "\n"),
+                        source: l.footer,
+                    }
                 })),
                 // A song without lyrics can also come back as "not found".
                 Ok(Err(rustypipe::error::Error::Extraction(
@@ -4231,15 +4235,21 @@ fn is_blank_filler(c: char) -> bool {
 /// `text` as it should look: blank fillers become spaces, and the ends are
 /// trimmed, so a title made only of them shows as empty, as it does on
 /// YouTube Music.
+///
+/// Also tells the fonts thread, so a font for any letters the loaded ones
+/// lack is ready by the time the text is drawn.
 fn shown(text: String) -> String {
-    if !text.contains(is_blank_filler) {
-        return text;
-    }
-    let spaced: String = text
-        .chars()
-        .map(|c| if is_blank_filler(c) { ' ' } else { c })
-        .collect();
-    spaced.trim().to_string()
+    let text = if text.contains(is_blank_filler) {
+        let spaced: String = text
+            .chars()
+            .map(|c| if is_blank_filler(c) { ' ' } else { c })
+            .collect();
+        spaced.trim().to_string()
+    } else {
+        text
+    };
+    crate::fonts::notice(&text);
+    text
 }
 
 /// A length in seconds as the clock shows it: 3:07, or 1:02:03.

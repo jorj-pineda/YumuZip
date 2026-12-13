@@ -5484,6 +5484,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "skrifa",
  "souvlaki",
  "tokio",
  "zip",
