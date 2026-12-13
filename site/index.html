@@ -11,7 +11,6 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="assets/app-icon.svg">
   <link rel="stylesheet" href="style.css">
-  <script defer src="wave.js"></script>
 </head>
 <body>
   <header class="wrap">
@@ -25,33 +24,24 @@
   </header>
   <main>
     <div class="stage">
-      <svg id="wave" aria-hidden="true" viewBox="0 0 1600 550" preserveAspectRatio="none">
-        <defs>
-          <linearGradient id="ink">
-            <stop stop-color="#ff4858" stop-opacity=".05"/>
-            <stop offset=".47" stop-color="#e91947"/>
-            <stop offset=".85" stop-color="#ff384b"/>
-            <stop offset="1" stop-color="#ff8266"/>
-          </linearGradient>
-        </defs>
-      </svg>
       <section class="hero wrap" aria-labelledby="headline">
         <div class="intro">
-          <p class="label"><span class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Open source · Built in Rust</p>
+          <p class="label"><span class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Independent desktop player</p>
           <h1 id="headline">Less RAM.<br><em>More jam.</em></h1>
-          <p class="lead">A lightweight, native desktop client for YouTube Music. Keep your playlists close and your browser closed.</p>
+          <p class="lead">I wanted to close the browser and keep the music playing. So I built a small, native YouTube Music client in Rust.</p>
           <div class="actions">
-            <a class="primary" href="#install">Get YumuZip <span aria-hidden="true">↓</span></a>
-            <a class="secondary" href="#features">Explore features</a>
+            <a class="primary" href="#install">Build from source <span aria-hidden="true">↓</span></a>
           </div>
-          <p class="platforms">Windows &nbsp; / &nbsp; macOS &nbsp; / &nbsp; Linux</p>
+          <p class="platforms">Windows · macOS · Linux</p>
         </div>
         <figure>
+          <div class="record" aria-hidden="true"></div>
           <div class="screen">
             <a class="dark" href="assets/home-dark.png"><img src="assets/home-dark.png" width="1100" height="700" alt="Enlarge YumuZip Home in dark mode, showing new releases, artists and the player bar"></a>
             <a class="light" href="assets/home-light.png"><img src="assets/home-light.png" width="1100" height="700" alt="Enlarge YumuZip Home in light mode"></a>
           </div>
           <figcaption>
+            <span class="caption">Fig. 01 &nbsp; / &nbsp; Home</span>
             <fieldset>
               <legend>Preview theme</legend>
               <label><input type="radio" name="appearance" checked>Dark</label>
@@ -71,35 +61,35 @@
       <div><strong>21.4 <small>MiB</small></strong>App executable alone</div>
     </section>
     <section class="wrap section" id="features">
-      <p class="label">Features</p>
-      <h2>Stay in the music.</h2>
-      <div class="features">
+      <h2 class="label">Side A &nbsp; / &nbsp; Features</h2>
+      <div class="tracks">
         <article>
-          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 7h14M3 15h14M3 23h8M24 22V5l5 2"/><ellipse cx="20" cy="23" rx="4" ry="3.5"/></svg>
-          <h3>Pick what plays next</h3>
-          <p>Double-click a song to play it and queue the tracks that follow. Open the queue beside your search results without losing your place.</p>
+          <h3>Keep your place</h3>
+          <p>Double-click a song and the rest of your results join the queue. Open it on the right while you keep browsing.</p>
         </article>
         <article>
-          <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="22" rx="4"/><path d="M16 15h9v8h-9z"/></svg>
-          <h3>Make room for the game</h3>
-          <p>Switch to the Mini player with <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd>. On macOS, use <kbd>⌘</kbd> instead of Ctrl.</p>
+          <h3>Shrink the player</h3>
+          <p>In the middle of a game? Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> for the Mini player. Use <kbd>⌘</kbd> instead of Ctrl on a Mac.</p>
         </article>
         <article>
-          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 14v4m6-10v16m6-21v26m6-19v12m6-9v6"/></svg>
-          <h3>Find your next favorite</h3>
-          <p>Start a radio station from a song, read lyrics when available or save a new discovery to a playlist.</p>
+          <h3>Let one song lead to another</h3>
+          <p>Start a radio station from a track. Save the good finds to a playlist and pull up lyrics when available.</p>
+        </article>
+        <article>
+          <h3>Pick your colors</h3>
+          <p>Try Graphite for a softer dark background or Lilac for a little color. Dark, Light and Purple are in Settings too.</p>
         </article>
       </div>
     </section>
     <section class="wrap section split" id="install">
       <div>
-        <p class="label">Early access</p>
-        <h2>Get YumuZip.</h2>
+        <p class="label">Side B &nbsp; / &nbsp; Setup</p>
+        <h2>Build YumuZip.</h2>
         <p>Build from source on Windows, macOS or Linux. You can browse signed out. Playback in the app requires <strong>YouTube Music Premium</strong>.</p>
         <a class="link" href="https://github.com/jorj-pineda/YumuZip#run-from-source">Platform prerequisites ↗</a>
       </div>
       <div>
-        <h3>With Git and Rust 1.95+ installed</h3>
+        <h3>Start with Git and Rust 1.95+</h3>
         <pre tabindex="0" aria-label="Build commands"><code>git clone https://github.com/jorj-pineda/YumuZip.git
 cd YumuZip
 cargo run --release --locked</code></pre>
@@ -111,7 +101,7 @@ cargo run --release --locked</code></pre>
       <div>
         <details><summary>Is YumuZip free?</summary><p>Yes. The client is open source under the MIT license. Your Premium subscription is separate and stays with YouTube Music.</p></details>
         <details><summary>How does sign-in work?</summary><p>Enter a one-time device code on Google's sign-in page. YumuZip never sees your password or browser cookies. Your sign-in is stored locally.</p></details>
-        <details><summary>Does it run a browser in the background?</summary><p>No. Rust and egui draw the interface directly. There’s no embedded browser, Electron or app telemetry.</p></details>
+        <details><summary>Does it run a browser in the background?</summary><p>No. YumuZip draws its own interface with egui. It uses no Electron, embedded browser or app telemetry.</p></details>
         <details><summary>Can I listen offline?</summary><p>YumuZip streams music while you listen. It doesn’t save or export audio for offline use.</p></details>
         <details><summary>How can I help?</summary><p>Try the app, <a href="https://github.com/jorj-pineda/YumuZip/issues">report a bug</a> or read the <a href="https://github.com/jorj-pineda/YumuZip/blob/main/CONTRIBUTING.md">contributor guide</a>.</p></details>
       </div>
