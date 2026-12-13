@@ -16,7 +16,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 use eframe::egui;
@@ -273,15 +273,16 @@ impl Extra {
 }
 
 /// Where [`notice`] sends text, once [`install_fallback`] has started.
-static NOTICED: OnceLock<mpsc::SyncSender<String>> = OnceLock::new();
+static NOTICED: OnceLock<mpsc::Sender<String>> = OnceLock::new();
 
 /// Set once the fonts thread has stopped listening, so [`notice`] stops
 /// copying text for it.
 static STOPPED: AtomicBool = AtomicBool::new(false);
 
-/// How many texts may wait for the fonts thread. More are dropped: a title
-/// needing a font is rarely alone, and the next one brings it up again.
-const BACKLOG: usize = 256;
+/// Characters already sent to the fonts thread. Each is sent once, so what
+/// waits for the thread is bounded by the distinct characters seen, and none
+/// is ever dropped.
+static SENT: Mutex<Option<HashSet<char>>> = Mutex::new(None);
 
 /// Tells the fonts thread about text that is about to be shown, so a font
 /// that can draw it is loaded if none is yet. Cheap: plain ASCII, the bulk
@@ -290,8 +291,20 @@ pub fn notice(text: &str) {
     if text.is_ascii() || STOPPED.load(Ordering::Relaxed) {
         return;
     }
-    if let Some(sender) = NOTICED.get() {
-        let _ = sender.try_send(text.to_string());
+    let Some(sender) = NOTICED.get() else {
+        return;
+    };
+    let fresh: String = {
+        let mut sent = SENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sent = sent.get_or_insert_with(HashSet::new);
+        text.chars()
+            .filter(|c| !c.is_ascii() && sent.insert(*c))
+            .collect()
+    };
+    if !fresh.is_empty() {
+        let _ = sender.send(fresh);
     }
 }
 
@@ -348,8 +361,9 @@ fn wait_for_passes(ctx: &egui::Context, since: u64, passes: u64) {
 /// Adds `font` and waits until egui uses it: it takes effect at the start of
 /// the pass after the one running now.
 fn add_and_wait(ctx: &egui::Context, name: &str, font: egui::FontData) {
-    let since = ctx.cumulative_pass_nr();
     add_behind(ctx, name, font);
+    // Read after adding: a pass that started before the add may still end.
+    let since = ctx.cumulative_pass_nr();
     wait_for_passes(ctx, since, 2);
 }
 
@@ -359,7 +373,7 @@ fn add_and_wait(ctx: &egui::Context, name: &str, font: egui::FontData) {
 /// time text needs a character that font has. Glyph checks wait for egui's
 /// first pass, since its fonts do not exist before it.
 pub fn install_fallback(ctx: &egui::Context) {
-    let (sender, receiver) = mpsc::sync_channel::<String>(BACKLOG);
+    let (sender, receiver) = mpsc::channel::<String>();
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new()
         .name("yumu-fonts".into())
