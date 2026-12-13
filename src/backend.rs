@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use crate::settings::{SETTINGS_PATH, Settings};
+use crate::settings::Settings;
 use rustypipe::cache::CacheStorage;
 use rustypipe::client::RustyPipe;
 use rustypipe::error::AuthError;
@@ -25,9 +25,10 @@ use rustypipe::model::{
 /// Fixed HTTPS page where users enter their one-time Google sign-in code.
 pub const DEVICE_LOGIN_URL: &str = "https://www.google.com/device";
 
-const CACHE_DIR: &str = "cache";
-const METADATA_CACHE_PATH: &str = "cache/metadata.json";
-const AUTH_CACHE_PATH: &str = "cache/auth.json";
+/// Test backends that never write sign-in point here, away from the real
+/// sign-in in the user's data folder.
+#[cfg(test)]
+const TEST_AUTH_PATH: &str = "cache/auth.json";
 
 /// Counter for unique temporary file names during atomic writes.
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -608,8 +609,8 @@ impl Backend {
         Self::with(
             runtime,
             OnceLock::new(),
-            PathBuf::from(AUTH_CACHE_PATH),
-            Some(PathBuf::from(SETTINGS_PATH)),
+            crate::paths::auth_file(),
+            Some(crate::paths::settings_file()),
             window,
         )
     }
@@ -668,7 +669,7 @@ impl Backend {
         let backend = Self::with(
             runtime,
             client,
-            PathBuf::from(AUTH_CACHE_PATH),
+            PathBuf::from(TEST_AUTH_PATH),
             Some(settings_path),
             egui::Context::default(),
         );
@@ -705,7 +706,7 @@ impl Backend {
         let backend = Self::with(
             runtime,
             client,
-            PathBuf::from(AUTH_CACHE_PATH),
+            PathBuf::from(TEST_AUTH_PATH),
             None,
             egui::Context::default(),
         );
@@ -2280,12 +2281,12 @@ where
 
 /// Build a metadata-only rustypipe client whose cache is separate from the
 /// GUI's auth file, so CLI and search writes never overwrite sign-in state.
-/// Keeps `.storage_dir("cache")` so rustypipe reports stay inside `cache/`.
+/// Keeps rustypipe's reports in the same folder, beside it.
 pub fn metadata_client() -> Result<RustyPipe, rustypipe::error::Error> {
     RustyPipe::builder()
-        .storage_dir(CACHE_DIR)
+        .storage_dir(crate::paths::state_dir())
         .storage(Box::new(AtomicFileStorage {
-            path: PathBuf::from(METADATA_CACHE_PATH),
+            path: crate::paths::metadata_file(),
             private: false,
         }))
         .no_botguard()

@@ -12,8 +12,6 @@ use serde::{Deserialize, Serialize};
 use crate::backend::write_file_atomic;
 use crate::theme::ThemeMode;
 
-pub const SETTINGS_PATH: &str = "cache/settings.json";
-
 fn default_volume() -> f32 {
     1.0
 }

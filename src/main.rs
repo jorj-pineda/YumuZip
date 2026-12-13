@@ -12,6 +12,7 @@ mod app;
 mod backend;
 mod fonts;
 mod media_keys;
+mod paths;
 mod player;
 mod settings;
 mod theme;

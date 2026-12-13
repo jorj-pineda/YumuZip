@@ -127,24 +127,7 @@ const VERSION_FILE: &str = "yumu-version.txt";
 /// Where Yumu keeps the programs it downloads, or `None` when the system
 /// does not say where the user's data goes.
 pub fn tools_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var_os("HOME")?;
-        Some(PathBuf::from(home).join("Library/Application Support/Yumu/tools"))
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let local = std::env::var_os("LOCALAPPDATA")?;
-        Some(PathBuf::from(local).join("Yumu").join("tools"))
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-        Some(data.join("yumu").join("tools"))
-    }
+    crate::paths::data_dir().map(|dir| dir.join("tools"))
 }
 
 /// A build of a tool: the zip to download and the program inside it.

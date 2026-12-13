@@ -2,7 +2,6 @@
 //! applies the actions the views asked for once drawing is done.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -12,7 +11,7 @@ use crate::backend::{
 };
 use crate::media_keys::{Command, MediaKeys, Snapshot, State as MediaState};
 use crate::player::{PlayerController, PlayerEvent};
-use crate::settings::{SETTINGS_PATH, Settings};
+use crate::settings::Settings;
 use crate::theme::{self, Palette, ThemeMode};
 use crate::ui::artwork::ArtworkCache;
 use crate::ui::auth::{Auth, AuthStatus};
@@ -129,7 +128,7 @@ fn app_icon() -> egui::IconData {
 
 /// Open the app window and run until it is closed.
 pub fn run() -> eframe::Result {
-    let settings = Settings::load_from(Path::new(SETTINGS_PATH));
+    let settings = Settings::load_from(&crate::paths::settings_file());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Yumu")
