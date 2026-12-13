@@ -731,7 +731,7 @@ fn draw_volume_controls(
 
     let mut pct = pct_num;
     let slider_room = if show_pct { room - pct_width } else { room };
-    ui.spacing_mut().slider_width = slider_room.clamp(40.0, 72.0);
+    ui.spacing_mut().slider_width = slider_room.clamp(40.0, 100.0);
     // egui's slider still takes the clicks, drags, arrow keys and screen
     // reader value; only its look is replaced, by the seek bar's: a thin
     // track with the knob shown on hover, instead of a large ringed handle.
@@ -745,7 +745,6 @@ fn draw_volume_controls(
             ] {
                 state.bg_fill = egui::Color32::TRANSPARENT;
                 state.fg_stroke = egui::Stroke::NONE;
-                state.expansion = 0.0;
             }
             ui.add(
                 egui::Slider::new(&mut pct, 0.0..=100.0)
