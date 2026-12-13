@@ -12,6 +12,7 @@ mod app;
 mod backend;
 mod fonts;
 mod media_keys;
+mod paths;
 mod player;
 mod settings;
 mod theme;
@@ -35,6 +36,8 @@ fn main() {
     if !args.is_empty() {
         attach_terminal();
     }
+    // Before anything reads sign-in or settings: a few small files, once.
+    paths::adopt_old_cache();
     let result = if args.is_empty() {
         // The window must run on the main thread (macOS requires it).
         app::run().map_err(|e| e.to_string().into())
