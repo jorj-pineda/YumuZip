@@ -102,13 +102,13 @@ fn embed_windows_icon() {
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     let ico = out.join("yumu.ico");
     std::fs::write(&ico, encode_ico(&images)).expect("write yumu.ico");
-    // rc.exe resolves the icon path from the working directory, not from the
-    // script, so the script names the file absolutely.
+    // A bare name, not an absolute path, so a non-ASCII OUT_DIR cannot trip a
+    // resource compiler that reads the script in a legacy code page.
+    // embed-resource puts OUT_DIR on every compiler's search path.
     let rc = out.join("yumu.rc");
-    let icon_path = ico.display().to_string().replace('\\', "/");
-    std::fs::write(&rc, format!("1 ICON \"{icon_path}\"\n")).expect("write yumu.rc");
+    std::fs::write(&rc, "1 ICON \"yumu.ico\"\n").expect("write yumu.rc");
     embed_resource::compile(&rc, embed_resource::NONE)
-        .manifest_optional()
+        .manifest_required()
         .expect("embed the app icon in the executable");
 }
 
