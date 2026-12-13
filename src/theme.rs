@@ -20,16 +20,19 @@ pub enum ThemeMode {
     Light,
     /// Light with a lilac-grey tint and a purple accent.
     Lilac,
+    /// Dark or Light, following the operating system as it changes.
+    System,
 }
 
 impl ThemeMode {
     /// Every theme, in the order the Settings menu lists them.
-    pub const ALL: [ThemeMode; 5] = [
+    pub const ALL: [ThemeMode; 6] = [
         ThemeMode::Dark,
         ThemeMode::Graphite,
         ThemeMode::Purple,
         ThemeMode::Light,
         ThemeMode::Lilac,
+        ThemeMode::System,
     ];
 
     /// What the Settings menu calls it.
@@ -40,16 +43,28 @@ impl ThemeMode {
             Self::Purple => "Purple theme",
             Self::Light => "Light theme",
             Self::Lilac => "Lilac theme",
+            Self::System => "Match system",
         }
     }
 
+    /// The colours to draw with. System is Dark here; [`Self::palette_for`]
+    /// resolves it once the operating system's appearance is known.
     pub fn palette(self) -> Palette {
         match self {
-            Self::Dark => Palette::dark(),
+            Self::Dark | Self::System => Palette::dark(),
             Self::Graphite => Palette::graphite(),
             Self::Purple => Palette::purple(),
             Self::Light => Palette::light(),
             Self::Lilac => Palette::lilac(),
+        }
+    }
+
+    /// The colours to draw with when egui resolved the appearance to `theme`
+    /// (the operating system's, for System).
+    pub fn palette_for(self, theme: egui::Theme) -> Palette {
+        match (self, theme) {
+            (Self::System, egui::Theme::Light) => Palette::light(),
+            _ => self.palette(),
         }
     }
 }
@@ -209,6 +224,26 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     };
     ctx.set_style_of(theme, style);
     ctx.set_theme(preference);
+}
+
+/// Applies the user's choice. Match system gives egui both a dark and a light
+/// style and lets it follow the operating system, so a change there shows on
+/// the next frame with nothing for the app to watch.
+pub fn apply_mode(ctx: &egui::Context, mode: ThemeMode) {
+    if mode != ThemeMode::System {
+        apply(ctx, &mode.palette());
+        return;
+    }
+    let heading = crate::fonts::heading_family(ctx);
+    for (theme, palette) in [
+        (egui::Theme::Dark, Palette::dark()),
+        (egui::Theme::Light, Palette::light()),
+    ] {
+        let mut style = egui::Style::default();
+        apply_to_style(&mut style, &palette, heading.clone());
+        ctx.set_style_of(theme, style);
+    }
+    ctx.set_theme(egui::ThemePreference::System);
 }
 
 fn apply_to_style(style: &mut egui::Style, palette: &Palette, heading: egui::FontFamily) {

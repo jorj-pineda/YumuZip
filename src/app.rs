@@ -151,7 +151,7 @@ pub fn run() -> eframe::Result {
             app.media = crate::media_keys::open(cc, move || ctx.request_repaint());
             // Fonts first, so the fonts thread hears about every title.
             crate::fonts::install(&cc.egui_ctx);
-            theme::apply(&cc.egui_ctx, &app.palette);
+            theme::apply_mode(&cc.egui_ctx, app.theme);
             crate::fonts::install_fallback(&cc.egui_ctx);
             app.check_auth();
             app.load_home();
@@ -1987,6 +1987,10 @@ impl App {
         }
     }
     fn draw_frame(&mut self, ui: &mut egui::Ui) {
+        // Match system follows the appearance egui resolved for this frame.
+        if self.theme == ThemeMode::System {
+            self.palette = self.theme.palette_for(ui.ctx().theme());
+        }
         for command in self.media.poll() {
             self.media_command(ui.ctx(), command);
         }
@@ -2408,7 +2412,7 @@ impl App {
         }
         self.finish_mini_resize(ui.ctx());
         if std::mem::take(&mut self.theme_dirty) {
-            theme::apply(ui.ctx(), &self.palette);
+            theme::apply_mode(ui.ctx(), self.theme);
         }
         if had_actions {
             ui.ctx().request_repaint();
@@ -4463,6 +4467,35 @@ mod tests {
                 "focused search field must paint a readable focus outline (dark={})",
                 palette.dark
             );
+        }
+    }
+
+    #[test]
+    fn match_system_follows_the_operating_system_as_it_changes() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(Backend::offline("offline"));
+        app.apply(Action::SetTheme(ThemeMode::System));
+        theme::apply_mode(&ctx, app.theme);
+        for system_theme in [egui::Theme::Light, egui::Theme::Dark, egui::Theme::Light] {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                system_theme: Some(system_theme),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.draw_frame(ui);
+                assert_eq!(ui.visuals().dark_mode, system_theme == egui::Theme::Dark);
+            });
+            output.textures_delta.clear();
+            let expected = match system_theme {
+                egui::Theme::Dark => Palette::dark(),
+                egui::Theme::Light => Palette::light(),
+            };
+            assert_eq!(app.palette, expected, "{system_theme:?}");
+            assert_eq!(app.theme, ThemeMode::System);
         }
     }
 
