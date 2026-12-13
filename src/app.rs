@@ -1,7 +1,7 @@
 //! The app window: owns what the interface shows, draws it each frame, and
 //! applies the actions the views asked for once drawing is done.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -1354,7 +1354,7 @@ impl App {
                     self.artwork.mark_in_flight(key);
                 }
             }
-            Action::UploadArtwork(_) => {}
+            Action::UploadArtwork(_) | Action::KeepArtwork(_) => {}
             Action::SignOut => {
                 let AuthStatus::SignedIn { premium, .. } = &self.auth.status else {
                     return;
@@ -2293,10 +2293,14 @@ impl App {
         let sidebar_drawn = self.sidebar_content_key();
         let sidebar_uploads = std::mem::take(&mut self.sidebar_uploads);
         let mut upload_keys = Vec::new();
+        let mut visible_artwork = HashSet::new();
         let mut draw_actions = Vec::new();
         for action in std::mem::take(&mut self.actions) {
             match action {
                 Action::UploadArtwork(key) => upload_keys.push(key),
+                Action::KeepArtwork(key) => {
+                    visible_artwork.insert(key);
+                }
                 other => draw_actions.push(other),
             }
         }
@@ -2383,17 +2387,28 @@ impl App {
         // staying on screen; discard unseen or replaced-view responses.
         if self.visible_content_key() == content_drawn {
             for key in upload_keys {
-                if self.artwork.upload_staged(ui.ctx(), &key) {
+                if self.artwork.upload_staged(ui.ctx(), &key, &visible_artwork) {
+                    visible_artwork.insert(key);
+                    had_actions = true;
+                }
+            }
+        } else {
+            self.artwork.clear_overflow();
+        }
+        if self.sidebar_content_key() == sidebar_drawn {
+            for key in sidebar_uploads {
+                if self.artwork.upload_staged(ui.ctx(), &key, &visible_artwork) {
+                    visible_artwork.insert(key);
                     had_actions = true;
                 }
             }
         }
-        if self.sidebar_content_key() == sidebar_drawn {
-            for key in sidebar_uploads {
-                if self.artwork.upload_staged(ui.ctx(), &key) {
-                    had_actions = true;
-                }
-            }
+        if self.visible_content_key() == content_drawn
+            && self.sidebar_content_key() == sidebar_drawn
+            && self.artwork.needs_trim()
+            && self.artwork.trim(&visible_artwork)
+        {
+            had_actions = true;
         }
         self.artwork.discard_staged();
 
@@ -6816,7 +6831,7 @@ mod tests {
     #[test]
     fn visible_artwork_requests_deduplicate_upload_and_settle_idle() {
         use crate::backend::{ArtworkKey, DecodedImage, HomeFeed};
-        use crate::ui::artwork::HEADER_ART_PX;
+        use crate::ui::artwork::ArtStyle;
 
         let ctx = egui::Context::default();
         let mut app = App::new(Backend::offline("offline"));
@@ -6885,13 +6900,14 @@ mod tests {
         while let Some(ev) = app.backend.poll() {
             events.push(ev);
         }
+        let header_px = ArtStyle::HeaderSquare.target_px(ctx.pixels_per_point());
         let shared_key = ArtworkKey {
             url: shared_url,
-            target_px: HEADER_ART_PX,
+            target_px: header_px,
         };
         let offscreen_key = ArtworkKey {
             url: "https://cdn.example/offscreen-30.jpg".into(),
-            target_px: HEADER_ART_PX,
+            target_px: header_px,
         };
         assert_eq!(
             events
@@ -6956,7 +6972,7 @@ mod tests {
     #[test]
     fn artwork_arriving_after_navigation_is_discarded_without_uploading() {
         use crate::backend::{ArtworkKey, DecodedImage, HomeFeed};
-        use crate::ui::artwork::{HEADER_ART_PX, ROW_ART_PX};
+        use crate::ui::artwork::ArtStyle;
 
         let ctx = egui::Context::default();
         let mut app = App::new(Backend::offline("offline"));
@@ -6965,7 +6981,7 @@ mod tests {
         let url = "https://cdn.example/home-only.jpg".to_string();
         let key = ArtworkKey {
             url: url.clone(),
-            target_px: HEADER_ART_PX,
+            target_px: ArtStyle::HeaderSquare.target_px(ctx.pixels_per_point()),
         };
         app.home.state = HomeLoad::Loaded(HomeFeed {
             new_releases: vec![Row {
@@ -7033,7 +7049,7 @@ mod tests {
         // Search song rows use list-row covers, not Home's card size.
         let song_key = ArtworkKey {
             url: song_url.clone(),
-            target_px: ROW_ART_PX,
+            target_px: ArtStyle::RowSquare.target_px(ctx.pixels_per_point()),
         };
         app.page = Page::Search;
         app.search.query = "radiohead".into();
@@ -7322,6 +7338,7 @@ mod tests {
                         .show(ui, |ui| {
                             ui::detail::draw_track_credits(
                                 ui,
+                                egui::Id::new("test_credits"),
                                 artists,
                                 album,
                                 "",
@@ -9072,7 +9089,10 @@ mod tests {
                 rgba: vec![255, 0, 0, 255],
             }),
         );
-        assert!(app.artwork.upload_staged(&ctx, &cached_art));
+        assert!(
+            app.artwork
+                .upload_staged(&ctx, &cached_art, &HashSet::new())
+        );
         assert!(app.artwork.get(&cached_art).is_some());
         app.artwork.mark_in_flight(inflight_art.clone());
 
@@ -9105,7 +9125,10 @@ mod tests {
                 rgba: vec![0, 255, 0, 255],
             }),
         );
-        assert!(app.artwork.upload_staged(&ctx, &inflight_art));
+        assert!(
+            app.artwork
+                .upload_staged(&ctx, &inflight_art, &HashSet::new())
+        );
         assert!(
             app.detail
                 .get_cached(DetailKind::Playlist, "VLLM", true)

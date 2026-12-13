@@ -615,7 +615,12 @@ fn draw_description(
         // The toggle moves when the text above it grows or shrinks, so it is
         // scrolled back into view the frame after, keeping its focus visible.
         let scroll_id = id.with("scroll");
-        let toggle = inline_link(ui, if expanded { "Less" } else { "More" }, palette);
+        let toggle = inline_link(
+            ui,
+            id.with("toggle"),
+            if expanded { "Less" } else { "More" },
+            palette,
+        );
         if ui.data_mut(|data| data.remove_temp::<bool>(scroll_id).is_some()) {
             toggle.scroll_to_me(None);
         }
@@ -721,12 +726,18 @@ pub fn draw_nav_row(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &row.title)
     });
+    if response.gained_focus() {
+        response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
+    if !ui.is_rect_visible(rect) {
+        // Keep the parent's auto-ID counter in sync with the skipped `new_child`
+        // below so scrolling never shifts widget IDs after this row.
+        ui.skip_ahead_auto_ids(1);
+        return super::clicked(&response);
+    }
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
-    }
-    if response.gained_focus() {
-        response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -738,6 +749,7 @@ pub fn draw_nav_row(
     }
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     let inside = egui::UiBuilder::new()
+        .id(response.id.with("inner"))
         .max_rect(rect.shrink2(egui::vec2(8.0, 4.0)))
         .layout(Layout::right_to_left(Align::Center));
     let ui = &mut ui.new_child(inside);
@@ -771,8 +783,11 @@ pub fn draw_nav_row(
 
 /// Draw clickable inline artist and album links for a song row's subtitle line,
 /// falling back to plain `fallback_subtitle` when no structured credits exist.
+/// `row_id` keys each clickable credit so off-screen placeholders registered by
+/// [`register_offscreen_track_credits`] share the exact same widget IDs.
 pub fn draw_track_credits(
     ui: &mut egui::Ui,
+    row_id: egui::Id,
     artists: &[ArtistRef],
     album: Option<&AlbumRef>,
     fallback_subtitle: &str,
@@ -830,73 +845,207 @@ pub fn draw_track_credits(
         };
         let ellipsis_w = measure(ui, "…");
         let min_trunc_w = measure(ui, "M…");
-        let draw_credit = |ui: &mut egui::Ui, c: &Credit<'_>, actions: &mut Vec<Action>| {
-            if let Some(id) = c.id {
-                if draw_inline_link(ui, c.name, palette) {
-                    actions.push(Action::Open(Page::detail(
-                        c.kind,
-                        id.to_string(),
-                        c.name.to_string(),
-                    )));
+        let draw_credit =
+            |ui: &mut egui::Ui, i: usize, c: &Credit<'_>, actions: &mut Vec<Action>| {
+                if let Some(id) = c.id {
+                    let widget_id = row_id.with(("credit", i));
+                    if draw_inline_link(ui, widget_id, c.name, palette) {
+                        actions.push(Action::Open(Page::detail(
+                            c.kind,
+                            id.to_string(),
+                            c.name.to_string(),
+                        )));
+                    }
+                } else {
+                    ui.add(
+                        Label::new(RichText::new(c.name).weak())
+                            .truncate()
+                            .selectable(false),
+                    );
                 }
-            } else {
-                ui.add(
-                    Label::new(RichText::new(c.name).weak())
-                        .truncate()
-                        .selectable(false),
-                );
-            }
-        };
+            };
+        // If keyboard focus was on a credit omitted by truncation (e.g. after
+        // Shift+Tabbing into an off-screen narrow row), keep that credit's own
+        // widget ID and activation target on the visible truncation marker,
+        // with a focus outline and popup label identifying what Enter opens.
+        let preserve_omitted_focus =
+            |ui: &mut egui::Ui,
+             omitted_from: usize,
+             ellipsis_rect: egui::Rect,
+             actions: &mut Vec<Action>| {
+                for (j, c) in credits.iter().enumerate().skip(omitted_from) {
+                    let Some(id) = c.id else {
+                        continue;
+                    };
+                    let widget_id = row_id.with(("credit", j));
+                    if ui.ctx().memory(|m| m.has_focus(widget_id)) {
+                        let response = register_offscreen_link(
+                            ui,
+                            ellipsis_rect,
+                            widget_id,
+                            c.kind,
+                            id,
+                            c.name,
+                            actions,
+                        );
+                        if response.has_focus() {
+                            ui.painter().rect_stroke(
+                                ellipsis_rect,
+                                CornerRadius::same(2),
+                                Stroke::new(1.5, palette.text),
+                                egui::StrokeKind::Outside,
+                            );
+                            egui::Area::new(widget_id.with("focus_label"))
+                                .order(egui::Order::Tooltip)
+                                .fixed_pos(ellipsis_rect.left_bottom() + egui::vec2(0.0, 2.0))
+                                .interactable(false)
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                        ui.add(Label::new(c.name).extend());
+                                    });
+                                });
+                        }
+                        break;
+                    }
+                }
+            };
 
         for (i, credit) in credits.iter().enumerate() {
             if !credit.sep.is_empty() {
                 ui.add(Label::new(RichText::new(credit.sep).weak()).selectable(false));
             }
             let Some(next) = credits.get(i + 1) else {
-                draw_credit(ui, credit, actions);
+                draw_credit(ui, i, credit, actions);
                 return;
             };
             let avail = ui.available_width();
             let credit_w = measure(ui, credit.name);
             let next_need = measure(ui, next.sep) + measure(ui, next.name).min(min_trunc_w);
             if credit_w + next_need <= avail {
-                draw_credit(ui, credit, actions);
+                draw_credit(ui, i, credit, actions);
             } else if credit_w + ellipsis_w <= avail {
-                draw_credit(ui, credit, actions);
-                ui.add(Label::new(RichText::new("…").weak()).selectable(false));
+                draw_credit(ui, i, credit, actions);
+                let ellipsis = ui.add(Label::new(RichText::new("…").weak()).selectable(false));
+                preserve_omitted_focus(ui, i + 1, ellipsis.rect, actions);
                 return;
             } else if credit_w <= min_trunc_w {
-                ui.add(Label::new(RichText::new("…").weak()).selectable(false));
+                let ellipsis = ui.add(Label::new(RichText::new("…").weak()).selectable(false));
+                preserve_omitted_focus(ui, i, ellipsis.rect, actions);
                 return;
             } else {
                 // Force this credit to truncate with "…" so the omitted
                 // following credit always leaves a visible truncation marker.
                 let cap = avail.min(credit_w - ellipsis_w).max(ellipsis_w);
-                ui.allocate_ui(egui::vec2(cap, ui.available_height()), |ui| {
-                    draw_credit(ui, credit, actions);
-                });
+                let rect = ui
+                    .allocate_ui(egui::vec2(cap, ui.available_height()), |ui| {
+                        draw_credit(ui, i, credit, actions);
+                    })
+                    .response
+                    .rect;
+                preserve_omitted_focus(ui, i + 1, rect, actions);
                 return;
             }
         }
     });
 }
 
-fn draw_inline_link(ui: &mut egui::Ui, text: &str, palette: &Palette) -> bool {
-    super::clicked(&inline_link(ui, text, palette))
+/// Registers clickable artist and album credits for an off-screen row using the
+/// same widget IDs as [`draw_track_credits`], without shaping text or laying
+/// out child widgets. Keeps Tab focus, focus retention across scrolling, and
+/// the accessibility tree intact while skipping off-screen layout work.
+pub fn register_offscreen_track_credits(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    row_id: egui::Id,
+    artists: &[ArtistRef],
+    album: Option<&AlbumRef>,
+    actions: &mut Vec<Action>,
+) {
+    let mut i = 0usize;
+    for artist in artists {
+        if artist.name.is_empty() {
+            continue;
+        }
+        if let Some(id) = artist.id.as_deref() {
+            register_offscreen_link(
+                ui,
+                rect,
+                row_id.with(("credit", i)),
+                DetailKind::Artist,
+                id,
+                &artist.name,
+                actions,
+            );
+        }
+        i += 1;
+    }
+    if let Some(album) = album
+        && !album.name.is_empty()
+        && let Some(id) = album.id.as_deref()
+    {
+        register_offscreen_link(
+            ui,
+            rect,
+            row_id.with(("credit", i)),
+            DetailKind::Album,
+            id,
+            &album.name,
+            actions,
+        );
+    }
 }
 
-/// A text link: underlined on hover, outlined when focused.
-fn inline_link(ui: &mut egui::Ui, text: &str, palette: &Palette) -> egui::Response {
-    let response = ui.add(
-        Label::new(RichText::new(text).color(palette.secondary))
-            .truncate()
-            .selectable(false)
-            .sense(egui::Sense::click()),
-    );
+fn register_offscreen_link(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    widget_id: egui::Id,
+    kind: DetailKind,
+    target_id: &str,
+    name: &str,
+    actions: &mut Vec<Action>,
+) -> egui::Response {
+    let response = ui.interact(rect, widget_id, egui::Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), name));
+    if response.gained_focus() {
+        response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
+    if super::clicked(&response) {
+        actions.push(Action::Open(Page::detail(
+            kind,
+            target_id.to_string(),
+            name.to_string(),
+        )));
+    }
+    response
+}
+
+fn draw_inline_link(ui: &mut egui::Ui, id: egui::Id, text: &str, palette: &Palette) -> bool {
+    super::clicked(&inline_link(ui, id, text, palette))
+}
+
+/// A text link: underlined on hover, outlined when focused. Painted directly
+/// from a truncated galley so the accessibility tree has a single `Link` node
+/// rather than both a `Label` and a `Link`.
+fn inline_link(ui: &mut egui::Ui, id: egui::Id, text: &str, palette: &Palette) -> egui::Response {
+    let mut job = (*egui::WidgetText::from(RichText::new(text).color(palette.secondary))
+        .into_layout_job(ui.style(), egui::FontSelection::Default, egui::Align::LEFT))
+    .clone();
+    job.wrap.max_width = ui.available_width().max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let elided = galley.elided;
+    let (_, rect) = ui.allocate_space(galley.size());
+    let response = ui.interact(rect, id, egui::Sense::click());
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), text));
     if response.gained_focus() {
         response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, galley, palette.secondary);
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -917,7 +1066,11 @@ fn inline_link(ui: &mut egui::Ui, text: &str, palette: &Palette) -> egui::Respon
             egui::StrokeKind::Outside,
         );
     }
-    response
+    if elided {
+        response.on_hover_text(text)
+    } else {
+        response
+    }
 }
 
 /// Attach a right-click context menu (`Play now`, `Play next`, `Add to queue`,
@@ -1025,11 +1178,25 @@ fn draw_track_row(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &track.title)
     });
+    if !ui.is_rect_visible(rect) {
+        ui.skip_ahead_auto_ids(1);
+        register_offscreen_track_credits(
+            ui,
+            rect,
+            response.id,
+            &track.artists,
+            track.album.as_ref(),
+            actions,
+        );
+        let play_now = !track.id.is_empty() && track_context_menu(&response, make_track, actions);
+        return response.double_clicked() || play_now;
+    }
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
     }
     let inside = egui::UiBuilder::new()
+        .id(response.id.with("inner"))
         .max_rect(rect.shrink2(egui::vec2(8.0, 4.0)))
         .layout(Layout::right_to_left(Align::Center));
     let ui = &mut ui.new_child(inside);
@@ -1085,6 +1252,7 @@ fn draw_track_row(
             ui.add(Label::new(title).truncate().selectable(false));
             draw_track_credits(
                 ui,
+                response.id,
                 &track.artists,
                 track.album.as_ref(),
                 &track.subtitle,
@@ -1159,5 +1327,173 @@ mod tests {
         // Two lines and the More link, against the whole text.
         assert!(heights[0] < row * 5.0, "{heights:?}");
         assert!(heights[1] > heights[0] * 3.0, "{heights:?}");
+    }
+
+    #[test]
+    fn offscreen_playlist_rows_skip_label_layout_but_keep_credit_links() {
+        let make_tracks = |count: usize| -> Vec<TrackRow> {
+            (0..count)
+                .map(|i| TrackRow {
+                    id: format!("id-{i}"),
+                    number: Some(i as u16 + 1),
+                    title: format!("Track {i}"),
+                    subtitle: format!("Artist {i}"),
+                    length: Some("3:30".into()),
+                    duration_secs: Some(210),
+                    artwork: Some(format!("https://cdn.example/{i}.jpg")),
+                    artists: vec![ArtistRef {
+                        id: Some(format!("UC{i}")),
+                        name: format!("Artist {i}"),
+                    }],
+                    album: None,
+                })
+                .collect()
+        };
+        let render_tree = |count: usize| -> (usize, usize, bool) {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let tracks = make_tracks(count);
+            let artwork = ArtworkCache::default();
+            let palette = Palette::dark();
+            let mut actions = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 300.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        for track in &tracks {
+                            draw_track_row(
+                                ui,
+                                track,
+                                false,
+                                &|| PlayTrack::from_track_row(track, &[], None, None),
+                                &artwork,
+                                &palette,
+                                &mut actions,
+                            );
+                        }
+                    });
+            });
+            output.textures_delta.clear();
+            let tree = output
+                .platform_output
+                .accesskit_update
+                .expect("accesskit enabled");
+            let labels = tree
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::accesskit::Role::Label)
+                .count();
+            let links = tree
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::accesskit::Role::Link)
+                .count();
+            let last_name = format!("Artist {}", count - 1);
+            let has_last_link = tree.nodes.iter().any(|(_, n)| {
+                n.role() == egui::accesskit::Role::Link && n.label() == Some(&last_name)
+            });
+            (labels, links, has_last_link)
+        };
+        let (labels_10, links_10, _) = render_tree(10);
+        let (labels_100, links_100, has_last_link) = render_tree(100);
+        assert_eq!(links_10, 10);
+        assert_eq!(links_100, 100);
+        assert!(has_last_link, "off-screen artist link must stay reachable");
+        // Only the rows inside the 300 px viewport should lay out labels;
+        // without culling, 100 rows would create ~10× as many Label nodes.
+        assert_eq!(
+            labels_100, labels_10,
+            "off-screen rows must skip Label layout (10 rows={labels_10}, 100 rows={labels_100})"
+        );
+    }
+
+    #[test]
+    fn visible_credit_link_emits_no_duplicate_label_and_keeps_focus_on_truncation() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = Palette::dark();
+        let row_id = egui::Id::new("narrow_row");
+        let artists = vec![ArtistRef {
+            id: Some("UC1".into()),
+            name: "Very Long Artist Name".into(),
+        }];
+        let album = Some(AlbumRef {
+            id: Some("MPRE1".into()),
+            name: "Omitted Album Title".into(),
+        });
+
+        // Simulate focus landing on the album link while the row was off-screen.
+        let album_link_id = row_id.with(("credit", 1));
+        ctx.memory_mut(|m| m.request_focus(album_link_id));
+
+        let mut actions = Vec::new();
+        let mut draw = || {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(140.0, 120.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.set_max_width(120.0);
+                    draw_track_credits(
+                        ui,
+                        row_id,
+                        &artists,
+                        album.as_ref(),
+                        "",
+                        &palette,
+                        &mut actions,
+                    );
+                });
+            });
+            out.textures_delta.clear();
+            out
+        };
+
+        // Frame 1 activates the requested focus (as Shift+Tab does off-screen);
+        // Frame 2 keeps focus on the album's own widget ID with a visible label
+        // rather than silently switching targets to the preceding artist link.
+        let first = draw();
+        let first_tree = first
+            .platform_output
+            .accesskit_update
+            .expect("accesskit enabled");
+        let artist_labels = first_tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| {
+                n.role() == egui::accesskit::Role::Label
+                    && n.value().is_some_and(|v| v.contains("Very Long Artist"))
+            })
+            .count();
+        assert_eq!(
+            artist_labels, 0,
+            "inline_link must not emit a duplicate Label node"
+        );
+        let second = draw();
+        assert!(
+            ctx.memory(|m| m.has_focus(album_link_id)),
+            "focus must stay on the album link instead of moving to the artist link"
+        );
+        let second_tree = second
+            .platform_output
+            .accesskit_update
+            .expect("accesskit enabled");
+        assert!(
+            second_tree.nodes.iter().any(|(_, n)| {
+                n.value() == Some("Omitted Album Title") && n.role() == egui::accesskit::Role::Label
+            }),
+            "focused omitted album link must show a visible label identifying the album"
+        );
     }
 }

@@ -272,6 +272,9 @@ pub enum Action {
     LoadArtwork(ArtworkKey),
     /// Upload a staged decoded cover confirmed visible during this frame.
     UploadArtwork(ArtworkKey),
+    /// Mark an already-cached cover as visible this frame (emitted only while
+    /// staged covers are waiting to upload) so eviction does not drop it.
+    KeepArtwork(ArtworkKey),
     /// Revoke the saved Google sign-in.
     SignOut,
 }

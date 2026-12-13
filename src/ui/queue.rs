@@ -8,7 +8,7 @@ use eframe::egui::{self, Align, CornerRadius, Label, Layout, RichText};
 
 use super::Action;
 use super::artwork::{self, ArtStyle, ArtworkCache};
-use super::detail::draw_track_credits;
+use super::detail::{draw_track_credits, register_offscreen_track_credits};
 use super::icons::{Icon, icon_button};
 use super::player_bar::{PlayStatus, PlaybackState, Radio};
 use crate::backend::{self, PlayTrack};
@@ -247,6 +247,40 @@ fn draw_queue_row(
     // Explicit UID-derived widget IDs keep press/release stable across queue
     // shifts and auto-advance without inheriting any positional auto-ID.
     let response = ui.interact(rect, egui::Id::new(("queue_row", uid)), egui::Sense::CLICK);
+    if !ui.is_rect_visible(rect) {
+        let mut row_action = RowAction::None;
+        if opts.removable {
+            // `new_child` (not `scope_builder`) avoids adding extra vertical
+            // spacing while sharing the exact button ID with the visible path
+            // and matching the `+1` auto-ID step of `new_child(inside)` below.
+            let child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id(egui::Id::new(("queue_remove", uid)))
+                    .max_rect(rect),
+            );
+            let remove = child.interact(rect, child.next_auto_id(), egui::Sense::click());
+            remove.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, child.is_enabled(), "Remove")
+            });
+            if remove.gained_focus() {
+                remove.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+            }
+            if super::clicked(&remove) {
+                row_action = RowAction::Remove;
+            }
+        } else {
+            ui.skip_ahead_auto_ids(1);
+        }
+        register_offscreen_track_credits(
+            ui,
+            rect,
+            response.id,
+            &track.artists,
+            track.album.as_ref(),
+            actions,
+        );
+        return row_action;
+    }
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
@@ -270,6 +304,9 @@ fn draw_queue_row(
                 |ui| ui.add(egui::Button::new("Remove").small()),
             )
             .inner;
+        if remove.gained_focus() {
+            remove.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+        }
         if super::clicked(&remove) {
             row_action = RowAction::Remove;
         }
@@ -311,6 +348,7 @@ fn draw_queue_row(
             ui.add(Label::new(title).truncate().selectable(false));
             draw_track_credits(
                 ui,
+                response.id,
                 &track.artists,
                 track.album.as_ref(),
                 &track.subtitle,

@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use eframe::egui::{self, Align, CornerRadius, Label, Layout, RichText, Stroke};
 
 use super::artwork::{self, ArtStyle, ArtworkCache};
-use super::detail::{draw_nav_row, draw_track_credits, row_art_style, track_context_menu};
+use super::detail::{
+    draw_nav_row, draw_track_credits, register_offscreen_track_credits, row_art_style,
+    track_context_menu,
+};
 use super::{Action, Page};
 use crate::backend::{DetailKind, Kind, PlayTrack, Row};
 use crate::theme::Palette;
@@ -307,6 +310,7 @@ pub fn show(
         .desired_width(ui.available_width().min(480.0));
     let field = ui.add(field);
     if field.changed() {
+        crate::fonts::notice(&search.typed);
         search.suggestions.hidden = false;
         search.suggestions.highlight = None;
         actions.push(Action::Suggest(search.typed.trim().to_string()));
@@ -467,11 +471,26 @@ fn draw_song_row(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &row.title)
     });
+    if !ui.is_rect_visible(rect) {
+        ui.skip_ahead_auto_ids(1);
+        register_offscreen_track_credits(
+            ui,
+            rect,
+            response.id,
+            &row.artists,
+            row.album.as_ref(),
+            actions,
+        );
+        let play_now = !row.id.is_empty()
+            && track_context_menu(&response, &|| PlayTrack::from_song_row(row), actions);
+        return response.double_clicked() || play_now;
+    }
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
     }
     let inside = egui::UiBuilder::new()
+        .id(response.id.with("inner"))
         .max_rect(rect.shrink2(egui::vec2(8.0, 4.0)))
         .layout(Layout::right_to_left(Align::Center));
     // Drawn into the space already taken above, so it takes none of its own.
@@ -503,6 +522,7 @@ fn draw_song_row(
             ui.add(Label::new(title).truncate().selectable(false));
             draw_track_credits(
                 ui,
+                response.id,
                 &row.artists,
                 row.album.as_ref(),
                 &row.subtitle,

@@ -405,6 +405,7 @@ fn draw_track_info(
         } else {
             draw_track_credits(
                 ui,
+                egui::Id::new("player_bar_credits"),
                 &track.artists,
                 track.album.as_ref(),
                 &track.subtitle,
