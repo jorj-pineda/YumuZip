@@ -67,7 +67,15 @@ pub struct Metadata {
 impl Metadata {
     pub fn of(track: &PlayTrack) -> Self {
         let artist = if track.artists.is_empty() {
-            track.subtitle.clone()
+            // Without credits the subtitle stands in. It starts with the
+            // artist, and the TV sign-in's playlist rows add views and age
+            // after it ("Ado · 5.9M · 4w ago"), which are not the artist.
+            track
+                .subtitle
+                .split(" · ")
+                .next()
+                .unwrap_or_default()
+                .to_string()
         } else {
             track
                 .artists
@@ -523,6 +531,9 @@ pub mod tests {
     fn artists_are_joined_and_the_subtitle_stands_in() {
         let mut song = track("Song");
         assert_eq!(Metadata::of(&song).artist, "Artist");
+        // A Liked Music row from the TV sign-in: views and age are dropped.
+        song.subtitle = "Ado · 5.9M · 4w ago".into();
+        assert_eq!(Metadata::of(&song).artist, "Ado");
         song.artists = vec![
             crate::backend::ArtistRef {
                 id: Some("a".into()),
