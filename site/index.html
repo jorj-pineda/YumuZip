@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YumuZip — Less RAM. More jam.</title>
+  <meta name="description" content="A lightweight, open-source desktop client for YouTube Music. Built in Rust for Windows, macOS and Linux. Playback requires Premium.">
+  <meta property="og:title" content="YumuZip — Less RAM. More jam.">
+  <meta property="og:description" content="A lightweight, native desktop client for YouTube Music.">
+  <meta property="og:image" content="https://jorj-pineda.github.io/YumuZip/assets/social-preview.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/app-icon.svg">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="wave.js"></script>
+</head>
+<body>
+  <header class="wrap">
+    <a class="brand" href="./"><img src="assets/app-icon.svg" width="48" height="48" alt="">YumuZip</a>
+    <nav aria-label="Main">
+      <a href="#features">Features</a>
+      <a href="#performance">Performance</a>
+      <a href="#faq">FAQ</a>
+    </nav>
+    <a class="github" href="https://github.com/jorj-pineda/YumuZip">GitHub <span aria-hidden="true">↗</span></a>
+  </header>
+  <main>
+    <div class="stage">
+      <svg id="wave" aria-hidden="true" viewBox="0 0 1600 550" preserveAspectRatio="none">
+        <defs>
+          <linearGradient id="ink">
+            <stop stop-color="#ff4858" stop-opacity=".05"/>
+            <stop offset=".47" stop-color="#e91947"/>
+            <stop offset=".85" stop-color="#ff384b"/>
+            <stop offset="1" stop-color="#ff8266"/>
+          </linearGradient>
+        </defs>
+      </svg>
+      <section class="hero wrap" aria-labelledby="headline">
+        <div class="intro">
+          <p class="label"><span class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>Open source · Built in Rust</p>
+          <h1 id="headline">Less RAM.<br><em>More jam.</em></h1>
+          <p class="lead">A lightweight, native desktop client for YouTube Music. Keep your playlists close and your browser closed.</p>
+          <div class="actions">
+            <a class="primary" href="#install">Get YumuZip <span aria-hidden="true">↓</span></a>
+            <a class="secondary" href="#features">Explore features</a>
+          </div>
+          <p class="platforms">Windows &nbsp; / &nbsp; macOS &nbsp; / &nbsp; Linux</p>
+        </div>
+        <figure>
+          <div class="screen">
+            <a class="dark" href="assets/home-dark.png"><img src="assets/home-dark.png" width="1100" height="700" alt="Enlarge YumuZip Home in dark mode, showing new releases, artists and the player bar"></a>
+            <a class="light" href="assets/home-light.png"><img src="assets/home-light.png" width="1100" height="700" alt="Enlarge YumuZip Home in light mode"></a>
+          </div>
+          <figcaption>
+            <fieldset>
+              <legend>Preview theme</legend>
+              <label><input type="radio" name="appearance" checked>Dark</label>
+              <label><input type="radio" name="appearance" id="light">Light</label>
+            </fieldset>
+          </figcaption>
+        </figure>
+      </section>
+    </div>
+    <section class="wrap band" id="performance" aria-labelledby="numbers">
+      <div>
+        <h2 id="numbers">At idle on Windows 11</h2>
+        <a href="https://github.com/jorj-pineda/YumuZip#performance-on-windows-11">How we measured ↗</a>
+      </div>
+      <div><strong>82–137 <small>MiB</small></strong>Private working set</div>
+      <div><strong>&lt;0.1<small>%</small></strong>CPU · one logical processor</div>
+      <div><strong>21.4 <small>MiB</small></strong>App executable alone</div>
+    </section>
+    <section class="wrap section" id="features">
+      <p class="label">Features</p>
+      <h2>Stay in the music.</h2>
+      <div class="features">
+        <article>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 7h14M3 15h14M3 23h8M24 22V5l5 2"/><ellipse cx="20" cy="23" rx="4" ry="3.5"/></svg>
+          <h3>Pick what plays next</h3>
+          <p>Double-click a song to play it and queue the tracks that follow. Open the queue beside your search results without losing your place.</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="5" width="26" height="22" rx="4"/><path d="M16 15h9v8h-9z"/></svg>
+          <h3>Make room for the game</h3>
+          <p>Switch to the Mini player with <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd>. On macOS, use <kbd>⌘</kbd> instead of Ctrl.</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 14v4m6-10v16m6-21v26m6-19v12m6-9v6"/></svg>
+          <h3>Find your next favorite</h3>
+          <p>Start a radio station from a song, read lyrics when available or save a new discovery to a playlist.</p>
+        </article>
+      </div>
+    </section>
+    <section class="wrap section split" id="install">
+      <div>
+        <p class="label">Early access</p>
+        <h2>Get YumuZip.</h2>
+        <p>Build from source on Windows, macOS or Linux. You can browse signed out. Playback in the app requires <strong>YouTube Music Premium</strong>.</p>
+        <a class="link" href="https://github.com/jorj-pineda/YumuZip#run-from-source">Platform prerequisites ↗</a>
+      </div>
+      <div>
+        <h3>With Git and Rust 1.95+ installed</h3>
+        <pre tabindex="0" aria-label="Build commands"><code>git clone https://github.com/jorj-pineda/YumuZip.git
+cd YumuZip
+cargo run --release --locked</code></pre>
+        <p>On first launch, YumuZip downloads and verifies yt-dlp and Deno for playback. Choose <strong>Sign in</strong> in the sidebar to connect your account.</p>
+      </div>
+    </section>
+    <section class="wrap section split" id="faq">
+      <h2>Questions?</h2>
+      <div>
+        <details><summary>Is YumuZip free?</summary><p>Yes. The client is open source under the MIT license. Your Premium subscription is separate and stays with YouTube Music.</p></details>
+        <details><summary>How does sign-in work?</summary><p>Enter a one-time device code on Google's sign-in page. YumuZip never sees your password or browser cookies. Your sign-in is stored locally.</p></details>
+        <details><summary>Does it run a browser in the background?</summary><p>No. Rust and egui draw the interface directly. There’s no embedded browser, Electron or app telemetry.</p></details>
+        <details><summary>Can I listen offline?</summary><p>YumuZip streams music while you listen. It doesn’t save or export audio for offline use.</p></details>
+        <details><summary>How can I help?</summary><p>Try the app, <a href="https://github.com/jorj-pineda/YumuZip/issues">report a bug</a> or read the <a href="https://github.com/jorj-pineda/YumuZip/blob/main/CONTRIBUTING.md">contributor guide</a>.</p></details>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="./"><img src="assets/app-icon.svg" width="40" height="40" alt="">YumuZip</a>
+    <p>Independent project. Not affiliated with or endorsed by Google or YouTube.</p>
+    <a href="https://github.com/jorj-pineda/YumuZip/blob/main/LICENSE">MIT license ↗</a>
+  </footer>
+</body>
+</html>
