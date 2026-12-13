@@ -2623,6 +2623,7 @@ fn plain_rich_text(text: Option<RichText>) -> Option<String> {
         .iter()
         .map(rustypipe::model::richtext::TextComponent::get_text)
         .collect();
+    let joined = shown(joined);
     let trimmed = joined.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
@@ -2984,7 +2985,7 @@ fn parse_tv_playlist_choices(json: &serde_json::Value) -> Option<Vec<PlaylistCho
                 let contains = p.get("containsSelectedVideos")?.as_str()? == "ALL";
                 Some(PlaylistChoice {
                     id: id.to_string(),
-                    title,
+                    title: shown(title),
                     contains,
                 })
             })
@@ -3042,10 +3043,17 @@ fn tv_detail_error(err: TvAuthedError) -> String {
     }
 }
 
+/// The text of a TV text object, or `None` when it shows nothing.
 fn parse_tv_text(value: &serde_json::Value) -> Option<String> {
+    parse_tv_title(value).filter(|text| !text.is_empty())
+}
+
+/// Like [`parse_tv_text`], but text made only of blank fillers is there,
+/// just empty, so a song titled that way still gets a row.
+fn parse_tv_title(value: &serde_json::Value) -> Option<String> {
     if let Some(simple) = value.get("simpleText").and_then(|v| v.as_str()) {
         let t = simple.trim();
-        return (!t.is_empty()).then(|| t.to_string());
+        return (!t.is_empty()).then(|| shown(t.to_string()));
     }
     let runs = value.get("runs")?.as_array()?;
     let joined: String = runs
@@ -3053,7 +3061,7 @@ fn parse_tv_text(value: &serde_json::Value) -> Option<String> {
         .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
         .collect();
     let trimmed = joined.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    (!trimmed.is_empty()).then(|| shown(trimmed.to_string()))
 }
 
 fn parse_tv_lines(lines: Option<&serde_json::Value>) -> String {
@@ -3428,7 +3436,7 @@ fn parse_tv_tiles(
         let meta = tile
             .get("metadata")
             .and_then(|m| m.get("tileMetadataRenderer"));
-        let Some(title) = meta.and_then(|m| m.get("title")).and_then(parse_tv_text) else {
+        let Some(title) = meta.and_then(|m| m.get("title")).and_then(parse_tv_title) else {
             continue;
         };
         if !seen.insert(id.to_string()) {
@@ -3657,7 +3665,7 @@ fn parse_tv_track_tiles(root: &serde_json::Value) -> Vec<TrackRow> {
         let meta = tile
             .get("metadata")
             .and_then(|m| m.get("tileMetadataRenderer"));
-        let Some(title) = meta.and_then(|m| m.get("title")).and_then(parse_tv_text) else {
+        let Some(title) = meta.and_then(|m| m.get("title")).and_then(parse_tv_title) else {
             continue;
         };
         let subtitle = parse_tv_lines(meta.and_then(|m| m.get("lines")));
@@ -4010,29 +4018,31 @@ fn artist_refs(
     });
     artists
         .into_iter()
+        .map(|ar| (shown(ar.name), ar.id))
         .enumerate()
-        .filter(|(_, ar)| !ar.name.is_empty())
-        .map(|(i, ar)| {
-            let id = ar.id.filter(|id| !id.is_empty()).or_else(|| {
+        .filter(|(_, (name, _))| !name.is_empty())
+        .map(|(i, (name, id))| {
+            let id = id.filter(|id| !id.is_empty()).or_else(|| {
                 if i == 0 && !fallback_taken {
                     fallback_id.clone()
                 } else {
                     None
                 }
             });
-            ArtistRef { id, name: ar.name }
+            ArtistRef { id, name }
         })
         .collect()
 }
 
 fn album_ref(album: Option<rustypipe::model::AlbumId>) -> Option<AlbumRef> {
     let album = album?;
-    if album.name.is_empty() {
+    let name = shown(album.name);
+    if name.is_empty() {
         return None;
     }
     Some(AlbumRef {
         id: (!album.id.is_empty()).then_some(album.id),
-        name: album.name,
+        name,
     })
 }
 
@@ -4062,7 +4072,7 @@ fn track_row(t: TrackItem, album_artists: Option<&str>) -> TrackRow {
     TrackRow {
         id: t.id,
         number: t.track_nr,
-        title: t.name,
+        title: shown(t.name),
         subtitle: dotted([Some(show_artists), album.as_ref().map(|a| a.name.as_str())]),
         length: t.duration.map(length),
         duration_secs: t.duration,
@@ -4084,8 +4094,9 @@ fn album_detail(a: MusicAlbum) -> AlbumDetail {
         .into_iter()
         .map(|ar| ArtistRef {
             id: ar.id,
-            name: ar.name,
+            name: shown(ar.name),
         })
+        .filter(|ar| !ar.name.is_empty())
         .collect();
     let tracks = a
         .tracks
@@ -4094,7 +4105,7 @@ fn album_detail(a: MusicAlbum) -> AlbumDetail {
         .collect();
     AlbumDetail {
         id: a.id,
-        title: a.name,
+        title: shown(a.name),
         subtitle: dotted([Some(kind), year.as_deref(), songs.as_deref()]),
         artwork,
         artists,
@@ -4124,7 +4135,7 @@ fn playlist_detail(p: MusicPlaylist) -> PlaylistDetail {
         .collect();
     PlaylistDetail {
         id: p.id,
-        title: p.name,
+        title: shown(p.name),
         subtitle: dotted([Some("Playlist"), channel.as_deref(), songs.as_deref()]),
         artwork,
         description: plain_rich_text(p.description),
@@ -4144,7 +4155,7 @@ fn artist_detail(a: MusicArtist) -> ArtistDetail {
     let artwork = pick_artwork(&a.header_image, ARTWORK_HEADER_TARGET_PX);
     ArtistDetail {
         id: a.id,
-        name: a.name,
+        name: shown(a.name),
         subtitle: dotted([Some("Artist"), subscribers.as_deref()]),
         artwork,
         description,
@@ -4189,7 +4200,11 @@ fn rows<T>(items: Vec<T>, row: fn(T) -> Row) -> Vec<Row> {
 }
 
 fn names(artists: &[rustypipe::model::ArtistId]) -> String {
-    let names: Vec<_> = artists.iter().map(|a| a.name.as_str()).collect();
+    let names: Vec<_> = artists
+        .iter()
+        .map(|a| shown(a.name.clone()))
+        .filter(|name| !name.is_empty())
+        .collect();
     names.join(", ")
 }
 
@@ -4198,9 +4213,33 @@ fn dotted<'a>(parts: impl IntoIterator<Item = Option<&'a str>>) -> String {
     let parts: Vec<_> = parts
         .into_iter()
         .flatten()
+        .map(|p| shown(p.to_string()))
         .filter(|p| !p.is_empty())
         .collect();
     parts.join(" · ")
+}
+
+/// Characters some uploads use as invisible padding, often a whole "blank"
+/// title: the Hangul filler and its halfwidth form, and the empty Braille
+/// pattern. They are meant to show nothing, but no font Yumu loads has them,
+/// so egui would draw a box for each one. The Hangul choseong and jungseong
+/// fillers (U+115F, U+1160) stay: they help spell real Korean syllables.
+fn is_blank_filler(c: char) -> bool {
+    matches!(c, '\u{3164}' | '\u{FFA0}' | '\u{2800}')
+}
+
+/// `text` as it should look: blank fillers become spaces, and the ends are
+/// trimmed, so a title made only of them shows as empty, as it does on
+/// YouTube Music.
+fn shown(text: String) -> String {
+    if !text.contains(is_blank_filler) {
+        return text;
+    }
+    let spaced: String = text
+        .chars()
+        .map(|c| if is_blank_filler(c) { ' ' } else { c })
+        .collect();
+    spaced.trim().to_string()
 }
 
 /// A length in seconds as the clock shows it: 3:07, or 1:02:03.
@@ -4229,7 +4268,7 @@ fn song(t: TrackItem) -> Row {
         artists,
         album,
         id: t.id,
-        title: t.name,
+        title: shown(t.name),
     }
 }
 
@@ -4246,7 +4285,7 @@ fn album(a: AlbumItem) -> Row {
         artists: Vec::new(),
         album: None,
         id: a.id,
-        title: a.name,
+        title: shown(a.name),
     }
 }
 
@@ -4263,7 +4302,7 @@ fn artist(a: ArtistItem) -> Row {
         artists: Vec::new(),
         album: None,
         id: a.id,
-        title: a.name,
+        title: shown(a.name),
     }
 }
 
@@ -4279,7 +4318,7 @@ fn playlist(p: MusicPlaylistItem) -> Row {
         artists: Vec::new(),
         album: None,
         id: p.id,
-        title: p.name,
+        title: shown(p.name),
     }
 }
 
@@ -4381,6 +4420,38 @@ pub fn search_failure(e: &rustypipe::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_fillers_show_as_nothing_instead_of_boxes() {
+        let blank = "\u{3164}".repeat(100);
+        assert_eq!(shown(blank.clone()), "");
+        assert_eq!(
+            shown(format!("{blank}\u{A78B}\u{A78C}\u{A78B}\u{A78C}")),
+            "\u{A78B}\u{A78C}\u{A78B}\u{A78C}"
+        );
+        assert_eq!(shown("a\u{3164}b \u{2800}".into()), "a b");
+        assert_eq!(shown("  Usseewa ".into()), "  Usseewa ", "others untouched");
+
+        let runs = serde_json::json!({ "runs": [{ "text": blank }] });
+        assert_eq!(
+            parse_tv_title(&runs).as_deref(),
+            Some(""),
+            "kept, so the song keeps its row"
+        );
+        assert_eq!(parse_tv_text(&runs), None, "elsewhere it is no text");
+        assert_eq!(
+            dotted([Some(blank.as_str()), Some("13M"), Some("4mo ago")]),
+            "13M · 4mo ago"
+        );
+        let item = |text: &str| serde_json::json!({ "lineItemRenderer": { "text": { "simpleText": text } } });
+        let lines = serde_json::json!([{ "lineRenderer": { "items": [item(&blank), item("•"), item("13M")] } }]);
+        assert_eq!(parse_tv_lines(Some(&lines)), "13M");
+        assert_eq!(
+            shown("\u{1100}\u{1160}".into()),
+            "\u{1100}\u{1160}",
+            "Korean spelling stays"
+        );
+    }
 
     #[test]
     fn artist_mixes_are_read_from_subscription_tiles() {
