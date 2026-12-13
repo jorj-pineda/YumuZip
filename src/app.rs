@@ -217,6 +217,9 @@ pub struct App {
     radio_request: u64,
     /// The lyrics panel and the words it holds.
     lyrics: LyricsView,
+    /// Whether the Queue panel is open at the right. Only one of it and the
+    /// lyrics panel shows at a time, as in Spotifast's right pane.
+    queue_open: bool,
     /// Which songs the signed-in user likes.
     likes: ui::likes::Likes,
     /// The open Save to playlist dialog.
@@ -308,6 +311,7 @@ impl App {
             player,
             radio_request: 0,
             lyrics: LyricsView::default(),
+            queue_open: false,
             likes: ui::likes::Likes::default(),
             save_to: None,
             save_edits: ui::save_to::PlaylistEdits::default(),
@@ -770,6 +774,7 @@ impl App {
 
     fn apply(&mut self, action: Action) {
         // Going somewhere in the app needs the full window to show it.
+        let leaving_mini = self.mini;
         if self.mini
             && matches!(
                 action,
@@ -1121,6 +1126,9 @@ impl App {
             }
             Action::ToggleLyrics => {
                 self.lyrics.open = !self.lyrics.open;
+                if self.lyrics.open {
+                    self.queue_open = false;
+                }
                 self.sync_lyrics();
             }
             Action::OpenSaveToPlaylist {
@@ -1193,14 +1201,12 @@ impl App {
                 self.sync_lyrics();
             }
             Action::ToggleQueue => {
-                if self.page == Page::Queue {
-                    if !self.back.is_empty() {
-                        self.apply(Action::GoBack);
-                    } else {
-                        self.navigate_to(Page::Home);
-                    }
-                } else {
-                    self.navigate_to(Page::Queue);
+                // From the Mini player it always opens: the panel was hidden,
+                // so closing it would look like nothing happened.
+                self.queue_open = leaving_mini || !self.queue_open;
+                if self.queue_open && self.lyrics.open {
+                    self.lyrics.open = false;
+                    self.sync_lyrics();
                 }
             }
             Action::JumpToQueue(uid) => {
@@ -1935,7 +1941,21 @@ impl App {
     /// staged artwork confirmed visible during draw is uploaded only when the
     /// same content stays on screen after this frame's actions run.
     #[allow(clippy::type_complexity)]
-    fn visible_content_key(&self) -> (Page, u64, u64, u64, LibraryTab, u64, Kind, u64, u64, bool) {
+    fn visible_content_key(
+        &self,
+    ) -> (
+        Page,
+        u64,
+        u64,
+        u64,
+        LibraryTab,
+        u64,
+        Kind,
+        u64,
+        u64,
+        bool,
+        bool,
+    ) {
         (
             self.page.clone(),
             self.home.request,
@@ -1949,6 +1969,8 @@ impl App {
             self.playback.generation,
             // Entering the Mini player hides the views.
             self.mini,
+            // The Queue panel's rows have covers too.
+            self.queue_open,
         )
     }
 
@@ -2102,7 +2124,7 @@ impl App {
                         &self.playback,
                         self.auth.has_premium(),
                         ui::player_bar::Open {
-                            queue: self.page == Page::Queue,
+                            queue: self.queue_open,
                             lyrics: self.lyrics.open,
                         },
                         Self::heart(&self.playback, &self.auth, &self.likes),
@@ -2111,13 +2133,19 @@ impl App {
                         &mut self.actions,
                     )
                 });
-            // With lyrics open the sidebar gives up width first, so the page
-            // keeps its minimum even in the narrowest window.
-            let sidebar_max = if self.lyrics.open {
-                (ui.available_width() - ui::lyrics::PAGE_MIN_WIDTH - ui::lyrics::PANEL_MIN_WIDTH)
-                    .clamp(160.0, 360.0)
+            // With a right panel open the sidebar gives up width first, so the
+            // page keeps its minimum even in the narrowest window.
+            let right_panel_min = if self.lyrics.open {
+                Some(ui::lyrics::PANEL_MIN_WIDTH)
+            } else if self.queue_open {
+                Some(ui::queue::PANEL_MIN_WIDTH)
             } else {
-                360.0
+                None
+            };
+            let sidebar_max = match right_panel_min {
+                Some(panel_min) => (ui.available_width() - ui::lyrics::PAGE_MIN_WIDTH - panel_min)
+                    .clamp(160.0, 360.0),
+                None => 360.0,
             };
             let sidebar_start = self.actions.len();
             egui::Panel::left("sidebar")
@@ -2152,6 +2180,15 @@ impl App {
                     ui,
                     &self.lyrics,
                     self.playback.current(),
+                    &self.palette,
+                    &mut self.actions,
+                );
+            } else if self.queue_open {
+                ui::queue::panel(
+                    ui,
+                    &self.playback,
+                    self.autoplay,
+                    &self.artwork,
                     &self.palette,
                     &mut self.actions,
                 );
@@ -2205,14 +2242,6 @@ impl App {
                         ),
                         _ => ui::auth::show(ui, &self.auth, &self.palette, &mut self.actions),
                     },
-                    Page::Queue => ui::queue::show(
-                        ui,
-                        &self.playback,
-                        self.autoplay,
-                        &self.artwork,
-                        &self.palette,
-                        &mut self.actions,
-                    ),
                     Page::Detail {
                         kind, id, title, ..
                     } => ui::detail::show(
@@ -8199,7 +8228,8 @@ mod tests {
         assert_eq!(app.playback.current_id(), Some("t6"));
         assert_eq!(app.playback.status, PlayStatus::Loading { paused: false });
 
-        // Cmd+4 opens Queue; ToggleQueue returns to previous page.
+        // Cmd+4 opens the Queue panel beside the page, which stays.
+        let page_before = app.page.clone();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let draw = |app: &mut App, events: Vec<egui::Event>| {
@@ -8227,7 +8257,8 @@ mod tests {
                 modifiers: egui::Modifiers::COMMAND,
             }],
         );
-        assert_eq!(app.page, Page::Queue);
+        assert!(app.queue_open);
+        assert_eq!(app.page, page_before);
         let out = draw(&mut app, vec![]);
         let painted: Vec<String> = out
             .shapes
@@ -8243,6 +8274,15 @@ mod tests {
                 && painted.iter().any(|t| t == "Earlier in queue · 2"),
             "Queue view should render Now playing and Earlier in queue sections: {painted:?}"
         );
+        // One right panel at a time: lyrics replaces the queue, and back.
+        app.apply(Action::ToggleLyrics);
+        assert!(app.lyrics.open && !app.queue_open);
+        app.apply(Action::ToggleQueue);
+        assert!(app.queue_open && !app.lyrics.open);
+        // From the Mini player the shortcut shows the queue, never hides it.
+        app.apply(Action::ToggleMiniPlayer);
+        app.apply(Action::ToggleQueue);
+        assert!(!app.mini && app.queue_open);
 
         // Press/release on a Remove button keeps its stable UID-derived widget
         // identity even when a queue edit shifts the row's position between
@@ -9281,11 +9321,11 @@ mod tests {
             Radio::Loading { .. } | Radio::Failed(_)
         ));
 
-        // The Queue page's button reaches a radio from the keyboard alone,
+        // The Queue panel's button reaches a radio from the keyboard alone,
         // with no song menu, and keeps the playing song going.
         app.apply(Action::ClearUpNext);
         let playing = app.playback.queue[0].uid;
-        app.apply(Action::Open(Page::Queue));
+        app.apply(Action::ToggleQueue);
         draw(&mut app, vec![]);
         let mut found = false;
         for _ in 0..30 {
@@ -9295,7 +9335,7 @@ mod tests {
                 break;
             }
         }
-        assert!(found, "Tab reaches the Queue page's Start radio button");
+        assert!(found, "Tab reaches the Queue panel's Start radio button");
         draw(&mut app, vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
         assert!(matches!(app.playback.radio, Radio::Loading { .. }));
         assert_eq!(
@@ -9549,7 +9589,7 @@ mod tests {
             start_index: 0,
             from: None,
         });
-        app.apply(Action::Open(Page::Queue));
+        app.apply(Action::ToggleQueue);
         let generation = app.playback.generation;
         app.handle_player_event(PlayerEvent::TrackEnded {
             generation,

@@ -1,18 +1,68 @@
-//! The playback Queue page: Now playing, Up next (jump, remove, clear), and
-//! Previously played.
+//! The playback Queue panel on the right: Now playing, Up next (jump, remove,
+//! clear), and Previously played.
 //
-// Layout follows Spotifast (MIT), src/ui/queue.rs.
+// Layout follows Spotifast (MIT), src/ui/queue.rs, whose queue is a panel at
+// the window's right edge.
 
 use eframe::egui::{self, Align, CornerRadius, Label, Layout, RichText};
 
 use super::Action;
 use super::artwork::{self, ArtStyle, ArtworkCache};
 use super::detail::draw_track_credits;
+use super::icons::{Icon, icon_button};
 use super::player_bar::{PlayStatus, PlaybackState, Radio};
 use crate::backend::{self, PlayTrack};
 use crate::theme::Palette;
 
-pub fn show(
+/// The panel's width when it opens, and its narrowest. It pops in without
+/// sliding, so opening it costs no animation frames.
+pub const PANEL_WIDTH: f32 = 360.0;
+pub const PANEL_MIN_WIDTH: f32 = 260.0;
+
+/// The queue at the window's right edge, beside whatever page is open.
+pub fn panel(
+    ui: &mut egui::Ui,
+    playback: &PlaybackState,
+    autoplay: bool,
+    artwork: &ArtworkCache,
+    palette: &Palette,
+    actions: &mut Vec<Action>,
+) {
+    let frame = egui::Frame::side_top_panel(ui.style())
+        .fill(palette.window)
+        .inner_margin(egui::Margin::symmetric(16, 12));
+    let widest =
+        (ui.available_width() - super::lyrics::PAGE_MIN_WIDTH).clamp(PANEL_MIN_WIDTH, 520.0);
+    egui::Panel::right("queue")
+        .resizable(true)
+        .default_size(PANEL_WIDTH.min(widest))
+        .min_size(PANEL_MIN_WIDTH)
+        .max_size(widest)
+        .frame(frame)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Queue").heading().strong());
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let close = icon_button(
+                        ui,
+                        Icon::Close,
+                        16.0,
+                        palette.secondary,
+                        palette.text,
+                        "Close queue",
+                    )
+                    .on_hover_text("Close queue (Cmd/Ctrl+4)");
+                    if super::clicked(&close) {
+                        actions.push(Action::ToggleQueue);
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            contents(ui, playback, autoplay, artwork, palette, actions);
+        });
+}
+
+fn contents(
     ui: &mut egui::Ui,
     playback: &PlaybackState,
     autoplay: bool,
@@ -25,35 +75,33 @@ pub fn show(
         .map(|i| playback.queue.len().saturating_sub(i + 1))
         .unwrap_or(0);
 
-    ui.horizontal(|ui| {
-        ui.heading("Queue");
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // Also stops a radio that is still finding songs to add.
-            let radio_loading = matches!(playback.radio, Radio::Loading { .. });
-            let clear = ui.add_enabled(
-                up_next_count > 0 || radio_loading,
-                egui::Button::new("Clear up next"),
-            );
-            if super::clicked(&clear) {
-                actions.push(Action::ClearUpNext);
-            }
-            // A plain button, so the keyboard and screen readers reach the
-            // radio without a song's context menu.
-            let radio = ui.add_enabled(
-                current_idx.is_some() && !radio_loading,
-                egui::Button::new("Start radio"),
-            );
-            if super::clicked(&radio) {
-                actions.push(Action::RadioFromCurrent);
-            }
-            let mut on = autoplay;
-            let toggle = ui
-                .checkbox(&mut on, "Autoplay")
-                .on_hover_text("When the queue ends, keep playing songs like the last one");
-            if super::clicked(&toggle) {
-                actions.push(Action::ToggleAutoplay);
-            }
-        });
+    // Wraps, so a narrow panel puts the buttons on a second line.
+    ui.horizontal_wrapped(|ui| {
+        let mut on = autoplay;
+        let toggle = ui
+            .checkbox(&mut on, "Autoplay")
+            .on_hover_text("When the queue ends, keep playing songs like the last one");
+        if super::clicked(&toggle) {
+            actions.push(Action::ToggleAutoplay);
+        }
+        // Also stops a radio that is still finding songs to add.
+        let radio_loading = matches!(playback.radio, Radio::Loading { .. });
+        // A plain button, so the keyboard and screen readers reach the radio
+        // without a song's context menu.
+        let radio = ui.add_enabled(
+            current_idx.is_some() && !radio_loading,
+            egui::Button::new("Start radio"),
+        );
+        if super::clicked(&radio) {
+            actions.push(Action::RadioFromCurrent);
+        }
+        let clear = ui.add_enabled(
+            up_next_count > 0 || radio_loading,
+            egui::Button::new("Clear up next"),
+        );
+        if super::clicked(&clear) {
+            actions.push(Action::ClearUpNext);
+        }
     });
     ui.add_space(8.0);
     match &playback.radio {
