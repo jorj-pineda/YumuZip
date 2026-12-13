@@ -213,18 +213,19 @@ impl Extra {
                     &[Extra::Japanese]
                 }
             }
-            // CJK ideographs, CJK punctuation/symbols/compatibility (e.g.
-            // `㈱`, `㌀`), and fullwidth ASCII/symbols (e.g. `～` in
-            // `Ado ～ Live ～`): Japanese covers most of them (and Noto Sans
-            // CJK on Linux covers all of them); fall back to the Simplified
-            // Chinese font only if a glyph is still missing.
-            0x2E80..=0x2FDF
-            | 0x3000..=0x303F
+            // CJK ideographs, CJK punctuation/symbols/compatibility/vertical
+            // forms (e.g. `㈱`, `㌀`, `︙`), and fullwidth ASCII/symbols (e.g.
+            // `～` in `Ado ～ Live ～`): Japanese covers most of them (and Noto
+            // Sans CJK on Linux covers all of them); fall back to the
+            // Simplified Chinese font only if a glyph is still missing.
+            0x2E80..=0x303F
+            | 0x3190..=0x31EF
             | 0x3200..=0x33FF
             | 0x3400..=0x4DBF
             | 0x4E00..=0x9FFF
             | 0xF900..=0xFAFF
-            | 0xFE30..=0xFE4F
+            | 0xFE10..=0xFE1F
+            | 0xFE30..=0xFE6F
             | 0xFF01..=0xFF64
             | 0xFFE0..=0xFFEE
             | 0x20000..=0x3FFFF => &[Extra::Japanese, Extra::Chinese],
@@ -334,8 +335,10 @@ fn missing(ctx: &egui::Context, text: &str, skip: &HashSet<char>) -> Vec<char> {
     let font = egui::FontId::proportional(14.0);
     let mut missing = Vec::new();
     for c in text.chars() {
+        // Ideographic space (U+3000) is whitespace but Inter lacks it, so it
+        // still needs a CJK fallback instead of drawing a replacement box.
         if c.is_ascii()
-            || c.is_whitespace()
+            || (c.is_whitespace() && c != '\u{3000}')
             || c.is_control()
             || skip.contains(&c)
             || missing.contains(&c)
@@ -528,6 +531,14 @@ mod tests {
         assert_eq!(Extra::for_char('（'), &[Extra::Japanese, Extra::Chinese]);
         assert_eq!(Extra::for_char('㈱'), &[Extra::Japanese, Extra::Chinese]);
         assert_eq!(Extra::for_char('㌀'), &[Extra::Japanese, Extra::Chinese]);
+        assert_eq!(
+            Extra::for_char('\u{3000}'),
+            &[Extra::Japanese, Extra::Chinese]
+        );
+        assert_eq!(
+            Extra::for_char('\u{FE19}'),
+            &[Extra::Japanese, Extra::Chinese]
+        );
         assert_eq!(Extra::for_char('\u{A78B}'), &[Extra::Other]);
         if cfg!(any(target_os = "macos", target_os = "windows")) {
             assert_eq!(Extra::for_char('가'), &[Extra::Korean]);
@@ -540,14 +551,15 @@ mod tests {
         ctx.run_ui(egui::RawInput::default(), |_| {})
             .textures_delta
             .clear();
-        // Inter draws é and the middle dot; nothing draws the others yet.
-        let text = "Ado · é う 가나 Ꞌꞌ 가";
+        // Inter draws é and the middle dot; nothing draws the others yet,
+        // including ideographic space (U+3000).
+        let text = "Ado · é う\u{3000}가나 Ꞌꞌ 가";
         assert_eq!(
             missing(&ctx, text, &HashSet::new()),
-            ['う', '가', '나', 'Ꞌ', 'ꞌ']
+            ['う', '\u{3000}', '가', '나', 'Ꞌ', 'ꞌ']
         );
         let skip = HashSet::from(['가', '나']);
-        assert_eq!(missing(&ctx, text, &skip), ['う', 'Ꞌ', 'ꞌ']);
+        assert_eq!(missing(&ctx, text, &skip), ['う', '\u{3000}', 'Ꞌ', 'ꞌ']);
         assert!(missing(&ctx, "Ado · é", &HashSet::new()).is_empty());
     }
 
