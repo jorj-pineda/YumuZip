@@ -213,15 +213,18 @@ impl Extra {
                     &[Extra::Japanese]
                 }
             }
-            // CJK ideographs, CJK punctuation, and fullwidth ASCII/symbols
-            // (e.g. `～` in `Ado ～ Live ～`): Japanese covers most of them
-            // (and Noto Sans CJK on Linux covers all of them); fall back to
-            // the Simplified Chinese font only if a glyph is still missing.
+            // CJK ideographs, CJK punctuation/symbols/compatibility (e.g.
+            // `㈱`, `㌀`), and fullwidth ASCII/symbols (e.g. `～` in
+            // `Ado ～ Live ～`): Japanese covers most of them (and Noto Sans
+            // CJK on Linux covers all of them); fall back to the Simplified
+            // Chinese font only if a glyph is still missing.
             0x2E80..=0x2FDF
             | 0x3000..=0x303F
+            | 0x3200..=0x33FF
             | 0x3400..=0x4DBF
             | 0x4E00..=0x9FFF
             | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
             | 0xFF01..=0xFF64
             | 0xFFE0..=0xFFEE
             | 0x20000..=0x3FFFF => &[Extra::Japanese, Extra::Chinese],
@@ -523,6 +526,8 @@ mod tests {
         assert_eq!(Extra::for_char('这'), &[Extra::Japanese, Extra::Chinese]);
         assert_eq!(Extra::for_char('～'), &[Extra::Japanese, Extra::Chinese]);
         assert_eq!(Extra::for_char('（'), &[Extra::Japanese, Extra::Chinese]);
+        assert_eq!(Extra::for_char('㈱'), &[Extra::Japanese, Extra::Chinese]);
+        assert_eq!(Extra::for_char('㌀'), &[Extra::Japanese, Extra::Chinese]);
         assert_eq!(Extra::for_char('\u{A78B}'), &[Extra::Other]);
         if cfg!(any(target_os = "macos", target_os = "windows")) {
             assert_eq!(Extra::for_char('가'), &[Extra::Korean]);
