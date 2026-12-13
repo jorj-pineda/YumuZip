@@ -13,14 +13,22 @@ use super::Action;
 use crate::backend::{ArtworkKey, DecodedImage};
 use crate::theme::Palette;
 
-/// Decoded pixel size for 40×40 logical-pixel list thumbnails (crisp at 2x DPI).
-pub const ROW_ART_PX: u32 = 96;
+/// Logical size in points for list thumbnails (40–48 pt across views).
+const ROW_ART_PT: u32 = 48;
 
-/// Decoded pixel size for 112×112 logical-pixel detail headers (crisp at 2x DPI).
-pub const HEADER_ART_PX: u32 = 224;
+/// Logical size in points for detail headers and Home cards.
+const HEADER_ART_PT: u32 = 112;
 
-/// Maximum GPU textures kept in memory (~5 MB worst case across mixed sizes).
+/// Maximum pixel scale decoded for covers: crisp up to 2× HiDPI without
+/// oversizing textures on 3× displays or paying 4× RAM on 1× displays.
+const MAX_ART_SCALE: f32 = 2.0;
+
+/// Maximum GPU textures kept in memory (count cap alongside [`MAX_TEXTURE_BYTES`]).
 const MAX_TEXTURES: usize = 128;
+
+/// Maximum decoded RGBA bytes kept across cached textures (10 MiB; ~52 2×
+/// headers or 128 1× headers).
+const MAX_TEXTURE_BYTES: usize = 10 * 1024 * 1024;
 
 /// Maximum failed URLs remembered so broken thumbnails are not retried every frame.
 const MAX_FAILED: usize = 256;
@@ -32,8 +40,9 @@ pub struct ArtworkCache {
     /// (such as sign-out) cannot consume or poison a newer request for the same
     /// key.
     generation: u64,
-    textures: HashMap<ArtworkKey, egui::TextureHandle>,
+    textures: HashMap<ArtworkKey, (egui::TextureHandle, usize)>,
     order: VecDeque<ArtworkKey>,
+    total_bytes: usize,
     in_flight: HashSet<ArtworkKey>,
     /// Decoded responses waiting for the current draw pass to confirm visibility
     /// before uploading a GPU texture (unseen responses are discarded at end of frame).
@@ -48,7 +57,7 @@ impl ArtworkCache {
     }
 
     pub fn get(&self, key: &ArtworkKey) -> Option<&egui::TextureHandle> {
-        self.textures.get(key)
+        self.textures.get(key).map(|(handle, _)| handle)
     }
 
     pub fn is_staged(&self, key: &ArtworkKey) -> bool {
@@ -118,6 +127,7 @@ impl ArtworkCache {
         self.generation += 1;
         self.textures.clear();
         self.order.clear();
+        self.total_bytes = 0;
         self.in_flight.clear();
         self.staged.clear();
         self.failed.clear();
@@ -133,15 +143,22 @@ impl ArtworkCache {
         if self.textures.contains_key(&key) {
             return;
         }
-        if self.textures.len() >= MAX_TEXTURES
-            && let Some(oldest) = self.order.pop_front()
+        let bytes = color_image.pixels.len().saturating_mul(4);
+        while !self.order.is_empty()
+            && (self.textures.len() >= MAX_TEXTURES
+                || self.total_bytes.saturating_add(bytes) > MAX_TEXTURE_BYTES)
         {
-            self.textures.remove(&oldest);
+            if let Some(oldest) = self.order.pop_front()
+                && let Some((_, old_bytes)) = self.textures.remove(&oldest)
+            {
+                self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+            }
         }
         let name = format!("yumu-art:{}:{}", key.target_px, key.url);
         let handle = ctx.load_texture(name, color_image, egui::TextureOptions::LINEAR);
         self.order.push_back(key.clone());
-        self.textures.insert(key, handle);
+        self.textures.insert(key, (handle, bytes));
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
     }
 
     fn mark_failed(&mut self, key: ArtworkKey) {
@@ -180,11 +197,19 @@ pub enum ArtStyle {
 }
 
 impl ArtStyle {
-    pub fn target_px(self) -> u32 {
-        match self {
-            Self::RowSquare | Self::RowCircle => ROW_ART_PX,
-            Self::HeaderSquare | Self::HeaderCircle => HEADER_ART_PX,
-        }
+    /// Decoded pixel size for this style at the display's `pixels_per_point`
+    /// scale, clamped to 1×–2× so 1× screens do not pay 4× texture memory.
+    pub fn target_px(self, pixels_per_point: f32) -> u32 {
+        let base = match self {
+            Self::RowSquare | Self::RowCircle => ROW_ART_PT,
+            Self::HeaderSquare | Self::HeaderCircle => HEADER_ART_PT,
+        };
+        let scale = if pixels_per_point.is_finite() {
+            pixels_per_point.clamp(1.0, MAX_ART_SCALE)
+        } else {
+            1.0
+        };
+        (f32::from(base as u16) * scale).ceil() as u32
     }
 
     pub fn rounding(self) -> CornerRadius {
@@ -215,7 +240,7 @@ pub fn paint(
     let rounding = style.rounding();
     let key = ArtworkKey {
         url: url.to_string(),
-        target_px: style.target_px(),
+        target_px: style.target_px(ui.ctx().pixels_per_point()),
     };
     if let Some(handle) = cache.get(&key) {
         egui::Image::from_texture(egui::load::SizedTexture::from_handle(handle))
@@ -244,7 +269,7 @@ mod tests {
     fn key(n: usize) -> ArtworkKey {
         ArtworkKey {
             url: format!("https://example.com/{n}.jpg"),
-            target_px: ROW_ART_PX,
+            target_px: ArtStyle::RowSquare.target_px(2.0),
         }
     }
 
@@ -253,6 +278,70 @@ mod tests {
             size: [2, 2],
             rgba: vec![200; 16],
         }
+    }
+
+    #[test]
+    fn target_px_scales_with_display_dpi_and_clamps_to_2x() {
+        assert_eq!(ArtStyle::RowSquare.target_px(1.0), 48);
+        assert_eq!(ArtStyle::RowSquare.target_px(1.5), 72);
+        assert_eq!(ArtStyle::RowSquare.target_px(2.0), 96);
+        assert_eq!(ArtStyle::RowSquare.target_px(3.0), 96);
+        assert_eq!(ArtStyle::HeaderSquare.target_px(1.0), 112);
+        assert_eq!(ArtStyle::HeaderSquare.target_px(1.25), 140);
+        assert_eq!(ArtStyle::HeaderSquare.target_px(2.0), 224);
+        assert_eq!(ArtStyle::HeaderSquare.target_px(f32::NAN), 112);
+    }
+
+    #[test]
+    fn evicts_oldest_textures_when_byte_budget_is_exceeded() {
+        let ctx = egui::Context::default();
+        let mut cache = ArtworkCache::default();
+        let gen0 = cache.generation();
+        // 224×224 RGBA = 200,704 bytes (~52 fit in 10 MiB, well under MAX_TEXTURES = 128).
+        let side = 224;
+        let each_bytes = side * side * 4;
+        let capacity = MAX_TEXTURE_BYTES / each_bytes;
+        assert!(capacity < MAX_TEXTURES);
+
+        for i in 0..capacity + 3 {
+            let k = ArtworkKey {
+                url: format!("https://example.com/header-{i}.jpg"),
+                target_px: side as u32,
+            };
+            cache.mark_in_flight(k.clone());
+            cache.receive(
+                gen0,
+                k.clone(),
+                Some(DecodedImage {
+                    size: [side, side],
+                    rgba: vec![128; each_bytes],
+                }),
+            );
+            assert!(cache.upload_staged(&ctx, &k));
+        }
+
+        assert!(cache.total_bytes <= MAX_TEXTURE_BYTES);
+        assert_eq!(cache.textures.len(), capacity);
+        assert!(
+            cache
+                .get(&ArtworkKey {
+                    url: "https://example.com/header-0.jpg".into(),
+                    target_px: side as u32,
+                })
+                .is_none(),
+            "oldest header evicted once byte budget filled"
+        );
+        assert!(
+            cache
+                .get(&ArtworkKey {
+                    url: format!("https://example.com/header-{}.jpg", capacity + 2),
+                    target_px: side as u32,
+                })
+                .is_some()
+        );
+
+        cache.clear();
+        assert_eq!(cache.total_bytes, 0);
     }
 
     #[test]

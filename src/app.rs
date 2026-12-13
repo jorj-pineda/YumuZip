@@ -6816,7 +6816,7 @@ mod tests {
     #[test]
     fn visible_artwork_requests_deduplicate_upload_and_settle_idle() {
         use crate::backend::{ArtworkKey, DecodedImage, HomeFeed};
-        use crate::ui::artwork::HEADER_ART_PX;
+        use crate::ui::artwork::ArtStyle;
 
         let ctx = egui::Context::default();
         let mut app = App::new(Backend::offline("offline"));
@@ -6885,13 +6885,14 @@ mod tests {
         while let Some(ev) = app.backend.poll() {
             events.push(ev);
         }
+        let header_px = ArtStyle::HeaderSquare.target_px(ctx.pixels_per_point());
         let shared_key = ArtworkKey {
             url: shared_url,
-            target_px: HEADER_ART_PX,
+            target_px: header_px,
         };
         let offscreen_key = ArtworkKey {
             url: "https://cdn.example/offscreen-30.jpg".into(),
-            target_px: HEADER_ART_PX,
+            target_px: header_px,
         };
         assert_eq!(
             events
@@ -6956,7 +6957,7 @@ mod tests {
     #[test]
     fn artwork_arriving_after_navigation_is_discarded_without_uploading() {
         use crate::backend::{ArtworkKey, DecodedImage, HomeFeed};
-        use crate::ui::artwork::{HEADER_ART_PX, ROW_ART_PX};
+        use crate::ui::artwork::ArtStyle;
 
         let ctx = egui::Context::default();
         let mut app = App::new(Backend::offline("offline"));
@@ -6965,7 +6966,7 @@ mod tests {
         let url = "https://cdn.example/home-only.jpg".to_string();
         let key = ArtworkKey {
             url: url.clone(),
-            target_px: HEADER_ART_PX,
+            target_px: ArtStyle::HeaderSquare.target_px(ctx.pixels_per_point()),
         };
         app.home.state = HomeLoad::Loaded(HomeFeed {
             new_releases: vec![Row {
@@ -7033,7 +7034,7 @@ mod tests {
         // Search song rows use list-row covers, not Home's card size.
         let song_key = ArtworkKey {
             url: song_url.clone(),
-            target_px: ROW_ART_PX,
+            target_px: ArtStyle::RowSquare.target_px(ctx.pixels_per_point()),
         };
         app.page = Page::Search;
         app.search.query = "radiohead".into();
