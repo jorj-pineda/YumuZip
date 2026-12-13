@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use eframe::egui::{self, Align, CornerRadius, Label, Layout, RichText, Stroke};
 
 use super::artwork::{self, ArtStyle, ArtworkCache};
-use super::detail::{draw_nav_row, draw_track_credits, row_art_style, track_context_menu};
+use super::detail::{
+    draw_nav_row, draw_track_credits, register_offscreen_track_credits, row_art_style,
+    track_context_menu,
+};
 use super::{Action, Page};
 use crate::backend::{DetailKind, Kind, PlayTrack, Row};
 use crate::theme::Palette;
@@ -470,6 +473,14 @@ fn draw_song_row(
     });
     if !ui.is_rect_visible(rect) {
         ui.skip_ahead_auto_ids(1);
+        register_offscreen_track_credits(
+            ui,
+            rect,
+            response.id,
+            &row.artists,
+            row.album.as_ref(),
+            actions,
+        );
         let play_now = !row.id.is_empty()
             && track_context_menu(&response, &|| PlayTrack::from_song_row(row), actions);
         return response.double_clicked() || play_now;
@@ -511,6 +522,7 @@ fn draw_song_row(
             ui.add(Label::new(title).truncate().selectable(false));
             draw_track_credits(
                 ui,
+                response.id,
                 &row.artists,
                 row.album.as_ref(),
                 &row.subtitle,
