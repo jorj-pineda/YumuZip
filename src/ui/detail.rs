@@ -845,12 +845,10 @@ pub fn draw_track_credits(
         };
         let ellipsis_w = measure(ui, "…");
         let min_trunc_w = measure(ui, "M…");
-        let mut last_link_id: Option<egui::Id> = None;
-        let mut draw_credit =
+        let draw_credit =
             |ui: &mut egui::Ui, i: usize, c: &Credit<'_>, actions: &mut Vec<Action>| {
                 if let Some(id) = c.id {
                     let widget_id = row_id.with(("credit", i));
-                    last_link_id = Some(widget_id);
                     if draw_inline_link(ui, widget_id, c.name, palette) {
                         actions.push(Action::Open(Page::detail(
                             c.kind,
@@ -867,13 +865,12 @@ pub fn draw_track_credits(
                 }
             };
         // If keyboard focus was on a credit omitted by truncation (e.g. after
-        // Shift+Tabbing into an off-screen narrow row), keep focus on the last
-        // drawn link, or preserve the focused link on the ellipsis rect so
-        // focus never disappears.
+        // Shift+Tabbing into an off-screen narrow row), keep that credit's own
+        // widget ID and activation target on the visible truncation marker,
+        // with a focus outline and popup label identifying what Enter opens.
         let preserve_omitted_focus =
             |ui: &mut egui::Ui,
              omitted_from: usize,
-             last_link_id: Option<egui::Id>,
              ellipsis_rect: egui::Rect,
              actions: &mut Vec<Action>| {
                 for (j, c) in credits.iter().enumerate().skip(omitted_from) {
@@ -882,35 +879,31 @@ pub fn draw_track_credits(
                     };
                     let widget_id = row_id.with(("credit", j));
                     if ui.ctx().memory(|m| m.has_focus(widget_id)) {
-                        if let Some(target) = last_link_id {
-                            ui.ctx().memory_mut(|m| m.request_focus(target));
-                        } else {
-                            let response = register_offscreen_link(
-                                ui,
+                        let response = register_offscreen_link(
+                            ui,
+                            ellipsis_rect,
+                            widget_id,
+                            c.kind,
+                            id,
+                            c.name,
+                            actions,
+                        );
+                        if response.has_focus() {
+                            ui.painter().rect_stroke(
                                 ellipsis_rect,
-                                widget_id,
-                                c.kind,
-                                id,
-                                c.name,
-                                actions,
+                                CornerRadius::same(2),
+                                Stroke::new(1.5, palette.text),
+                                egui::StrokeKind::Outside,
                             );
-                            if response.has_focus() {
-                                ui.painter().rect_stroke(
-                                    ellipsis_rect,
-                                    CornerRadius::same(2),
-                                    Stroke::new(1.5, palette.text),
-                                    egui::StrokeKind::Outside,
-                                );
-                                egui::Area::new(widget_id.with("focus_label"))
-                                    .order(egui::Order::Tooltip)
-                                    .fixed_pos(ellipsis_rect.left_bottom() + egui::vec2(0.0, 2.0))
-                                    .interactable(false)
-                                    .show(ui.ctx(), |ui| {
-                                        egui::Frame::popup(ui.style()).show(ui, |ui| {
-                                            ui.add(Label::new(c.name).extend());
-                                        });
+                            egui::Area::new(widget_id.with("focus_label"))
+                                .order(egui::Order::Tooltip)
+                                .fixed_pos(ellipsis_rect.left_bottom() + egui::vec2(0.0, 2.0))
+                                .interactable(false)
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                        ui.add(Label::new(c.name).extend());
                                     });
-                            }
+                                });
                         }
                         break;
                     }
@@ -933,11 +926,11 @@ pub fn draw_track_credits(
             } else if credit_w + ellipsis_w <= avail {
                 draw_credit(ui, i, credit, actions);
                 let ellipsis = ui.add(Label::new(RichText::new("…").weak()).selectable(false));
-                preserve_omitted_focus(ui, i + 1, last_link_id, ellipsis.rect, actions);
+                preserve_omitted_focus(ui, i + 1, ellipsis.rect, actions);
                 return;
             } else if credit_w <= min_trunc_w {
                 let ellipsis = ui.add(Label::new(RichText::new("…").weak()).selectable(false));
-                preserve_omitted_focus(ui, i, last_link_id, ellipsis.rect, actions);
+                preserve_omitted_focus(ui, i, ellipsis.rect, actions);
                 return;
             } else {
                 // Force this credit to truncate with "…" so the omitted
@@ -949,7 +942,7 @@ pub fn draw_track_credits(
                     })
                     .response
                     .rect;
-                preserve_omitted_focus(ui, i + 1, last_link_id, rect, actions);
+                preserve_omitted_focus(ui, i + 1, rect, actions);
                 return;
             }
         }
@@ -1467,7 +1460,9 @@ mod tests {
             out
         };
 
-        // Frame 1: album is truncated away and hands focus to the visible artist link.
+        // Frame 1 activates the requested focus (as Shift+Tab does off-screen);
+        // Frame 2 keeps focus on the album's own widget ID with a visible label
+        // rather than silently switching targets to the preceding artist link.
         let first = draw();
         let first_tree = first
             .platform_output
@@ -1485,63 +1480,20 @@ mod tests {
             artist_labels, 0,
             "inline_link must not emit a duplicate Label node"
         );
-        // Frame 2: focus settles on the visible artist link instead of dropping.
-        let _ = draw();
+        let second = draw();
         assert!(
-            ctx.memory(|m| m.has_focus(row_id.with(("credit", 0)))),
-            "focus must transfer to the visible credit link instead of disappearing"
+            ctx.memory(|m| m.has_focus(album_link_id)),
+            "focus must stay on the album link instead of moving to the artist link"
         );
-
-        // When no preceding link fit (unlinked artist + omitted album), the
-        // focused album keeps a visible focus indicator and tooltip label.
-        let unlinked_row = egui::Id::new("unlinked_narrow_row");
-        let unlinked_album = unlinked_row.with(("credit", 1));
-        let unlinked_artists = vec![ArtistRef {
-            id: None,
-            name: "Very Long Unlinked Artist".into(),
-        }];
-        let mut draw_unlinked = || {
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(140.0, 120.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| {
-                        ui.set_max_width(120.0);
-                        draw_track_credits(
-                            ui,
-                            unlinked_row,
-                            &unlinked_artists,
-                            album.as_ref(),
-                            "",
-                            &palette,
-                            &mut actions,
-                        );
-                    });
-                },
-            );
-            out.textures_delta.clear();
-            out
-        };
-        ctx.memory_mut(|m| m.request_focus(unlinked_album));
-        // Frame 1 activates the requested focus (as Shift+Tab does off-screen);
-        // Frame 2 draws the focused omitted credit with its visible label.
-        let _ = draw_unlinked();
-        let out = draw_unlinked();
-        assert!(ctx.memory(|m| m.has_focus(unlinked_album)));
-        let tree = out
+        let second_tree = second
             .platform_output
             .accesskit_update
             .expect("accesskit enabled");
         assert!(
-            tree.nodes.iter().any(|(_, n)| {
+            second_tree.nodes.iter().any(|(_, n)| {
                 n.value() == Some("Omitted Album Title") && n.role() == egui::accesskit::Role::Label
             }),
-            "focused omitted link must show a visible label identifying the target"
+            "focused omitted album link must show a visible label identifying the album"
         );
     }
 }
