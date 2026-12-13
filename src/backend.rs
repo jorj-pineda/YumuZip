@@ -2985,7 +2985,7 @@ fn parse_tv_playlist_choices(json: &serde_json::Value) -> Option<Vec<PlaylistCho
                 let contains = p.get("containsSelectedVideos")?.as_str()? == "ALL";
                 Some(PlaylistChoice {
                     id: id.to_string(),
-                    title,
+                    title: shown(title),
                     contains,
                 })
             })
@@ -3081,7 +3081,7 @@ fn parse_tv_lines(lines: Option<&serde_json::Value>) -> String {
             else {
                 continue;
             };
-            if matches!(text.as_str(), "•" | "·" | "-") {
+            if matches!(text.as_str(), "•" | "·" | "-") || text.is_empty() {
                 continue;
             }
             parts.push(text);
@@ -3743,7 +3743,7 @@ fn parse_tv_playlist_detail(id: &str, json: &serde_json::Value) -> Option<Playli
             return None;
         }
     }
-    let title = header_title.unwrap_or_else(|| {
+    let title = header_title.filter(|t| !t.is_empty()).unwrap_or_else(|| {
         if id == "VLLM" {
             "Liked Music".to_string()
         } else {
@@ -4213,14 +4213,12 @@ fn dotted<'a>(parts: impl IntoIterator<Item = Option<&'a str>>) -> String {
 }
 
 /// Characters some uploads use as invisible padding, often a whole "blank"
-/// title: the Hangul fillers and the empty Braille pattern. They are meant
-/// to show nothing, but no font Yumu loads has them, so egui would draw a
-/// box for each one.
+/// title: the Hangul filler and its halfwidth form, and the empty Braille
+/// pattern. They are meant to show nothing, but no font Yumu loads has them,
+/// so egui would draw a box for each one. The Hangul choseong and jungseong
+/// fillers (U+115F, U+1160) stay: they help spell real Korean syllables.
 fn is_blank_filler(c: char) -> bool {
-    matches!(
-        c,
-        '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}'
-    )
+    matches!(c, '\u{3164}' | '\u{FFA0}' | '\u{2800}')
 }
 
 /// `text` as it should look: blank fillers become spaces, and the ends are
@@ -4436,6 +4434,14 @@ mod tests {
         assert_eq!(
             dotted([Some(blank.as_str()), Some("13M"), Some("4mo ago")]),
             "13M · 4mo ago"
+        );
+        let item = |text: &str| serde_json::json!({ "lineItemRenderer": { "text": { "simpleText": text } } });
+        let lines = serde_json::json!([{ "lineRenderer": { "items": [item(&blank), item("•"), item("13M")] } }]);
+        assert_eq!(parse_tv_lines(Some(&lines)), "13M");
+        assert_eq!(
+            shown("\u{1100}\u{1160}".into()),
+            "\u{1100}\u{1160}",
+            "Korean spelling stays"
         );
     }
 
