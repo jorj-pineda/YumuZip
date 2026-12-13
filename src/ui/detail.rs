@@ -721,12 +721,18 @@ pub fn draw_nav_row(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &row.title)
     });
+    if response.gained_focus() {
+        response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
+    if !ui.is_rect_visible(rect) {
+        // Keep the parent's auto-ID counter in sync with the skipped `new_child`
+        // below so scrolling never shifts widget IDs after this row.
+        ui.skip_ahead_auto_ids(1);
+        return super::clicked(&response);
+    }
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
-    }
-    if response.gained_focus() {
-        response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
     }
     if response.has_focus() {
         ui.painter().rect_stroke(
@@ -738,6 +744,7 @@ pub fn draw_nav_row(
     }
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
     let inside = egui::UiBuilder::new()
+        .id(response.id.with("inner"))
         .max_rect(rect.shrink2(egui::vec2(8.0, 4.0)))
         .layout(Layout::right_to_left(Align::Center));
     let ui = &mut ui.new_child(inside);
@@ -1025,11 +1032,17 @@ fn draw_track_row(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &track.title)
     });
+    if !ui.is_rect_visible(rect) {
+        ui.skip_ahead_auto_ids(1);
+        let play_now = !track.id.is_empty() && track_context_menu(&response, make_track, actions);
+        return response.double_clicked() || play_now;
+    }
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
     }
     let inside = egui::UiBuilder::new()
+        .id(response.id.with("inner"))
         .max_rect(rect.shrink2(egui::vec2(8.0, 4.0)))
         .layout(Layout::right_to_left(Align::Center));
     let ui = &mut ui.new_child(inside);
@@ -1159,5 +1172,68 @@ mod tests {
         // Two lines and the More link, against the whole text.
         assert!(heights[0] < row * 5.0, "{heights:?}");
         assert!(heights[1] > heights[0] * 3.0, "{heights:?}");
+    }
+
+    #[test]
+    fn offscreen_playlist_rows_are_culled_from_painting() {
+        let make_tracks = |count: usize| -> Vec<TrackRow> {
+            (0..count)
+                .map(|i| TrackRow {
+                    id: format!("id-{i}"),
+                    number: Some(i as u16 + 1),
+                    title: format!("Track {i}"),
+                    subtitle: format!("Artist {i}"),
+                    length: Some("3:30".into()),
+                    duration_secs: Some(210),
+                    artwork: Some(format!("https://cdn.example/{i}.jpg")),
+                    artists: vec![ArtistRef {
+                        id: Some(format!("UC{i}")),
+                        name: format!("Artist {i}"),
+                    }],
+                    album: None,
+                })
+                .collect()
+        };
+        let render_shapes = |count: usize| -> usize {
+            let ctx = egui::Context::default();
+            let tracks = make_tracks(count);
+            let artwork = ArtworkCache::default();
+            let palette = Palette::dark();
+            let mut actions = Vec::new();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 300.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        for track in &tracks {
+                            draw_track_row(
+                                ui,
+                                track,
+                                false,
+                                &|| PlayTrack::from_track_row(track, &[], None, None),
+                                &artwork,
+                                &palette,
+                                &mut actions,
+                            );
+                        }
+                    });
+            });
+            output.textures_delta.clear();
+            output.shapes.len()
+        };
+        let shapes_10 = render_shapes(10);
+        let shapes_200 = render_shapes(200);
+        // Only the rows inside the 300 px viewport should paint, so 200 rows
+        // emit essentially the same shape count as 10 rows.
+        assert!(
+            shapes_200 <= shapes_10 + 4,
+            "expected offscreen rows to be culled: 10 rows={shapes_10}, 200 rows={shapes_200}"
+        );
     }
 }

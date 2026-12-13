@@ -468,11 +468,18 @@ fn draw_song_row(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &row.title)
     });
+    if !ui.is_rect_visible(rect) {
+        ui.skip_ahead_auto_ids(1);
+        let play_now = !row.id.is_empty()
+            && track_context_menu(&response, &|| PlayTrack::from_song_row(row), actions);
+        return response.double_clicked() || play_now;
+    }
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
     }
     let inside = egui::UiBuilder::new()
+        .id(response.id.with("inner"))
         .max_rect(rect.shrink2(egui::vec2(8.0, 4.0)))
         .layout(Layout::right_to_left(Align::Center));
     // Drawn into the space already taken above, so it takes none of its own.

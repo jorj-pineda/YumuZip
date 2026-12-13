@@ -247,6 +247,10 @@ fn draw_queue_row(
     // Explicit UID-derived widget IDs keep press/release stable across queue
     // shifts and auto-advance without inheriting any positional auto-ID.
     let response = ui.interact(rect, egui::Id::new(("queue_row", uid)), egui::Sense::CLICK);
+    if !ui.is_rect_visible(rect) {
+        ui.skip_ahead_auto_ids(1);
+        return RowAction::None;
+    }
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
