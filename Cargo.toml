@@ -62,3 +62,9 @@ resvg = { version = "0.45.1", default-features = false }
 # finds the Windows SDK's copy. The .ico itself is rendered from
 # assets/app-icon.svg in build.rs. The egui window icon is separate.
 embed-resource = "3.0"
+
+[profile.release]
+# Smaller, faster release binaries without the link-time cost of fat LTO.
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
