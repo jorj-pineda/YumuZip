@@ -17,6 +17,13 @@ YumuZip runs on Windows, macOS and Linux. It draws its own interface with
 possible to shorten the wait when you skip ahead. There's no embedded
 browser, Electron or telemetry.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/home-dark.png">
+  <img src="assets/home-light.png" alt="YumuZip Home showing new releases, top artists and playback controls" width="1100">
+</picture>
+
+[Dark theme](assets/home-dark.png) · [Light theme](assets/home-light.png)
+
 ## What you can do
 
 - Get suggestions as you type and search songs, artists, albums and playlists.
