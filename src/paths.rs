@@ -24,22 +24,25 @@ const STATE_FILES: [&str; 3] = ["auth.json", "settings.json", "metadata.json"];
 pub fn data_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        let home = std::env::var_os("HOME")?;
-        Some(PathBuf::from(home).join("Library/Application Support/Yumu"))
+        Some(env_dir("HOME")?.join("Library/Application Support/Yumu"))
     }
     #[cfg(target_os = "windows")]
     {
-        let local = std::env::var_os("LOCALAPPDATA")?;
-        Some(PathBuf::from(local).join("Yumu"))
+        Some(env_dir("LOCALAPPDATA")?.join("Yumu"))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+        let data =
+            env_dir("XDG_DATA_HOME").or_else(|| Some(env_dir("HOME")?.join(".local/share")))?;
         Some(data.join("yumu"))
     }
+}
+
+/// A folder named by an environment variable, only when it is an absolute
+/// path: an empty or relative one would tie Yumu's files to wherever it was
+/// started from again.
+fn env_dir(name: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os(name)?)).filter(|dir| dir.is_absolute())
 }
 
 /// The folder for sign-in, settings and rustypipe's cache. Without a user
@@ -63,10 +66,14 @@ pub fn metadata_file() -> PathBuf {
     state_dir().join("metadata.json")
 }
 
+/// Written to the data folder once the old `cache/` has been copied, so it
+/// is copied only once: after signing out, the old sign-in stays behind.
+const ADOPTED_MARKER: &str = "adopted-old-cache";
+
 /// Copies sign-in, settings and the metadata cache from the old `cache/`
-/// folder into the data folder, each only when the data folder lacks it, so
-/// updating Yumu keeps you signed in. The old files are left where they are.
-/// Errors are ignored: the worst case is signing in again.
+/// folder into the data folder, once, each only when the data folder lacks
+/// it, so updating Yumu keeps you signed in. The old files are left where
+/// they are. Errors are ignored: the worst case is signing in again.
 pub fn adopt_old_cache() {
     if let Some(dir) = data_dir() {
         adopt_from(Path::new(OLD_CACHE_DIR), &dir);
@@ -74,27 +81,47 @@ pub fn adopt_old_cache() {
 }
 
 fn adopt_from(old: &Path, new: &Path) {
-    if old == new || !old.is_dir() {
+    if old == new || !old.is_dir() || new.join(ADOPTED_MARKER).exists() {
+        return;
+    }
+    if fs::create_dir_all(new).is_err() {
         return;
     }
     for name in STATE_FILES {
         let from = old.join(name);
-        let to = new.join(name);
-        if !from.is_file() || to.exists() {
-            continue;
+        if from.is_file() {
+            let _ = adopt_file(&from, new, name);
         }
-        if fs::create_dir_all(new).is_err() {
-            return;
-        }
-        // Copied to a temporary name and renamed, so a crash never leaves
-        // half a file that would then block the copy for good. `fs::copy`
-        // keeps the file's permissions, so a private sign-in stays private.
-        let temp = new.join(format!(".{name}.adopt.{}", std::process::id()));
-        if fs::copy(&from, &temp).is_ok() && fs::rename(&temp, &to).is_ok() {
-            continue;
-        }
-        let _ = fs::remove_file(&temp);
     }
+    let _ = fs::write(new.join(ADOPTED_MARKER), "");
+}
+
+/// Copies `from` into `dir` as `name` unless a file of that name is already
+/// there, even one another Yumu window saved a moment ago: the copy is
+/// published with a hard link, which fails rather than replace a file.
+fn adopt_file(from: &Path, dir: &Path, name: &str) -> std::io::Result<()> {
+    let bytes = fs::read(from)?;
+    let temp = dir.join(format!(".{name}.adopt.{}", std::process::id()));
+    let _ = fs::remove_file(&temp);
+    let result = write_private(&temp, &bytes).and_then(|()| fs::hard_link(&temp, dir.join(name)));
+    let _ = fs::remove_file(&temp);
+    result
+}
+
+/// Writes a new file only its owner can read (on Unix; Windows keeps the
+/// user folder's own permissions), private before any bytes go in.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -128,40 +155,52 @@ mod tests {
         let old = root.0.join("cache");
         let new = root.0.join("Yumu");
         fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
         fs::write(old.join("auth.json"), "old auth").unwrap();
         fs::write(old.join("settings.json"), "old settings").unwrap();
         fs::write(old.join(".auth.json.lock"), "").unwrap();
+        // Saved by another window before this one got to copy it.
+        fs::write(new.join("settings.json"), "new settings").unwrap();
 
         adopt_from(&old, &new);
-        assert_eq!(
-            fs::read_to_string(new.join("auth.json")).unwrap(),
-            "old auth"
-        );
-        assert_eq!(
-            fs::read_to_string(new.join("settings.json")).unwrap(),
-            "old settings"
-        );
+        let read = |name: &str| fs::read_to_string(new.join(name)).unwrap();
+        assert_eq!(read("auth.json"), "old auth");
+        assert_eq!(read("settings.json"), "new settings");
         assert!(!new.join("metadata.json").exists());
         assert!(!new.join(".auth.json.lock").exists());
         assert!(old.join("auth.json").exists(), "old files stay");
-
-        fs::write(new.join("auth.json"), "new auth").unwrap();
-        fs::write(old.join("metadata.json"), "old metadata").unwrap();
-        adopt_from(&old, &new);
-        assert_eq!(
-            fs::read_to_string(new.join("auth.json")).unwrap(),
-            "new auth"
-        );
-        assert_eq!(
-            fs::read_to_string(new.join("metadata.json")).unwrap(),
-            "old metadata"
-        );
-        let leftovers: Vec<_> = fs::read_dir(&new)
+        let leftovers = fs::read_dir(&new)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().contains(".adopt."))
-            .collect();
-        assert!(leftovers.is_empty());
+            .count();
+        assert_eq!(leftovers, 0);
+
+        // Signing out removes the sign-in; the old copy must not return.
+        fs::remove_file(new.join("auth.json")).unwrap();
+        fs::write(old.join("metadata.json"), "old metadata").unwrap();
+        adopt_from(&old, &new);
+        assert!(!new.join("auth.json").exists());
+        assert!(!new.join("metadata.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_copied_sign_in_is_private_even_when_the_old_one_was_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = TempDir::new("mode");
+        let old = root.0.join("cache");
+        let new = root.0.join("Yumu");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("auth.json"), "old auth").unwrap();
+        fs::set_permissions(old.join("auth.json"), fs::Permissions::from_mode(0o644)).unwrap();
+
+        adopt_from(&old, &new);
+        let mode = fs::metadata(new.join("auth.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]
