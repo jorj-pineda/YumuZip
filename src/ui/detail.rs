@@ -845,10 +845,13 @@ pub fn draw_track_credits(
         };
         let ellipsis_w = measure(ui, "…");
         let min_trunc_w = measure(ui, "M…");
-        let draw_credit =
+        let mut last_link_id: Option<egui::Id> = None;
+        let mut draw_credit =
             |ui: &mut egui::Ui, i: usize, c: &Credit<'_>, actions: &mut Vec<Action>| {
                 if let Some(id) = c.id {
-                    if draw_inline_link(ui, row_id.with(("credit", i)), c.name, palette) {
+                    let widget_id = row_id.with(("credit", i));
+                    last_link_id = Some(widget_id);
+                    if draw_inline_link(ui, widget_id, c.name, palette) {
                         actions.push(Action::Open(Page::detail(
                             c.kind,
                             id.to_string(),
@@ -861,6 +864,39 @@ pub fn draw_track_credits(
                             .truncate()
                             .selectable(false),
                     );
+                }
+            };
+        // If keyboard focus was on a credit omitted by truncation (e.g. after
+        // Shift+Tabbing into an off-screen narrow row), keep focus on the last
+        // drawn link, or preserve the focused link on the ellipsis rect so
+        // focus never disappears.
+        let preserve_omitted_focus =
+            |ui: &mut egui::Ui,
+             omitted_from: usize,
+             last_link_id: Option<egui::Id>,
+             ellipsis_rect: egui::Rect,
+             actions: &mut Vec<Action>| {
+                for (j, c) in credits.iter().enumerate().skip(omitted_from) {
+                    let Some(id) = c.id else {
+                        continue;
+                    };
+                    let widget_id = row_id.with(("credit", j));
+                    if ui.ctx().memory(|m| m.has_focus(widget_id)) {
+                        if let Some(target) = last_link_id {
+                            ui.ctx().memory_mut(|m| m.request_focus(target));
+                        } else {
+                            register_offscreen_link(
+                                ui,
+                                ellipsis_rect,
+                                widget_id,
+                                c.kind,
+                                id,
+                                c.name,
+                                actions,
+                            );
+                        }
+                        break;
+                    }
                 }
             };
 
@@ -879,18 +915,24 @@ pub fn draw_track_credits(
                 draw_credit(ui, i, credit, actions);
             } else if credit_w + ellipsis_w <= avail {
                 draw_credit(ui, i, credit, actions);
-                ui.add(Label::new(RichText::new("…").weak()).selectable(false));
+                let ellipsis = ui.add(Label::new(RichText::new("…").weak()).selectable(false));
+                preserve_omitted_focus(ui, i + 1, last_link_id, ellipsis.rect, actions);
                 return;
             } else if credit_w <= min_trunc_w {
-                ui.add(Label::new(RichText::new("…").weak()).selectable(false));
+                let ellipsis = ui.add(Label::new(RichText::new("…").weak()).selectable(false));
+                preserve_omitted_focus(ui, i, last_link_id, ellipsis.rect, actions);
                 return;
             } else {
                 // Force this credit to truncate with "…" so the omitted
                 // following credit always leaves a visible truncation marker.
                 let cap = avail.min(credit_w - ellipsis_w).max(ellipsis_w);
-                ui.allocate_ui(egui::vec2(cap, ui.available_height()), |ui| {
-                    draw_credit(ui, i, credit, actions);
-                });
+                let rect = ui
+                    .allocate_ui(egui::vec2(cap, ui.available_height()), |ui| {
+                        draw_credit(ui, i, credit, actions);
+                    })
+                    .response
+                    .rect;
+                preserve_omitted_focus(ui, i + 1, last_link_id, rect, actions);
                 return;
             }
         }
@@ -971,18 +1013,27 @@ fn draw_inline_link(ui: &mut egui::Ui, id: egui::Id, text: &str, palette: &Palet
     super::clicked(&inline_link(ui, id, text, palette))
 }
 
-/// A text link: underlined on hover, outlined when focused.
+/// A text link: underlined on hover, outlined when focused. Painted directly
+/// from a truncated galley so the accessibility tree has a single `Link` node
+/// rather than both a `Label` and a `Link`.
 fn inline_link(ui: &mut egui::Ui, id: egui::Id, text: &str, palette: &Palette) -> egui::Response {
-    let label = ui.add(
-        Label::new(RichText::new(text).color(palette.secondary))
-            .truncate()
-            .selectable(false),
-    );
-    let response = ui.interact(label.rect, id, egui::Sense::click());
+    let mut job = (*egui::WidgetText::from(RichText::new(text).color(palette.secondary))
+        .into_layout_job(ui.style(), egui::FontSelection::Default, egui::Align::LEFT))
+    .clone();
+    job.wrap.max_width = ui.available_width().max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let (_, rect) = ui.allocate_space(galley.size());
+    let response = ui.interact(rect, id, egui::Sense::click());
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), text));
     if response.gained_focus() {
         response.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+    }
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, galley, palette.secondary);
     }
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -1344,6 +1395,78 @@ mod tests {
         assert_eq!(
             labels_100, labels_10,
             "off-screen rows must skip Label layout (10 rows={labels_10}, 100 rows={labels_100})"
+        );
+    }
+
+    #[test]
+    fn visible_credit_link_emits_no_duplicate_label_and_keeps_focus_on_truncation() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = Palette::dark();
+        let row_id = egui::Id::new("narrow_row");
+        let artists = vec![ArtistRef {
+            id: Some("UC1".into()),
+            name: "Very Long Artist Name".into(),
+        }];
+        let album = Some(AlbumRef {
+            id: Some("MPRE1".into()),
+            name: "Omitted Album Title".into(),
+        });
+
+        // Simulate focus landing on the album link while the row was off-screen.
+        let album_link_id = row_id.with(("credit", 1));
+        ctx.memory_mut(|m| m.request_focus(album_link_id));
+
+        let mut actions = Vec::new();
+        let mut draw = || {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(140.0, 120.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.set_max_width(120.0);
+                    draw_track_credits(
+                        ui,
+                        row_id,
+                        &artists,
+                        album.as_ref(),
+                        "",
+                        &palette,
+                        &mut actions,
+                    );
+                });
+            });
+            out.textures_delta.clear();
+            out
+        };
+
+        // Frame 1: album is truncated away and hands focus to the visible artist link.
+        let first = draw();
+        let first_tree = first
+            .platform_output
+            .accesskit_update
+            .expect("accesskit enabled");
+        let artist_labels = first_tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| {
+                n.role() == egui::accesskit::Role::Label
+                    && n.label() == Some("Very Long Artist Name")
+            })
+            .count();
+        assert_eq!(
+            artist_labels, 0,
+            "inline_link must not emit a duplicate Label node"
+        );
+        // Frame 2: focus settles on the visible artist link instead of dropping.
+        let _ = draw();
+        assert!(
+            ctx.memory(|m| m.has_focus(row_id.with(("credit", 0)))),
+            "focus must transfer to the visible credit link instead of disappearing"
         );
     }
 }
