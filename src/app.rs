@@ -2403,6 +2403,13 @@ impl App {
                 }
             }
         }
+        if self.visible_content_key() == content_drawn
+            && self.sidebar_content_key() == sidebar_drawn
+            && self.artwork.needs_trim()
+            && self.artwork.trim(&visible_artwork)
+        {
+            had_actions = true;
+        }
         self.artwork.discard_staged();
 
         if self.page != Page::Search && ui.ctx().text_edit_focused() {

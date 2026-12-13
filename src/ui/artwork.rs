@@ -81,8 +81,44 @@ impl ArtworkCache {
             .map(|(k, (handle, _))| (k, handle))
     }
 
-    pub fn has_staged(&self) -> bool {
-        !self.staged.is_empty()
+    /// Whether the draw pass should report visible cached covers this frame
+    /// (either because staged covers are about to upload, or because the cache
+    /// is over budget / has overflow skips waiting to trim).
+    pub fn tracks_visible(&self) -> bool {
+        !self.staged.is_empty() || self.needs_trim()
+    }
+
+    /// Whether the cache currently exceeds its soft budget or holds overflow
+    /// skips that should be retried once non-visible covers leave the viewport.
+    pub fn needs_trim(&self) -> bool {
+        self.total_bytes > MAX_TEXTURE_BYTES
+            || self.textures.len() > MAX_TEXTURES
+            || !self.overflow.is_empty()
+    }
+
+    /// Evict oldest non-visible textures until the cache is back within its
+    /// soft byte and count limits. Returns `true` if previously overflow-skipped
+    /// covers were unblocked and should be re-evaluated on the next frame.
+    pub fn trim(&mut self, visible: &HashSet<ArtworkKey>) -> bool {
+        let mut evicted = false;
+        while self.textures.len() > MAX_TEXTURES || self.total_bytes > MAX_TEXTURE_BYTES {
+            let Some(evict_pos) = self.order.iter().position(|k| !visible.contains(k)) else {
+                break;
+            };
+            if let Some(oldest) = self.order.remove(evict_pos)
+                && let Some((_, old_bytes)) = self.textures.remove(&oldest)
+            {
+                self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+                evicted = true;
+            }
+        }
+        let had_overflow = !self.overflow.is_empty();
+        if had_overflow && (evicted || self.textures.len() < HARD_MAX_TEXTURES) {
+            self.overflow.clear();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn is_staged(&self, key: &ArtworkKey) -> bool {
@@ -292,7 +328,7 @@ pub fn paint(
         egui::Image::from_texture(egui::load::SizedTexture::from_handle(handle))
             .corner_radius(rounding)
             .paint_at(ui, rect);
-        if cache.has_staged() {
+        if cache.tracks_visible() {
             actions.push(Action::KeepArtwork(key));
         }
         return;
@@ -301,7 +337,7 @@ pub fn paint(
         egui::Image::from_texture(egui::load::SizedTexture::from_handle(handle))
             .corner_radius(rounding)
             .paint_at(ui, rect);
-        if cache.has_staged() {
+        if cache.tracks_visible() {
             actions.push(Action::KeepArtwork(fallback_key.clone()));
         }
     } else {
@@ -437,8 +473,14 @@ mod tests {
             assert!(cache.get(k).is_some(), "visible cover must not be evicted");
         }
 
-        // Once the user navigates away (none of those covers remain visible),
-        // the next upload evicts them back within MAX_TEXTURE_BYTES.
+        // Once the user navigates to an empty view (no uploads at all),
+        // `trim` evicts non-visible covers back within MAX_TEXTURE_BYTES.
+        assert!(cache.needs_trim());
+        assert!(!cache.trim(&HashSet::new()));
+        assert!(cache.total_bytes <= MAX_TEXTURE_BYTES);
+        assert!(!cache.needs_trim());
+
+        // Upload one cover at 112px, then verify DPI fallback finds it.
         let next = ArtworkKey {
             url: "https://example.com/next-view.jpg".into(),
             target_px: 112,
@@ -453,13 +495,37 @@ mod tests {
             }),
         );
         assert!(cache.upload_staged(&ctx, &next, &HashSet::new()));
-        assert!(cache.total_bytes <= MAX_TEXTURE_BYTES);
 
         // Changing DPI for a cached URL finds the previous size as a fallback.
         let (fallback_key, _) = cache
             .get_any_size("https://example.com/next-view.jpg")
             .expect("cached 112px cover stays available on DPI change");
         assert_eq!(fallback_key.target_px, 112);
+
+        // At HARD_MAX_TEXTURES, overflow blocks refetches while stationary,
+        // then scrolling (leaving cached covers off-screen) evicts and unblocks.
+        cache.clear();
+        let gen1 = cache.generation();
+        let mut all_visible = HashSet::new();
+        for i in 0..HARD_MAX_TEXTURES {
+            let k = key(i);
+            cache.mark_in_flight(k.clone());
+            cache.receive(gen1, k.clone(), Some(pixel_image()));
+            assert!(cache.upload_staged(&ctx, &k, &all_visible));
+            all_visible.insert(k);
+        }
+        let extra = key(HARD_MAX_TEXTURES + 1);
+        cache.mark_in_flight(extra.clone());
+        cache.receive(gen1, extra.clone(), Some(pixel_image()));
+        assert!(!cache.upload_staged(&ctx, &extra, &all_visible));
+        assert!(!cache.should_request(&extra), "overflow blocks refetch");
+        assert!(!cache.trim(&all_visible), "stationary trim stays idle");
+        assert!(!cache.should_request(&extra));
+        // Scrolling leaves half the covers off-screen: trim evicts and unblocks.
+        let scrolled_visible: HashSet<_> = all_visible.into_iter().take(10).collect();
+        assert!(cache.trim(&scrolled_visible));
+        assert!(cache.textures.len() <= MAX_TEXTURES);
+        assert!(cache.should_request(&extra));
     }
 
     #[test]
