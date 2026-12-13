@@ -307,6 +307,7 @@ pub fn show(
         .desired_width(ui.available_width().min(480.0));
     let field = ui.add(field);
     if field.changed() {
+        crate::fonts::notice(&search.typed);
         search.suggestions.hidden = false;
         search.suggestions.highlight = None;
         actions.push(Action::Suggest(search.typed.trim().to_string()));

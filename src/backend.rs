@@ -782,6 +782,9 @@ impl Backend {
                 Ok(Ok(suggestion)) => {
                     let mut terms = suggestion.terms;
                     terms.truncate(MAX_SUGGESTIONS);
+                    for term in &terms {
+                        crate::fonts::notice(term);
+                    }
                     terms
                 }
                 _ => Vec::new(),

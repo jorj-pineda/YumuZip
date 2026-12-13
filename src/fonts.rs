@@ -1,17 +1,16 @@
-//! A fallback font for Japanese titles.
+//! Fallback fonts loaded on demand for characters Inter lacks.
 //!
-//! egui's built-in fonts have no Japanese characters, so a title like
-//! "うっせぇわ" drew as empty boxes. Like Spotifast, YumuZip borrows a font the
-//! system already has rather than shipping one: nothing added to the download,
-//! no font licence to carry. If none is installed, text looks as it did
-//! before.
+//! egui's built-in fonts have no CJK glyphs, so a title like "うっせぇわ" drew
+//! as empty boxes. Like Spotifast, YumuZip borrows fonts the system already
+//! has rather than shipping them: nothing added to the download, no font
+//! licence to carry. If none is installed, text looks as it did before.
 //!
-//! egui keeps each font's whole file in memory (Hiragino adds about 15 MB),
-//! so the Japanese font is the only one loaded up front: its kanji cover
-//! much of Chinese too, and Linux's Noto Sans CJK covers Korean as well.
-//! Other fonts load only once a title, name or lyric needs them (see
-//! [`notice`]): Korean (Malgun Gothic is 13 MB), Simplified-only Chinese
-//! (Microsoft YaHei, 19 MB) and other letters and symbols (Segoe UI, 1 MB).
+//! egui keeps each font's whole file in memory (Yu Gothic is 14 MB, Hiragino
+//! ~15 MB, Malgun Gothic 13 MB, Microsoft YaHei 19 MB, Segoe UI 1 MB), so
+//! every system fallback loads only once a title, name, lyric or search query
+//! actually needs it (see [`notice`]). For CJK ideographs the Japanese font is
+//! tried first because its kanji cover much of Chinese too, and on Linux
+//! Noto Sans CJK covers Japanese, Chinese and Korean in one file.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -51,6 +50,13 @@ pub fn install(ctx: &egui::Context) {
 
 fn definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
+    // Inter sits ahead of Ubuntu-Light for all proportional text, so keeping
+    // Ubuntu-Light in memory only wastes RAM. Keep Hack (monospace) and the
+    // emoji fallbacks.
+    fonts.font_data.remove("Ubuntu-Light");
+    for family in fonts.families.values_mut() {
+        family.retain(|name| name != "Ubuntu-Light");
+    }
     for (name, bytes) in [
         (
             "inter",
@@ -113,8 +119,8 @@ impl Candidate {
     }
 }
 
-/// Installed fonts that cover Japanese, best first.
-fn candidates() -> Vec<Candidate> {
+/// Installed fonts that cover Japanese (and, on Linux, all CJK), best first.
+fn japanese_candidates() -> Vec<Candidate> {
     let mut found = Vec::new();
     if cfg!(target_os = "macos") {
         found.push(Candidate {
@@ -157,17 +163,6 @@ fn candidates() -> Vec<Candidate> {
     found
 }
 
-/// The first candidate that can be read.
-fn read_first(candidates: &[Candidate]) -> Option<egui::FontData> {
-    candidates.iter().find_map(|candidate| {
-        let bytes = std::fs::read(&candidate.path).ok()?;
-        let mut font = egui::FontData::from_owned(bytes);
-        font.index = candidate.index;
-        font.tweak.y_offset_factor = candidate.drop;
-        Some(font)
-    })
-}
-
 /// Adds `font` behind every font already there, in every family text uses.
 fn add_behind(ctx: &egui::Context, name: &str, font: egui::FontData) {
     ctx.add_font(egui::epaint::text::FontInsert::new(
@@ -193,47 +188,69 @@ fn add_behind(ctx: &egui::Context, name: &str, font: egui::FontData) {
 /// A font loaded only once text needs it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Extra {
-    Korean,
+    Japanese,
     Chinese,
+    Korean,
     /// Letters and symbols outside the fonts above, such as the saltillo
     /// (Ꞌ) some channel names use.
     Other,
 }
 
 impl Extra {
-    const ALL: [Extra; 3] = [Extra::Korean, Extra::Chinese, Extra::Other];
+    /// Checked in this order: Japanese before Chinese so shared CJK ideographs
+    /// load only the Japanese font unless a Simplified-only glyph is still
+    /// missing afterwards.
+    const ALL: [Extra; 4] = [Extra::Japanese, Extra::Chinese, Extra::Korean, Extra::Other];
 
-    /// The font that would draw `c`.
-    fn for_char(c: char) -> Self {
+    /// The fonts that might draw `c`, in the order to try them.
+    fn for_char(c: char) -> &'static [Self] {
         match u32::from(c) {
+            // Hiragana, Katakana, Katakana Phonetic Extensions, Halfwidth Katakana.
+            0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF65..=0xFF9F => &[Extra::Japanese],
+            // Hangul: macOS and Windows keep a separate Korean font; Linux's
+            // Noto Sans CJK (under `Extra::Japanese`) covers Korean too.
             0x1100..=0x11FF
             | 0x3130..=0x318F
             | 0xA960..=0xA97F
             | 0xAC00..=0xD7FF
-            | 0xFFA0..=0xFFDC => Extra::Korean,
+            | 0xFFA0..=0xFFDC => {
+                if cfg!(any(target_os = "macos", target_os = "windows")) {
+                    &[Extra::Korean]
+                } else {
+                    &[Extra::Japanese]
+                }
+            }
+            // CJK ideographs and punctuation: Japanese kanji cover most of
+            // them (and Noto Sans CJK on Linux covers all of them); fall back
+            // to the Simplified Chinese font only if a glyph is still missing.
             0x2E80..=0x2FDF
             | 0x3000..=0x303F
             | 0x3400..=0x4DBF
             | 0x4E00..=0x9FFF
             | 0xF900..=0xFAFF
-            | 0x20000..=0x3FFFF => Extra::Chinese,
-            _ => Extra::Other,
+            | 0x20000..=0x3FFFF => &[Extra::Japanese, Extra::Chinese],
+            _ => &[Extra::Other],
         }
     }
 
     fn name(self) -> &'static str {
         match self {
+            Extra::Japanese => NAME,
             Extra::Korean => "korean-fallback",
             Extra::Chinese => "chinese-fallback",
             Extra::Other => "other-fallback",
         }
     }
 
-    /// Installed fonts for it, best first. None where the fonts loaded up
-    /// front already cover it (Noto Sans CJK on Linux) or none is known.
+    /// Installed fonts for it, best first. None where another font already
+    /// covers it (Noto Sans CJK on Linux) or none is known.
     fn candidates(self) -> Vec<Candidate> {
+        if self == Extra::Japanese {
+            return japanese_candidates();
+        }
         if cfg!(target_os = "macos") {
             match self {
+                Extra::Japanese => unreachable!(),
                 Extra::Korean => vec![Candidate::new("/System/Library/Fonts/AppleSDGothicNeo.ttc")],
                 Extra::Chinese => {
                     vec![Candidate::new("/System/Library/Fonts/Hiragino Sans GB.ttc")]
@@ -247,6 +264,7 @@ impl Extra {
             // 28 pt, measured from egui's layout on Windows 11), so they are
             // raised by that share of the text size.
             let (file, raise) = match self {
+                Extra::Japanese => unreachable!(),
                 Extra::Korean => ("malgun.ttf", 0.06),
                 Extra::Chinese => ("msyh.ttc", 0.04),
                 Extra::Other => ("segoeui.ttf", 0.06),
@@ -257,6 +275,7 @@ impl Extra {
             }]
         } else {
             match self {
+                Extra::Japanese => unreachable!(),
                 Extra::Korean | Extra::Chinese => Vec::new(),
                 // DejaVu Sans: Debian and Ubuntu's, Arch's, then Fedora's.
                 Extra::Other => [
@@ -407,33 +426,31 @@ fn add_and_wait(ctx: &egui::Context, name: &str, font: egui::FontData) {
     wait_for_passes(ctx, since, 2);
 }
 
-/// Starts the fonts thread. It reads the Japanese fallback first, because it
-/// is several megabytes of disk, and adds it behind the built-in fonts. Then
-/// it waits for [`notice`]d text and loads each [`Extra`] font the first
-/// time text needs a character that font has. Glyph checks wait for egui's
-/// first pass, since its fonts do not exist before it.
+/// Starts the fonts thread. Nothing is read from disk until [`notice`]d text
+/// needs a character no loaded font draws; then each [`Extra`] font loads on
+/// demand. Glyph checks wait for egui's first pass, since its fonts do not
+/// exist before it.
 pub fn install_fallback(ctx: &egui::Context) {
     let (sender, receiver) = mpsc::channel::<String>();
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new()
         .name("yumu-fonts".into())
         .spawn(move || {
-            let base = read_first(&candidates());
             wait_for_passes(&ctx, 0, 1);
-            if let Some(font) = base {
-                add_and_wait(&ctx, NAME, font);
-            }
             let mut loaded = Vec::new();
             // Characters no candidate has, or that a loaded font lacks.
             let mut hopeless = HashSet::new();
             let mut known = std::collections::HashMap::new();
             for text in receiver {
-                let chars = missing(&ctx, &text, &hopeless);
+                let mut chars = missing(&ctx, &text, &hopeless);
                 for extra in Extra::ALL {
+                    if chars.is_empty() {
+                        break;
+                    }
                     let wanted: Vec<char> = chars
                         .iter()
                         .copied()
-                        .filter(|&c| Extra::for_char(c) == extra)
+                        .filter(|&c| Extra::for_char(c).contains(&extra))
                         .collect();
                     if wanted.is_empty() {
                         continue;
@@ -447,11 +464,24 @@ pub fn install_fallback(ctx: &egui::Context) {
                         Some(font) => {
                             add_and_wait(&ctx, extra.name(), font);
                             loaded.push(extra);
+                            // Re-check what is still missing so a font that
+                            // covers shared ideographs (e.g. Japanese kanji)
+                            // avoids loading the Chinese fallback unnecessarily.
+                            chars = missing(&ctx, &text, &hopeless);
                         }
-                        None => hopeless.extend(wanted),
+                        None => {
+                            hopeless.extend(
+                                wanted
+                                    .into_iter()
+                                    .filter(|&c| Extra::for_char(c).last() == Some(&extra)),
+                            );
+                        }
                     }
                 }
-                if loaded.len() == Extra::ALL.len() {
+                if Extra::ALL
+                    .iter()
+                    .all(|extra| loaded.contains(extra) || extra.candidates().is_empty())
+                {
                     break;
                 }
             }
@@ -475,10 +505,18 @@ mod tests {
         crate::theme::apply(&ctx, &crate::theme::Palette::dark());
         let heading = ctx.global_style().text_styles[&egui::TextStyle::Heading].clone();
         assert_eq!(heading.family, egui::FontFamily::Name(SEMIBOLD.into()));
-        // Inter comes first, so it draws every Latin letter.
+        // Inter comes first, Ubuntu-Light is dropped, and Hack stays for monospace.
         let fonts = definitions();
         assert_eq!(fonts.families[&heading.family][0], "inter-semibold");
         assert_eq!(fonts.families[&egui::FontFamily::Proportional][0], "inter");
+        assert!(!fonts.font_data.contains_key("Ubuntu-Light"));
+        assert!(
+            fonts
+                .families
+                .values()
+                .all(|names| !names.iter().any(|n| n == "Ubuntu-Light"))
+        );
+        assert!(fonts.font_data.contains_key("Hack"));
         // Drawing a heading in the family must not panic: egui knows it.
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.heading("Liked Music");
@@ -488,9 +526,15 @@ mod tests {
 
     #[test]
     fn only_letters_no_loaded_font_draws_ask_for_a_font() {
-        assert_eq!(Extra::for_char('가'), Extra::Korean);
-        assert_eq!(Extra::for_char('这'), Extra::Chinese);
-        assert_eq!(Extra::for_char('\u{A78B}'), Extra::Other);
+        assert_eq!(Extra::for_char('う'), &[Extra::Japanese]);
+        assert_eq!(Extra::for_char('ア'), &[Extra::Japanese]);
+        assert_eq!(Extra::for_char('这'), &[Extra::Japanese, Extra::Chinese]);
+        assert_eq!(Extra::for_char('\u{A78B}'), &[Extra::Other]);
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            assert_eq!(Extra::for_char('가'), &[Extra::Korean]);
+        } else {
+            assert_eq!(Extra::for_char('가'), &[Extra::Japanese]);
+        }
 
         let ctx = egui::Context::default();
         install(&ctx);
@@ -498,35 +542,40 @@ mod tests {
             .textures_delta
             .clear();
         // Inter draws é and the middle dot; nothing draws the others yet.
-        let text = "Ado · é 가나 Ꞌꞌ 가";
-        assert_eq!(missing(&ctx, text, &HashSet::new()), ['가', '나', 'Ꞌ', 'ꞌ']);
+        let text = "Ado · é う 가나 Ꞌꞌ 가";
+        assert_eq!(
+            missing(&ctx, text, &HashSet::new()),
+            ['う', '가', '나', 'Ꞌ', 'ꞌ']
+        );
         let skip = HashSet::from(['가', '나']);
-        assert_eq!(missing(&ctx, text, &skip), ['Ꞌ', 'ꞌ']);
+        assert_eq!(missing(&ctx, text, &skip), ['う', 'Ꞌ', 'ꞌ']);
         assert!(missing(&ctx, "Ado · é", &HashSet::new()).is_empty());
     }
 
     /// A title noticed before egui's first pass must not stop the fonts
-    /// thread: it waits for the pass, then loads Segoe UI for the saltillo.
+    /// thread: it waits for the pass, then loads Segoe UI for the saltillo
+    /// and Yu Gothic on demand for Japanese.
     #[cfg(windows)]
     #[test]
     fn text_noticed_before_the_first_pass_still_gets_its_font() {
         let ctx = egui::Context::default();
         install(&ctx);
         install_fallback(&ctx);
-        notice("ꞋꞌꞋꞌ");
+        notice("ꞋꞌꞋꞌ うっせぇわ");
         let font = egui::FontId::proportional(14.0);
         let mut drawn = false;
         for _ in 0..200 {
             ctx.run_ui(egui::RawInput::default(), |_| {})
                 .textures_delta
                 .clear();
-            if ctx.fonts_mut(|fonts| fonts.has_glyph(&font, 'Ꞌ')) {
+            if ctx.fonts_mut(|fonts| fonts.has_glyph(&font, 'Ꞌ') && fonts.has_glyph(&font, 'う'))
+            {
                 drawn = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(drawn, "the saltillo never got a font");
+        assert!(drawn, "the saltillo or kana never got a font");
     }
 
     #[test]
@@ -545,27 +594,5 @@ mod tests {
                 .values()
                 .all(|c| c.has('\u{A78B}') && !c.has('가') && c.has('A'))
         );
-    }
-
-    #[test]
-    fn the_first_readable_candidate_wins() {
-        let dir = std::env::temp_dir().join(format!("yumu-fonts-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let second = dir.join("second.ttc");
-        std::fs::write(&second, b"font bytes").unwrap();
-        let font = read_first(&[
-            Candidate::new(dir.join("missing.ttc")),
-            Candidate {
-                index: 2,
-                drop: 0.1,
-                ..Candidate::new(second)
-            },
-        ])
-        .expect("the second file exists");
-        assert_eq!(&*font.font, b"font bytes");
-        assert_eq!(font.index, 2);
-        assert_eq!(font.tweak.y_offset_factor, 0.1);
-        assert!(read_first(&[Candidate::new(dir.join("missing.ttc"))]).is_none());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
