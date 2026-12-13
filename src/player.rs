@@ -65,9 +65,50 @@ impl std::error::Error for PlayError {}
 /// Bytes downloaded so far, shared between the download thread and readers.
 #[derive(Default)]
 struct State {
-    data: Vec<u8>,
+    data: Chunks,
     done: bool,
     error: Option<String>,
+}
+
+/// How much [`Chunks`] keeps in one allocation.
+const CHUNK: usize = 1 << 20;
+
+/// A growing byte buffer kept in fixed 1 MiB pieces. One `Vec` doubles as it
+/// grows, so a 140 MB track could hold up to 256 MB, and briefly both copies
+/// while moving; pieces never move and waste less than one piece.
+#[derive(Default)]
+struct Chunks {
+    chunks: Vec<Vec<u8>>,
+    len: usize,
+}
+
+impl Chunks {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn extend_from_slice(&mut self, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            if self.chunks.last().is_none_or(|last| last.len() == CHUNK) {
+                self.chunks.push(Vec::with_capacity(CHUNK));
+            }
+            let last = self.chunks.last_mut().expect("just pushed");
+            let n = (CHUNK - last.len()).min(bytes.len());
+            last.extend_from_slice(&bytes[..n]);
+            bytes = &bytes[n..];
+            self.len += n;
+        }
+    }
+
+    /// Copies bytes from `start` into `buf`, up to the end of the piece it
+    /// falls in, and returns how many. `start` must be below [`Self::len`].
+    fn copy_to(&self, start: usize, buf: &mut [u8]) -> usize {
+        let piece = &self.chunks[start / CHUNK];
+        let offset = start % CHUNK;
+        let n = buf.len().min(piece.len() - offset);
+        buf[..n].copy_from_slice(&piece[offset..offset + n]);
+        n
+    }
 }
 
 #[derive(Default)]
@@ -257,9 +298,7 @@ impl Read for StreamReader {
                 None => Ok(0),
             };
         }
-        let start = self.pos as usize;
-        let n = buf.len().min(state.data.len() - start);
-        buf[..n].copy_from_slice(&state.data[start..start + n]);
+        let n = state.data.copy_to(self.pos as usize, buf);
         self.pos += n as u64;
         Ok(n)
     }
@@ -1920,6 +1959,33 @@ fn player_worker(
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn downloads_read_back_whole_across_pieces_without_slack() {
+        // 2.5 pieces, pushed in uneven parts as a pipe delivers them.
+        let bytes: Vec<u8> = (0..CHUNK * 5 / 2).map(|i| (i % 251) as u8).collect();
+        let download = Download::default();
+        for part in bytes.chunks(64 * 1024 + 7) {
+            download.push(part);
+        }
+        download.finish(None);
+        {
+            let state = download.shared.state.lock().unwrap();
+            assert_eq!(state.data.len(), bytes.len());
+            assert_eq!(state.data.chunks.len(), 3);
+            assert!(state.data.chunks.iter().all(|c| c.capacity() == CHUNK));
+        }
+        let mut read = Vec::new();
+        download.reader().read_to_end(&mut read).unwrap();
+        assert!(read == bytes, "bytes read back differ");
+
+        // A seek into the middle of a piece reads on into the next one.
+        let mut reader = download.reader();
+        reader.seek(SeekFrom::Start(CHUNK as u64 - 3)).unwrap();
+        let mut six = [0; 6];
+        reader.read_exact(&mut six).unwrap();
+        assert_eq!(six[..], bytes[CHUNK - 3..CHUNK + 3]);
+    }
 
     /// A source that yields whatever chunks the test sends, then ends.
     struct ChannelSource {
