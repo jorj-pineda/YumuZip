@@ -11,6 +11,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="assets/app-icon.svg">
   <link rel="stylesheet" href="style.css">
+  <script defer src="download.js"></script>
 </head>
 <body>
   <header class="wrap">
@@ -30,9 +31,11 @@
           <h1 id="headline">Less RAM.<br><em>More jam.</em></h1>
           <p class="lead">I wanted to close the browser and keep the music playing. So I built a small, native YouTube Music client in Rust.</p>
           <div class="actions">
-            <a class="primary" href="#install">Build from source <span aria-hidden="true">↓</span></a>
+            <button class="primary" type="button" disabled aria-describedby="availability">
+              Download for <span id="platform">desktop</span>
+            </button>
           </div>
-          <p class="platforms">Windows · macOS · Linux</p>
+          <p class="platforms"><span id="availability">Coming soon</span> · <a href="#install">Build instructions</a></p>
         </div>
         <figure>
           <div class="record" aria-hidden="true"></div>
