@@ -1,9 +1,11 @@
 //! Rasterizes the Lucide icons in assets/icons/ into 64×64 alpha masks in
 //! OUT_DIR, which src/ui/icons.rs builds into the app, and the app icon
-//! (assets/app-icon.svg) into raw RGBA for the window. Doing it here keeps
-//! SVG parsing off the app's UI thread and out of the binary entirely.
+//! (assets/app-icon.svg) into raw RGBA for the window. On Windows that same
+//! drawing is also written as an .ico and embedded in yumu.exe, so Explorer
+//! and the taskbar show it. Doing it here keeps SVG parsing off the app's
+//! UI thread and out of the binary entirely.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Pixels per side: sharp up to an 18-point icon on a 3× display.
 const SIDE: u32 = 64;
@@ -14,6 +16,12 @@ const APP_ICON_SIDE: u32 = 256;
 
 fn main() {
     app_icon();
+    // The egui window icon is set at runtime. Windows also wants the icon
+    // stored in the executable, which is what a folder and the taskbar use
+    // before the window exists.
+    if std::env::var("CARGO_CFG_TARGET_OS").ok().as_deref() == Some("windows") {
+        embed_windows_icon();
+    }
     let icons = Path::new("assets/icons");
     println!("cargo:rerun-if-changed={}", icons.display());
     let out = Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("icons");
@@ -53,25 +61,115 @@ fn main() {
 fn app_icon() {
     let path = Path::new("assets/app-icon.svg");
     println!("cargo:rerun-if-changed={}", path.display());
+    let rgba = render_icon(APP_ICON_SIDE);
+    let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
+    std::fs::write(Path::new(&out).join("app-icon.rgba"), rgba).expect("write app icon");
+}
+
+/// Draws assets/app-icon.svg at `side` pixels, straight RGBA.
+fn render_icon(side: u32) -> Vec<u8> {
+    let path = Path::new("assets/app-icon.svg");
     let data = std::fs::read(path).expect("readable app icon");
     let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default())
         .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let mut pixmap =
-        resvg::tiny_skia::Pixmap::new(APP_ICON_SIDE, APP_ICON_SIDE).expect("non-zero size");
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side).expect("non-zero size");
     let size = tree.size();
     let transform = resvg::tiny_skia::Transform::from_scale(
-        APP_ICON_SIDE as f32 / size.width(),
-        APP_ICON_SIDE as f32 / size.height(),
+        side as f32 / size.width(),
+        side as f32 / size.height(),
     );
     resvg::render(&tree, transform, &mut pixmap.as_mut());
-    let rgba: Vec<u8> = pixmap
+    pixmap
         .pixels()
         .iter()
-        .flat_map(|p| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
+        .flat_map(|pixel| {
+            let color = pixel.demultiply();
+            [color.red(), color.green(), color.blue(), color.alpha()]
         })
+        .collect()
+}
+
+/// Sizes Windows actually asks the executable for: lists, the taskbar, large
+/// icons, and the 256 jumbo size Explorer scales the others from.
+const EXE_ICON_SIDES: [u32; 4] = [16, 32, 48, 256];
+
+/// Renders the app icon to an .ico and compiles it into the executable.
+fn embed_windows_icon() {
+    let images: Vec<(u32, Vec<u8>)> = EXE_ICON_SIDES
+        .into_iter()
+        .map(|side| (side, render_icon(side)))
         .collect();
-    let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
-    std::fs::write(Path::new(&out).join("app-icon.rgba"), rgba).expect("write app icon");
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let ico = out.join("yumu.ico");
+    std::fs::write(&ico, encode_ico(&images)).expect("write yumu.ico");
+    // A bare name, not an absolute path, so a non-ASCII OUT_DIR cannot trip a
+    // resource compiler that reads the script in a legacy code page.
+    // embed-resource puts OUT_DIR on every compiler's search path.
+    let rc = out.join("yumu.rc");
+    std::fs::write(&rc, "1 ICON \"yumu.ico\"\n").expect("write yumu.rc");
+    embed_resource::compile(&rc, embed_resource::NONE)
+        .manifest_required()
+        .expect("embed the app icon in the executable");
+}
+
+/// An .ico of 32-bit images. Each image is a BMP without its file header,
+/// which is the form Windows has accepted since the first icon resources.
+fn encode_ico(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut file = Vec::new();
+    file.extend_from_slice(&0u16.to_le_bytes());
+    file.extend_from_slice(&1u16.to_le_bytes());
+    file.extend_from_slice(&(images.len() as u16).to_le_bytes());
+    let mut blobs = Vec::with_capacity(images.len());
+    let mut offset = 6 + images.len() * 16;
+    for (side, rgba) in images {
+        let bmp = ico_dib(*side, rgba);
+        let dim = if *side >= 256 { 0 } else { *side as u8 };
+        file.push(dim);
+        file.push(dim);
+        file.push(0);
+        file.push(0);
+        file.extend_from_slice(&1u16.to_le_bytes());
+        file.extend_from_slice(&32u16.to_le_bytes());
+        file.extend_from_slice(&(bmp.len() as u32).to_le_bytes());
+        file.extend_from_slice(&(offset as u32).to_le_bytes());
+        offset += bmp.len();
+        blobs.push(bmp);
+    }
+    for blob in blobs {
+        file.extend_from_slice(&blob);
+    }
+    file
+}
+
+/// BITMAPINFOHEADER plus bottom-up BGRA pixels and the 1-bit mask Windows
+/// still stores beside 32-bit icons. The mask is empty: the alpha channel
+/// already says which pixels are clear.
+fn ico_dib(side: u32, rgba: &[u8]) -> Vec<u8> {
+    let xor_bytes = side * side * 4;
+    let mask_stride = side.div_ceil(32) * 4;
+    let mask_bytes = mask_stride * side;
+    let mut dib = Vec::with_capacity(40 + xor_bytes as usize + mask_bytes as usize);
+    dib.extend_from_slice(&40u32.to_le_bytes());
+    dib.extend_from_slice(&side.to_le_bytes());
+    dib.extend_from_slice(&(side * 2).to_le_bytes());
+    dib.extend_from_slice(&1u16.to_le_bytes());
+    dib.extend_from_slice(&32u16.to_le_bytes());
+    dib.extend_from_slice(&0u32.to_le_bytes());
+    dib.extend_from_slice(&(xor_bytes + mask_bytes).to_le_bytes());
+    for _ in 0..4 {
+        dib.extend_from_slice(&0u32.to_le_bytes());
+    }
+    for y in (0..side).rev() {
+        for x in 0..side {
+            let index = ((y * side + x) * 4) as usize;
+            dib.extend_from_slice(&[
+                rgba[index + 2],
+                rgba[index + 1],
+                rgba[index],
+                rgba[index + 3],
+            ]);
+        }
+    }
+    dib.resize(dib.len() + mask_bytes as usize, 0);
+    dib
 }
