@@ -2079,11 +2079,10 @@ impl Backend {
             if matches!(albums_res, Err(TvAuthedError::StaleAttempt)) {
                 return;
             }
+            // Each section keeps its own error and Retry, so Artists still
+            // load when the other two fail.
             let playlists = playlists_res.map_err(tv_library_error);
             let albums = albums_res.map_err(tv_library_error);
-            if let (Err(why), Err(_)) = (&playlists, &albums) {
-                return answer(Err(why.clone()));
-            }
             answer(Ok(LibraryData {
                 playlists,
                 albums,
