@@ -277,4 +277,6 @@ pub enum Action {
     KeepArtwork(ArtworkKey),
     /// Revoke the saved Google sign-in.
     SignOut,
+    /// Check GitHub Releases for a newer stable version of YumuZip.
+    CheckForUpdates,
 }

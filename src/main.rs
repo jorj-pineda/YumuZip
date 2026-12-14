@@ -19,6 +19,7 @@ mod settings;
 mod theme;
 mod tools;
 mod ui;
+mod update;
 
 use std::{
     error::Error,
