@@ -69,6 +69,9 @@ impl Release {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CheckOutcome {
     UpToDate,
+    /// Stable's latest release is older than the running version (a Nightly
+    /// build): nothing to install until Stable passes it. Holds that version.
+    AheadOfStable(String),
     Available(Release),
 }
 
@@ -82,6 +85,8 @@ pub enum UpdateStatus {
     Checking { manual: bool },
     /// The running version is already up to date with the latest stable release.
     UpToDate,
+    /// On Stable, running a newer version than Stable's latest (shown).
+    AheadOfStable(String),
     /// A newer stable release is available to download.
     Available(Release),
     /// A manual check failed with a user-facing message.
@@ -169,6 +174,11 @@ pub fn evaluate_release_json(body: &[u8], current_version: &str) -> Result<Check
             url: safe_release_url(json["html_url"].as_str(), tag),
             installable: false,
         }))
+    } else if latest < current {
+        let (major, minor, patch) = latest;
+        Ok(CheckOutcome::AheadOfStable(format!(
+            "{major}.{minor}.{patch}"
+        )))
     } else {
         Ok(CheckOutcome::UpToDate)
     }
@@ -339,7 +349,7 @@ mod tests {
     }
 
     #[test]
-    fn same_or_older_version_is_up_to_date() {
+    fn same_or_older_stable_release_offers_nothing() {
         let json = br#"{
             "tag_name": "v0.1.0",
             "html_url": "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.1.0",
@@ -350,9 +360,11 @@ mod tests {
             evaluate_release_json(json, "0.1.0"),
             Ok(CheckOutcome::UpToDate)
         );
+        // A Nightly build past Stable's latest says so, to explain why
+        // switching to Stable does not go back.
         assert_eq!(
             evaluate_release_json(json, "0.2.0"),
-            Ok(CheckOutcome::UpToDate)
+            Ok(CheckOutcome::AheadOfStable("0.1.0".into()))
         );
     }
 

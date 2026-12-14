@@ -243,7 +243,7 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                     None => format!("YumuZip v{CURRENT_VERSION}"),
                 };
                 let status_suffix = match view.update {
-                    UpdateStatus::UpToDate => " · Up to date",
+                    UpdateStatus::UpToDate | UpdateStatus::AheadOfStable(_) => " · Up to date",
                     UpdateStatus::Checking { manual: true } => " · Checking…",
                     UpdateStatus::Available(_) => " · Update available",
                     UpdateStatus::Downloading { .. } => " · Downloading update",
@@ -280,6 +280,18 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                         .weak()
                         .small(),
                 );
+                if let UpdateStatus::AheadOfStable(latest) = view.update {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "v{CURRENT_VERSION} is newer than the latest Stable release \
+                             (v{latest}). Stable updates start again with the first Stable \
+                             release newer than v{CURRENT_VERSION}."
+                        ))
+                        .weak()
+                        .small(),
+                    );
+                }
                 if let UpdateStatus::Failed(why) | UpdateStatus::InstallFailed { why, .. } =
                     view.update
                 {
@@ -449,6 +461,7 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                         UpdateStatus::Idle
                         | UpdateStatus::Checking { manual: false }
                         | UpdateStatus::UpToDate
+                        | UpdateStatus::AheadOfStable(_)
                         | UpdateStatus::Failed(_) => {
                             let check = scroll_if_focused(
                                 ui.scope_builder(

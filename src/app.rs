@@ -1565,6 +1565,9 @@ impl App {
                     Ok(crate::update::CheckOutcome::UpToDate) => {
                         crate::update::UpdateStatus::UpToDate
                     }
+                    Ok(crate::update::CheckOutcome::AheadOfStable(latest)) => {
+                        crate::update::UpdateStatus::AheadOfStable(latest)
+                    }
                     Err(why) if manual => crate::update::UpdateStatus::Failed(why),
                     Err(_) => crate::update::UpdateStatus::Idle,
                 };
