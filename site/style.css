@@ -52,6 +52,7 @@ em { color: var(--red); font-style: normal }
   padding: 14px 22px; border: 0; font: inherit; font-weight: 600; line-height: 24px;
   color: white; background: #d5203b; opacity: 1;
 }
+.primary:hover { color: white; background: #e82c48 }
 .platforms a { text-decoration: underline; text-underline-offset: 3px }
 .platforms { font-size: 13px; color: #bcbac5 }
 figure { min-width: 0; position: relative; isolation: isolate }
