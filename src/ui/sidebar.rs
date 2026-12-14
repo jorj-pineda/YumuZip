@@ -9,6 +9,7 @@ use super::library::{LibraryLoad, LibraryView};
 use super::{Action, Page};
 use crate::backend::{DetailKind, PremiumStatus, Row};
 use crate::theme::{Palette, ThemeMode};
+use crate::update::{CURRENT_VERSION, UpdateStatus};
 
 /// The signed-in user's Liked Music playlist, pinned first in the list.
 const LIKED_MUSIC: &str = "VLLM";
@@ -26,6 +27,7 @@ pub fn show(
     artwork: &ArtworkCache,
     theme: ThemeMode,
     palette: &Palette,
+    update: &UpdateStatus,
     actions: &mut Vec<Action>,
 ) {
     ui.add_space(8.0);
@@ -57,7 +59,17 @@ pub fn show(
     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
         ui.add_space(8.0);
         let width = ui.available_width();
-        draw_settings_menu(ui, auth, theme, width, actions);
+        draw_settings_menu(ui, auth, theme, palette, update, width, actions);
+        if let UpdateStatus::Available(release) = update {
+            let button = egui::Button::new(
+                RichText::new(format!("Update to v{}", release.version)).color(palette.on_accent),
+            )
+            .fill(palette.accent)
+            .min_size(egui::vec2(width, 28.0));
+            if super::clicked(&ui.add(button)) {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
+            }
+        }
         // Only what needs the user's attention stays out of the menu.
         match &auth.status {
             AuthStatus::Checking => {
@@ -340,14 +352,16 @@ pub fn settings_menu_id() -> egui::Id {
 }
 
 /// The Settings button at the foot of the sidebar and the menu it opens
-/// upward: the themes, then the account with Sign out. Opening it moves focus
-/// to the theme in use; closing it (Escape, or choosing an item) gives focus
-/// back to the button, and the button tells screen readers whether the menu
-/// is expanded.
+/// upward: the themes, the account with Sign out, and app updates. Opening it
+/// moves focus to the theme in use; closing it (Escape, or choosing an item)
+/// gives focus back to the button, and the button tells screen readers whether
+/// the menu is expanded.
 fn draw_settings_menu(
     ui: &mut egui::Ui,
     auth: &Auth,
     theme: ThemeMode,
+    palette: &Palette,
+    update: &UpdateStatus,
     width: f32,
     actions: &mut Vec<Action>,
 ) {
@@ -363,6 +377,9 @@ fn draw_settings_menu(
     );
     let shown = egui::Popup::menu(&button)
         .id(menu_id)
+        // Keep the menu open on "Check for updates" so its status shows inline;
+        // every other item closes the menu explicitly below.
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         // The menu's own background is not a tab stop.
         .sense(egui::Sense::hover())
         .align(egui::RectAlign::TOP_START)
@@ -407,6 +424,53 @@ fn draw_settings_menu(
                 if super::clicked(&sign_out) {
                     actions.push(Action::SignOut);
                     egui::Popup::close_id(ui.ctx(), menu_id);
+                }
+            }
+            ui.separator();
+            let version_label = match update {
+                UpdateStatus::UpToDate => format!("YumuZip v{CURRENT_VERSION} · Up to date"),
+                _ => format!("YumuZip v{CURRENT_VERSION}"),
+            };
+            ui.add(egui::Label::new(RichText::new(version_label).weak()).extend());
+            match update {
+                UpdateStatus::Available(release) => {
+                    let update_btn = ui.add(
+                        egui::Button::new(
+                            RichText::new(format!("Update to v{}", release.version))
+                                .color(palette.on_accent),
+                        )
+                        .fill(palette.accent)
+                        .min_size(egui::vec2(ui.available_width(), 0.0)),
+                    );
+                    items.push(update_btn.id);
+                    if super::clicked(&update_btn) {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
+                        egui::Popup::close_id(ui.ctx(), menu_id);
+                    }
+                }
+                UpdateStatus::Checking { manual: true } => {
+                    let checking = ui.add_enabled(
+                        false,
+                        egui::Button::new("Checking for updates…")
+                            .min_size(egui::vec2(ui.available_width(), 0.0)),
+                    );
+                    items.push(checking.id);
+                }
+                UpdateStatus::Idle
+                | UpdateStatus::Checking { manual: false }
+                | UpdateStatus::UpToDate
+                | UpdateStatus::Failed(_) => {
+                    if let UpdateStatus::Failed(why) = update {
+                        ui.colored_label(ui.visuals().error_fg_color, why);
+                    }
+                    let check = ui.add(
+                        egui::Button::new("Check for updates")
+                            .min_size(egui::vec2(ui.available_width(), 0.0)),
+                    );
+                    items.push(check.id);
+                    if super::clicked(&check) {
+                        actions.push(Action::CheckForUpdates);
+                    }
                 }
             }
             items

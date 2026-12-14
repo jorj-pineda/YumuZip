@@ -526,6 +526,11 @@ pub enum Event {
         key: ArtworkKey,
         image: Option<DecodedImage>,
     },
+    /// A check against GitHub Releases for a newer stable YumuZip finished.
+    UpdateChecked {
+        request: u64,
+        result: Result<crate::update::CheckOutcome, String>,
+    },
 }
 
 /// Fast in-memory coordination for auth operations. Never held across disk or
@@ -889,6 +894,25 @@ impl Backend {
             let forced = crate::tools::Mode::Update { forced: true };
             let _ =
                 crate::tools::install(&crate::tools::YT_DLP, forced, &client, &tools, |_| {}).await;
+        });
+    }
+
+    /// Checks GitHub Releases for a newer stable version of YumuZip off the UI
+    /// thread and reports the result as an [`Event::UpdateChecked`].
+    pub fn check_for_updates(&self, request: u64) {
+        if cfg!(test) {
+            return;
+        }
+        let events = self.events.clone();
+        let window = self.window.clone();
+        let runtime = self.runtime.as_ref().expect("runtime lives until drop");
+        runtime.spawn(async move {
+            let result = match tools_http_client() {
+                Ok(client) => crate::update::check_latest(&client).await,
+                Err(why) => Err(why),
+            };
+            let _ = events.send(Event::UpdateChecked { request, result });
+            window.request_repaint();
         });
     }
 

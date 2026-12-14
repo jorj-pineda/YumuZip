@@ -156,6 +156,7 @@ pub fn run() -> eframe::Result {
             app.check_auth();
             app.load_home();
             app.prepare_playback();
+            app.check_for_updates(false);
             Ok(Box::new(app))
         }),
     )
@@ -195,6 +196,10 @@ pub struct App {
     window_mode_dirty: bool,
     /// Whether playback can run yet, while YumuZip gets its own yt-dlp.
     setup: Setup,
+    /// Status of checking GitHub Releases for a newer stable YumuZip.
+    update: crate::update::UpdateStatus,
+    /// Numbers each app update check so late responses are ignored.
+    update_request: u64,
     /// A song was started while playback had to wait for yt-dlp.
     waiting_for_setup: bool,
     /// When a refused stream last made YumuZip look for a newer yt-dlp.
@@ -294,6 +299,8 @@ impl App {
             mini_resize_pending: None,
             window_mode_dirty: false,
             setup: Setup::Ready,
+            update: crate::update::UpdateStatus::Idle,
+            update_request: 0,
             waiting_for_setup: false,
             forced_update_at: None,
             sidebar_uploads: Vec::new(),
@@ -469,6 +476,25 @@ impl App {
         self.setup = Setup::Waiting(None);
         self.sync_setup_notice();
         self.backend.prepare_playback();
+    }
+
+    /// Checks GitHub Releases for a newer stable version of YumuZip.
+    /// Quiet startup checks (`manual = false`) keep errors silent; manual
+    /// checks (`manual = true`) show busy feedback and any error in Settings.
+    fn check_for_updates(&mut self, manual: bool) {
+        match self.update {
+            crate::update::UpdateStatus::Checking { manual: true } => return,
+            crate::update::UpdateStatus::Checking { manual: false } if manual => {
+                // Promote the in-flight startup check instead of firing a second request.
+                self.update = crate::update::UpdateStatus::Checking { manual: true };
+                return;
+            }
+            crate::update::UpdateStatus::Checking { manual: false } => return,
+            _ => {}
+        }
+        self.update_request += 1;
+        self.update = crate::update::UpdateStatus::Checking { manual };
+        self.backend.check_for_updates(self.update_request);
     }
 
     fn handle_setup(&mut self, update: SetupUpdate) {
@@ -1368,6 +1394,9 @@ impl App {
                 self.auth.status = AuthStatus::SigningOut { previous_premium };
                 self.backend.sign_out(self.auth.attempt);
             }
+            Action::CheckForUpdates => {
+                self.check_for_updates(true);
+            }
         }
     }
 
@@ -1381,6 +1410,25 @@ impl App {
     fn handle(&mut self, event: Event) {
         match event {
             Event::Setup(update) => self.handle_setup(update),
+            Event::UpdateChecked { request, result } => {
+                if request != self.update_request {
+                    return;
+                }
+                let manual = matches!(
+                    self.update,
+                    crate::update::UpdateStatus::Checking { manual: true }
+                );
+                self.update = match result {
+                    Ok(crate::update::CheckOutcome::Available(release)) => {
+                        crate::update::UpdateStatus::Available(release)
+                    }
+                    Ok(crate::update::CheckOutcome::UpToDate) => {
+                        crate::update::UpdateStatus::UpToDate
+                    }
+                    Err(why) if manual => crate::update::UpdateStatus::Failed(why),
+                    Err(_) => crate::update::UpdateStatus::Idle,
+                };
+            }
             Event::Suggested { request, terms } => {
                 let suggestions = &mut self.search.suggestions;
                 if request == suggestions.request {
@@ -2167,6 +2215,7 @@ impl App {
                         &self.artwork,
                         self.theme,
                         &self.palette,
+                        &self.update,
                         &mut self.actions,
                     )
                 });
@@ -3404,6 +3453,7 @@ mod tests {
                     &ArtworkCache::default(),
                     ThemeMode::Dark,
                     &palette,
+                    &crate::update::UpdateStatus::Idle,
                     actions,
                 )
             });
@@ -10343,5 +10393,202 @@ mod tests {
             Some(first),
             "not again within the hour"
         );
+    }
+
+    #[test]
+    fn app_update_check_keeps_startup_errors_quiet_and_reports_manual_ones() {
+        use crate::update::{CheckOutcome, Release, UpdateStatus};
+        let mut app = App::new(Backend::offline("offline"));
+
+        // Quiet startup check fails silently so offline startup shows no error.
+        app.check_for_updates(false);
+        assert_eq!(app.update, UpdateStatus::Checking { manual: false });
+        let req1 = app.update_request;
+        app.handle(Event::UpdateChecked {
+            request: req1,
+            result: Err("Could not reach GitHub.".into()),
+        });
+        assert_eq!(app.update, UpdateStatus::Idle);
+
+        // Promoting an in-flight startup check to manual reuses the request
+        // and surfaces its failure.
+        app.check_for_updates(false);
+        let req2 = app.update_request;
+        app.apply(Action::CheckForUpdates);
+        assert_eq!(app.update_request, req2);
+        assert_eq!(app.update, UpdateStatus::Checking { manual: true });
+        app.handle(Event::UpdateChecked {
+            request: req2,
+            result: Err("GitHub rate limit reached. Try again later.".into()),
+        });
+        assert_eq!(
+            app.update,
+            UpdateStatus::Failed("GitHub rate limit reached. Try again later.".into())
+        );
+
+        // Stale response for an earlier request is ignored.
+        app.apply(Action::CheckForUpdates);
+        let req3 = app.update_request;
+        assert!(req3 > req2);
+        app.handle(Event::UpdateChecked {
+            request: req2,
+            result: Ok(CheckOutcome::UpToDate),
+        });
+        assert_eq!(app.update, UpdateStatus::Checking { manual: true });
+
+        // Current response moves to Available.
+        let release = Release {
+            version: "0.2.0".into(),
+            url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0".into(),
+        };
+        app.handle(Event::UpdateChecked {
+            request: req3,
+            result: Ok(CheckOutcome::Available(release.clone())),
+        });
+        assert_eq!(app.update, UpdateStatus::Available(release));
+    }
+
+    #[test]
+    fn sidebar_update_button_opens_release_url_and_settings_stays_open_while_checking() {
+        use crate::update::{Release, UpdateStatus};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(260.0, 520.0),
+            )),
+            events,
+            ..Default::default()
+        };
+
+        // 1. In Settings menu, clicking "Check for updates" emits
+        // Action::CheckForUpdates and leaves the menu open.
+        let menu_id = crate::ui::sidebar::settings_menu_id();
+        egui::Popup::open_id(&ctx, menu_id);
+        let draw_sidebar = |update: &UpdateStatus, events, actions: &mut Vec<Action>| {
+            let auth = Auth::default();
+            let palette = Palette::dark();
+            let mut output = ctx.run_ui(frame(events), |ui| {
+                ui::sidebar::show(
+                    ui,
+                    &Page::Home,
+                    &auth,
+                    &LibraryView::default(),
+                    None,
+                    &ArtworkCache::default(),
+                    ThemeMode::Dark,
+                    &palette,
+                    update,
+                    actions,
+                )
+            });
+            output.textures_delta.clear();
+            output
+        };
+
+        let mut actions = Vec::new();
+        // Let the popup measure and anchor before reading its button bounds.
+        draw_sidebar(&UpdateStatus::Idle, vec![], &mut actions);
+        let drawn = draw_sidebar(&UpdateStatus::Idle, vec![], &mut actions);
+        let tree = drawn
+            .platform_output
+            .accesskit_update
+            .expect("accesskit is on");
+        let check_bounds = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some("Check for updates")).then(|| node.bounds())
+            })
+            .flatten()
+            .expect("Check for updates button should be in Settings menu");
+        let pos = egui::pos2(
+            ((check_bounds.x0 + check_bounds.x1) * 0.5) as f32,
+            ((check_bounds.y0 + check_bounds.y1) * 0.5) as f32,
+        );
+        draw_sidebar(
+            &UpdateStatus::Idle,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut actions,
+        );
+        draw_sidebar(
+            &UpdateStatus::Idle,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut actions,
+        );
+        assert!(actions.contains(&Action::CheckForUpdates));
+        assert!(
+            egui::Popup::is_id_open(&ctx, menu_id),
+            "Settings menu stays open so checking status is visible"
+        );
+
+        // 2. When an update is available, the sidebar shows "Update to v0.2.0"
+        // outside the menu and clicking it opens the release URL.
+        egui::Popup::close_id(&ctx, menu_id);
+        let release = Release {
+            version: "0.2.0".into(),
+            url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0".into(),
+        };
+        let available = UpdateStatus::Available(release.clone());
+        let drawn = draw_sidebar(&available, vec![], &mut actions);
+        let tree = drawn
+            .platform_output
+            .accesskit_update
+            .expect("accesskit is on");
+        let update_bounds = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| (node.label() == Some("Update to v0.2.0")).then(|| node.bounds()))
+            .flatten()
+            .expect("Update to v0.2.0 button should appear in sidebar");
+        let pos = egui::pos2(
+            ((update_bounds.x0 + update_bounds.x1) * 0.5) as f32,
+            ((update_bounds.y0 + update_bounds.y1) * 0.5) as f32,
+        );
+        draw_sidebar(
+            &available,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut actions,
+        );
+        let click_out = draw_sidebar(
+            &available,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut actions,
+        );
+        let opened_url = click_out.platform_output.commands.iter().find_map(|cmd| {
+            if let egui::OutputCommand::OpenUrl(open) = cmd {
+                Some(open.url.as_str())
+            } else {
+                None
+            }
+        });
+        assert_eq!(opened_url, Some(release.url.as_str()));
     }
 }
