@@ -268,12 +268,12 @@ impl PlaybackState {
     }
 
     /// The entry Next moves to: the one after the playing song, or the
-    /// first once the queue is done while Repeat is on.
+    /// first once the queue is done while Repeat all is on.
     pub fn next_index(&self) -> Option<usize> {
         let i = self.index?;
         if i + 1 < self.queue.len() {
             Some(i + 1)
-        } else if self.repeat != RepeatMode::Off && !self.queue.is_empty() {
+        } else if self.repeat == RepeatMode::All && !self.queue.is_empty() {
             Some(0)
         } else {
             None

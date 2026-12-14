@@ -11,7 +11,7 @@ use crate::backend::{
 };
 use crate::media_keys::{Command, MediaKeys, Snapshot, State as MediaState};
 use crate::player::{PlayerController, PlayerEvent};
-use crate::settings::{RadioMode, Settings, UpdateChannel};
+use crate::settings::{RadioMode, RepeatMode, Settings, UpdateChannel};
 use crate::theme::{self, Palette, ThemeMode};
 use crate::ui::artwork::ArtworkCache;
 use crate::ui::auth::{Auth, AuthStatus};
@@ -1322,6 +1322,14 @@ impl App {
             }
             Action::CycleRepeat => {
                 self.playback.repeat = self.playback.repeat.cycled();
+                // Repeat now decides what follows, so a radio autoplay asked
+                // for before must not start; one the user asked for stays.
+                if self.playback.repeat != RepeatMode::Off
+                    && let Radio::Loading { request, .. } = self.playback.radio
+                    && self.autoplay_request == Some(request)
+                {
+                    self.playback.radio = Radio::None;
+                }
                 self.sync_player_next();
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
@@ -2931,7 +2939,6 @@ impl eframe::App for App {
 mod tests {
     use super::*;
     use crate::backend::{DeviceCode, Row};
-    use crate::settings::RepeatMode;
 
     #[test]
     fn the_lyrics_panel_follows_the_playing_song() {
@@ -11096,6 +11103,9 @@ mod tests {
         assert_eq!(app.playback.current_id(), Some("a"), "one: same song again");
         app.apply(Action::NextTrack);
         assert_eq!(app.playback.current_id(), Some("b"), "Next still skips");
+        assert!(!app.playback.has_next(), "one: Next does not wrap");
+        app.apply(Action::NextTrack);
+        assert_eq!(app.playback.index, Some(1), "one: Next at the end stays");
 
         app.apply(Action::CycleRepeat);
         assert_eq!(app.playback.repeat, RepeatMode::Off);
