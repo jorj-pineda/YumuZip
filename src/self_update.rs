@@ -328,10 +328,19 @@ fn apply_and_relaunch(staged: &Staged) -> Result<(), String> {
             let restart = hold_restart_lock();
             if let Err(why) = relaunch(target) {
                 drop(restart);
-                return Err(match exchange(&staged.new, bundle) {
-                    Ok(()) => why,
-                    Err(_) => format!("{why} The previous version is at {}.", staged.new.display()),
-                });
+                if exchange(&staged.new, bundle).is_ok() {
+                    return Err(why);
+                }
+                // Out of staging, which a retry or a later start clears.
+                let backup = target.backup().ok_or("No folder for the app.")?;
+                let kept = match std::fs::rename(&staged.new, &backup) {
+                    Ok(()) => backup,
+                    Err(_) => staged.new.clone(),
+                };
+                return Err(format!(
+                    "{why} The previous version is at {}.",
+                    kept.display()
+                ));
             }
             std::mem::forget(restart);
         }
@@ -351,18 +360,16 @@ fn apply_and_relaunch(staged: &Staged) -> Result<(), String> {
             let restart = hold_restart_lock();
             if let Err(why) = relaunch(target) {
                 drop(restart);
-                let _ = std::fs::remove_file(program);
+                // Renamed straight over the new one, so the path is never
+                // empty (the new program is not running, even on Windows).
                 return Err(put_back(&backup, program, why));
             }
             std::mem::forget(restart);
-            if !cfg!(windows) {
-                let _ = std::fs::remove_file(&backup);
-            }
         }
     }
-    if let Some(staging) = target.staging() {
-        let _ = std::fs::remove_dir_all(staging);
-    }
+    // The old copy (in staging on macOS, the backup elsewhere) stays until
+    // the new app has started and tidies it away, so a version that cannot
+    // start still has its predecessor beside it.
     Ok(())
 }
 
@@ -471,19 +478,29 @@ pub fn wait_for_previous() {
     }
 }
 
-/// Removes what an update of this app left behind: an unfinished download
-/// (or, on macOS, the old bundle), and the old program on Windows, which
-/// could not be deleted while it ran. Skipped while another running copy is
-/// updating.
+/// Removes what an update of this app left behind, once this new version
+/// has started: an unfinished download, the old bundle (macOS, in staging)
+/// or the old program (Windows and Linux). A macOS bundle that could not be
+/// put back stays at its backup path for the user. Skipped while any update
+/// is under way, in this process or another.
 pub fn tidy() {
-    let Some(target) = target() else { return };
-    if take_update_lock().is_err() {
+    if let Some(target) = target() {
+        tidy_target(&target);
+    }
+}
+
+fn tidy_target(target: &Target) {
+    let updating_here = UPDATE_LOCK_HELD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    if updating_here || take_update_lock().is_err() {
         return;
     }
     if let Some(staging) = target.staging() {
         let _ = std::fs::remove_dir_all(staging);
     }
-    if let (Target::Program(_), Some(backup)) = (&target, target.backup()) {
+    if let (Target::Program(_), Some(backup)) = (target, target.backup()) {
         let _ = std::fs::remove_file(backup);
     }
     release_update_lock();
@@ -578,6 +595,8 @@ mod tests {
         let program = dir.join("yumuzip");
         let backup = dir.join(".yumuzip.old");
         std::fs::write(&backup, "old").unwrap();
+        // The new program is still in place: the old one goes straight over it.
+        std::fs::write(&program, "new").unwrap();
         let why = put_back(&backup, &program, "It failed.".into());
         assert_eq!(why, "It failed.");
         assert_eq!(std::fs::read_to_string(&program).unwrap(), "old");
@@ -587,10 +606,29 @@ mod tests {
     }
 
     #[test]
-    fn one_running_copy_at_a_time_holds_the_update_lock() {
+    #[cfg(unix)]
+    fn tidying_never_touches_an_update_under_way_and_clears_it_after() {
+        let dir = scratch("tidy");
+        let target = Target::Program(dir.join("yumuzip"));
+        let staging = target.staging().unwrap();
+        let backup = target.backup().unwrap();
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(&backup, "old").unwrap();
+
+        // A download in this process holds the lock (taking it twice is
+        // fine): tidying at the same time leaves everything alone.
         take_update_lock().unwrap();
-        // Taking it again in the same process is fine.
         take_update_lock().unwrap();
+        tidy_target(&target);
+        assert!(staging.exists() && backup.exists());
+
+        // Once no update is under way, the new version clears them.
         release_update_lock();
+        tidy_target(&target);
+        assert!(!staging.exists() && !backup.exists());
+        assert!(
+            UPDATE_LOCK_HELD.lock().unwrap().is_none(),
+            "tidying lets go of the lock"
+        );
     }
 }
