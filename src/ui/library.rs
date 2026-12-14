@@ -1,12 +1,12 @@
 //! Signed-in Library view: account/Premium status banner plus browsable
-//! Playlists (including Liked Music) and Albums tabs.
+//! Playlists (including Liked Music), Albums and Artists tabs.
 
 use eframe::egui::{self, RichText};
 
 use super::artwork::{ArtStyle, ArtworkCache};
 use super::detail::draw_nav_row;
 use super::{Action, Page};
-use crate::backend::{DetailKind, LibraryData, PremiumStatus};
+use crate::backend::{DetailKind, LibraryData, LibraryKind, PremiumStatus};
 use crate::theme::Palette;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -14,15 +14,34 @@ pub enum LibraryTab {
     #[default]
     Playlists,
     Albums,
+    Artists,
 }
 
 impl LibraryTab {
-    pub const ALL: [Self; 2] = [Self::Playlists, Self::Albums];
+    pub const ALL: [Self; 3] = [Self::Playlists, Self::Albums, Self::Artists];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Playlists => "Playlists",
             Self::Albums => "Albums",
+            Self::Artists => "Artists",
+        }
+    }
+
+    /// The backend section this tab shows.
+    pub fn kind(self) -> LibraryKind {
+        match self {
+            Self::Playlists => LibraryKind::Playlists,
+            Self::Albums => LibraryKind::Albums,
+            Self::Artists => LibraryKind::Artists,
+        }
+    }
+
+    pub fn from_kind(kind: LibraryKind) -> Self {
+        match kind {
+            LibraryKind::Playlists => Self::Playlists,
+            LibraryKind::Albums => Self::Albums,
+            LibraryKind::Artists => Self::Artists,
         }
     }
 }
@@ -32,7 +51,7 @@ pub enum LibraryLoad {
     #[default]
     Idle,
     Loading,
-    Loaded(LibraryData),
+    Loaded(Box<LibraryData>),
     Failed(String),
 }
 
@@ -47,6 +66,9 @@ pub struct LibraryView {
     pub loading_more: Option<LibraryTab>,
     pub more_playlists_error: Option<String>,
     pub more_albums_error: Option<String>,
+    pub more_artists_error: Option<String>,
+    /// The Artists section is still coming, after the rest of the library.
+    pub artists_loading: bool,
     pub tab: LibraryTab,
     pub state: LibraryLoad,
 }
@@ -56,6 +78,7 @@ impl LibraryView {
         match tab {
             LibraryTab::Playlists => self.more_playlists_error.as_deref(),
             LibraryTab::Albums => self.more_albums_error.as_deref(),
+            LibraryTab::Artists => self.more_artists_error.as_deref(),
         }
     }
 
@@ -63,6 +86,7 @@ impl LibraryView {
         match tab {
             LibraryTab::Playlists => self.more_playlists_error = error,
             LibraryTab::Albums => self.more_albums_error = error,
+            LibraryTab::Artists => self.more_artists_error = error,
         }
     }
 }
@@ -160,10 +184,14 @@ pub fn show_signed_in(
                 actions.push(Action::RefreshLibrary);
             }
         }
+        LibraryLoad::Loaded(_) if library.tab == LibraryTab::Artists && library.artists_loading => {
+            ui.label(RichText::new("Loading your artists…").weak());
+        }
         LibraryLoad::Loaded(data) => {
             let section = match library.tab {
                 LibraryTab::Playlists => &data.playlists,
                 LibraryTab::Albums => &data.albums,
+                LibraryTab::Artists => &data.artists,
             };
             let section = match section {
                 Ok(section) => section,
@@ -182,6 +210,7 @@ pub fn show_signed_in(
                 let empty = match library.tab {
                     LibraryTab::Playlists => "No saved playlists yet.",
                     LibraryTab::Albums => "No saved albums yet.",
+                    LibraryTab::Artists => "No artists in your library yet.",
                 };
                 ui.label(RichText::new(empty).weak());
                 return;
@@ -193,8 +222,13 @@ pub fn show_signed_in(
                 .id_salt(("library_scroll", library.tab))
                 .auto_shrink(false)
                 .show(ui, |ui| {
+                    let style = if library.tab == LibraryTab::Artists {
+                        ArtStyle::RowCircle
+                    } else {
+                        ArtStyle::RowSquare
+                    };
                     for row in &section.rows {
-                        if draw_nav_row(ui, row, ArtStyle::RowSquare, artwork, palette, actions) {
+                        if draw_nav_row(ui, row, style, artwork, palette, actions) {
                             let page = match library.tab {
                                 LibraryTab::Playlists => {
                                     Page::library_playlist(row.id.clone(), row.title.clone())
@@ -204,6 +238,11 @@ pub fn show_signed_in(
                                 }
                                 LibraryTab::Albums => Page::detail(
                                     DetailKind::Album,
+                                    row.id.clone(),
+                                    row.title.clone(),
+                                ),
+                                LibraryTab::Artists => Page::detail(
+                                    DetailKind::Artist,
                                     row.id.clone(),
                                     row.title.clone(),
                                 ),
@@ -223,6 +262,7 @@ pub fn show_signed_in(
                             match library.tab {
                                 LibraryTab::Playlists => "Load more playlists",
                                 LibraryTab::Albums => "Load more albums",
+                                LibraryTab::Artists => "Load more artists",
                             }
                         };
                         let resp = ui.add_enabled(!any_loading_more, egui::Button::new(label));

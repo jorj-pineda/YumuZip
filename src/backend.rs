@@ -240,13 +240,14 @@ pub struct LibrarySection {
     pub seen_tokens: std::collections::HashSet<String>,
 }
 
-/// User's saved YouTube Music playlists and albums loaded via TV OAuth.
-/// Each section preserves its own error so a partial failure shows an error and
-/// Retry instead of looking like an empty library.
+/// User's saved YouTube Music playlists, albums and artists loaded via TV
+/// OAuth. Each section preserves its own error so a partial failure shows an
+/// error and Retry instead of looking like an empty library.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LibraryData {
     pub playlists: Result<LibrarySection, String>,
     pub albums: Result<LibrarySection, String>,
+    pub artists: Result<LibrarySection, String>,
 }
 
 impl Default for LibraryData {
@@ -254,9 +255,38 @@ impl Default for LibraryData {
         Self {
             playlists: Ok(LibrarySection::default()),
             albums: Ok(LibrarySection::default()),
+            artists: Ok(LibrarySection::default()),
         }
     }
 }
+
+/// Which section of the signed-in Library a page of rows belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryKind {
+    Playlists,
+    Albums,
+    Artists,
+}
+
+impl LibraryKind {
+    /// How rows are read from this section's tiles: playlists and albums
+    /// open what the tile opens; an artist tile plays a mix, so its row takes
+    /// the artist's channel from the tile's title instead.
+    fn rows(self) -> fn(&serde_json::Value) -> Vec<Row> {
+        match self {
+            Self::Playlists | Self::Albums => parse_tv_library_rows,
+            Self::Artists => parse_tv_library_artist_rows,
+        }
+    }
+}
+
+/// The TV Library's Artists tab, as the continuation token the TV landing
+/// page gives that tab: a protobuf wrapping the browse id
+/// `FEmusic_library_corpus_track_artists` (field 80226972 { 2: browse id }),
+/// base64 with the padding escaped. Browsing that id directly answers 400 on
+/// the TV client; following the tab's continuation lists the artists.
+const TV_LIBRARY_ARTISTS_TOKEN: &str =
+    "4qmFsgImEiRGRW11c2ljX2xpYnJhcnlfY29ycHVzX3RyYWNrX2FydGlzdHM%3D";
 
 /// Another page of tracks fetched for an open playlist.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -473,16 +503,26 @@ pub enum Event {
         result: Result<ForYouUpdate, String>,
     },
     /// User's signed-in YouTube Music library (playlists and albums) loaded.
+    /// Its `artists` section is empty here: [`Event::LibraryArtistsLoaded`]
+    /// follows with it, so slow artists never hold the rest back.
     LibraryLoaded {
         attempt: u64,
         request: u64,
         result: Result<LibraryData, String>,
     },
-    /// Another batch of saved playlists or albums loaded for a large Library.
+    /// The Library's Artists section, loaded after [`Event::LibraryLoaded`]
+    /// for the same request.
+    LibraryArtistsLoaded {
+        attempt: u64,
+        request: u64,
+        result: Result<LibrarySection, String>,
+    },
+    /// Another batch of saved playlists, albums or artists loaded for a
+    /// large Library.
     LibraryMoreLoaded {
         attempt: u64,
         request: u64,
-        playlists: bool,
+        kind: LibraryKind,
         result: Result<LibrarySection, String>,
     },
     /// Songs like a seed song loaded, for "Start radio".
@@ -1974,8 +2014,19 @@ impl Backend {
     pub fn load_library(&self, attempt: u64, request: u64) {
         let events = self.events.clone();
         let window = self.window.clone();
-        let answer = move |result| {
-            let _ = events.send(Event::LibraryLoaded {
+        let answer = {
+            let (events, window) = (events.clone(), window.clone());
+            move |result| {
+                let _ = events.send(Event::LibraryLoaded {
+                    attempt,
+                    request,
+                    result,
+                });
+                window.request_repaint();
+            }
+        };
+        let answer_artists = move |result| {
+            let _ = events.send(Event::LibraryArtistsLoaded {
                 attempt,
                 request,
                 result,
@@ -2028,23 +2079,52 @@ impl Backend {
             if matches!(albums_res, Err(TvAuthedError::StaleAttempt)) {
                 return;
             }
+            // Each section keeps its own error and Retry, so Artists still
+            // load when the other two fail.
             let playlists = playlists_res.map_err(tv_library_error);
             let albums = albums_res.map_err(tv_library_error);
-            match (&playlists, &albums) {
-                (Err(why), Err(_)) => answer(Err(why.clone())),
-                _ => answer(Ok(LibraryData { playlists, albums })),
+            answer(Ok(LibraryData {
+                playlists,
+                albums,
+                artists: Ok(LibrarySection::default()),
+            }));
+            // Artists come after, so the rest of the library shows at once.
+            let artists = collect_tv_library_continuation_pages(
+                TV_LIBRARY_ARTISTS_TOKEN.to_string(),
+                std::collections::HashSet::new(),
+                LibraryKind::Artists,
+                |token| {
+                    let body = tv_continuation_body(&token);
+                    let (ctx, client) = (&ctx, &client);
+                    async move {
+                        post_tv_authed(
+                            ctx,
+                            client,
+                            Some(attempt),
+                            TV_BROWSE_URL,
+                            &body,
+                            MAX_BROWSE_BYTES,
+                        )
+                        .await
+                    }
+                },
+            )
+            .await;
+            if matches!(artists, Err(TvAuthedError::StaleAttempt)) {
+                return;
             }
+            answer_artists(artists.map_err(tv_library_error));
         });
         gate.library_task = Some(handle);
     }
 
     /// Fetch the next batch of continuation pages for a large signed-in
-    /// Library section (Playlists when `playlists` is true, Albums otherwise).
+    /// Library section.
     pub fn load_library_more(
         &self,
         attempt: u64,
         request: u64,
-        playlists: bool,
+        kind: LibraryKind,
         token: String,
         seen_tokens: std::collections::HashSet<String>,
     ) {
@@ -2054,7 +2134,7 @@ impl Backend {
             let _ = events.send(Event::LibraryMoreLoaded {
                 attempt,
                 request,
-                playlists,
+                kind,
                 result,
             });
             window.request_repaint();
@@ -2088,7 +2168,7 @@ impl Backend {
                     ));
                 }
             };
-            let res = collect_tv_library_continuation_pages(token, seen_tokens, |tok| {
+            let res = collect_tv_library_continuation_pages(token, seen_tokens, kind, |tok| {
                 let body = tv_continuation_body(&tok);
                 let ctx = ctx.clone();
                 let client = client.clone();
@@ -3263,7 +3343,8 @@ where
         seen_tokens.insert(token.clone());
         let cont_json = fetch_next(token).await?;
         let (more_rows, more_next) =
-            parse_tv_library_continuation(&cont_json).ok_or(TvAuthedError::Unexpected)?;
+            parse_tv_library_continuation(&cont_json, parse_tv_library_rows)
+                .ok_or(TvAuthedError::Unexpected)?;
         for row in more_rows {
             if seen_ids.insert(row.id.clone()) {
                 rows.push(row);
@@ -3282,6 +3363,7 @@ where
 async fn collect_tv_library_continuation_pages<F, Fut>(
     first_token: String,
     mut seen_tokens: std::collections::HashSet<String>,
+    kind: LibraryKind,
     mut fetch_next: F,
 ) -> Result<LibrarySection, TvAuthedError>
 where
@@ -3305,8 +3387,8 @@ where
         }
         seen_tokens.insert(token.clone());
         let cont_json = fetch_next(token).await?;
-        let (more_rows, more_next) =
-            parse_tv_library_continuation(&cont_json).ok_or(TvAuthedError::Unexpected)?;
+        let (more_rows, more_next) = parse_tv_library_continuation(&cont_json, kind.rows())
+            .ok_or(TvAuthedError::Unexpected)?;
         for row in more_rows {
             if seen_ids.insert(row.id.clone()) {
                 rows.push(row);
@@ -3403,6 +3485,27 @@ fn parse_tv_library_rows(root: &serde_json::Value) -> Vec<Row> {
             .get("browseEndpoint")?
             .get("browseId")?
             .as_str()
+    })
+}
+
+/// The artists in the TV Library's Artists tab. Each tile plays the
+/// artist's mix when chosen, so the artist's channel comes from the link on
+/// the tile's title.
+fn parse_tv_library_artist_rows(root: &serde_json::Value) -> Vec<Row> {
+    parse_tv_tiles(root, |tile| {
+        tile.get("metadata")?
+            .get("tileMetadataRenderer")?
+            .get("title")?
+            .get("runs")?
+            .as_array()?
+            .iter()
+            .find_map(|run| {
+                run.get("navigationEndpoint")?
+                    .get("browseEndpoint")?
+                    .get("browseId")?
+                    .as_str()
+                    .filter(|id| id.starts_with("UC"))
+            })
     })
 }
 
@@ -3610,9 +3713,12 @@ fn parse_tv_library_initial(json: &serde_json::Value) -> Option<(Vec<Row>, Optio
     Some((rows, next_token))
 }
 
-/// Parse playlist or album `tileRenderer` items and optional continuation token
-/// from a YouTube TV continuation response.
-fn parse_tv_library_continuation(json: &serde_json::Value) -> Option<(Vec<Row>, Option<String>)> {
+/// Parse library `tileRenderer` items (read by `rows_of`) and optional
+/// continuation token from a YouTube TV continuation response.
+fn parse_tv_library_continuation(
+    json: &serde_json::Value,
+    rows_of: fn(&serde_json::Value) -> Vec<Row>,
+) -> Option<(Vec<Row>, Option<String>)> {
     if json.get("error").is_some() {
         return None;
     }
@@ -3639,10 +3745,10 @@ fn parse_tv_library_continuation(json: &serde_json::Value) -> Option<(Vec<Row>, 
     let mut next_token = None;
     let mut empty_token = None;
     for container in &containers {
-        let part = parse_tv_library_rows(container);
+        let part = rows_of(container);
         let tok = find_tv_continuation_token_in_container(container).or_else(|| {
             find_tv_list_continuation_token(container, &nested_list_keys, !part.is_empty(), |c| {
-                !parse_tv_library_rows(c).is_empty()
+                !rows_of(c).is_empty()
             })
         });
         if !part.is_empty() {
@@ -4682,6 +4788,53 @@ pub fn search_failure(e: &rustypipe::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_tv_library_continuation_rows(
+        json: &serde_json::Value,
+    ) -> Option<(Vec<Row>, Option<String>)> {
+        parse_tv_library_continuation(json, parse_tv_library_rows)
+    }
+
+    /// The Artists tab's tiles (shape seen live, December 2026) play a mix
+    /// when chosen; the artist's channel is the link on the title.
+    #[test]
+    fn library_artists_take_the_channel_from_the_tile_title() {
+        let tile = |name: &str, browse_id: &str| {
+            serde_json::json!({ "tileRenderer": {
+                "header": { "tileHeaderRenderer": { "thumbnail": { "thumbnails": [
+                    { "url": "https://yt3.googleusercontent.com/a=w226-h226", "width": 226, "height": 226 }
+                ] } } },
+                "metadata": { "tileMetadataRenderer": {
+                    "title": { "runs": [{ "text": name, "navigationEndpoint": { "browseEndpoint": {
+                        "browseId": browse_id,
+                        "browseEndpointContextSupportedConfigs": { "browseEndpointContextMusicConfig": {
+                            "pageType": "MUSIC_PAGE_TYPE_ARTIST" } }
+                    } } }] },
+                    "lines": [{ "lineRenderer": { "wrap": true } }]
+                } },
+                "onSelectCommand": { "watchPlaylistEndpoint": { "playlistId": "RDEMx", "params": "wAEB" } }
+            } })
+        };
+        let page = serde_json::json!({ "continuationContents": { "gridContinuation": {
+            "items": [tile("Ado", "UC1"), tile("Not an artist", "MPREb_1"), tile("Ado", "UC1")]
+        } } });
+        let (rows, next) = parse_tv_library_continuation(&page, LibraryKind::Artists.rows())
+            .expect("artist tiles parse");
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.id.as_str(), r.title.as_str()))
+                .collect::<Vec<_>>(),
+            [("UC1", "Ado")],
+            "only channels, once each"
+        );
+        assert!(rows[0].artwork.is_some());
+        assert_eq!(next, None);
+        assert_eq!(
+            parse_tv_library_continuation(&page, LibraryKind::Playlists.rows()),
+            None,
+            "the playlist reader finds nothing it knows here"
+        );
+    }
 
     #[test]
     fn blank_fillers_show_as_nothing_instead_of_boxes() {
@@ -5904,7 +6057,7 @@ mod tests {
                 }
             ]
         });
-        let (app_rows, app_next) = parse_tv_library_continuation(&append_lib)
+        let (app_rows, app_next) = parse_tv_library_continuation_rows(&append_lib)
             .expect("appendContinuationItemsAction parses library rows and token");
         assert_eq!(app_rows.len(), 1);
         assert_eq!(app_rows[0].id, "VLPL_append");
@@ -5988,7 +6141,7 @@ mod tests {
                 }
             }
         });
-        let (nested_rows, nested_next) = parse_tv_library_continuation(&nested_lib)
+        let (nested_rows, nested_next) = parse_tv_library_continuation_rows(&nested_lib)
             .expect("nested gridRenderer inside sectionListContinuation parses");
         assert_eq!(nested_rows.len(), 1);
         assert_eq!(nested_rows[0].id, "VLPL_nested");
@@ -6102,7 +6255,7 @@ mod tests {
         // Unparsed items are rejected even when a fresh nextContinuationData token
         // is present, so malformed pages cannot be silently skipped.
         assert_eq!(
-            parse_tv_library_continuation(&serde_json::json!({
+            parse_tv_library_continuation_rows(&serde_json::json!({
                 "continuationContents": {
                     "gridContinuation": {
                         "items": [{}],
@@ -6178,6 +6331,7 @@ mod tests {
             .block_on(collect_tv_library_continuation_pages(
                 resume_token.clone(),
                 first_batch.seen_tokens.clone(),
+                LibraryKind::Playlists,
                 |tok| {
                     assert_eq!(tok, resume_token);
                     async move {
@@ -6206,6 +6360,7 @@ mod tests {
         let cross_batch_loop = rt.block_on(collect_tv_library_continuation_pages(
             resume_token,
             first_batch.seen_tokens,
+            LibraryKind::Playlists,
             |_| async {
                 Ok(serde_json::json!({
                     "continuationContents": {
