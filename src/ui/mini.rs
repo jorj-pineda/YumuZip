@@ -116,7 +116,7 @@ pub fn show(
                 }
                 ui.with_layout(Layout::top_down(Align::Center), |ui| {
                     player_bar::draw_center_controls(
-                        ui, track, playback, can_play, palette, actions,
+                        ui, track, playback, can_play, false, palette, actions,
                     );
                 });
             });

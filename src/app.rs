@@ -367,6 +367,7 @@ impl App {
         self.playback.index = None;
         self.playback.from = None;
         self.playback.unshuffled_order = None;
+        self.playback.play_next_uids.clear();
         self.library.request += 1;
         self.library.more_request += 1;
         self.library.loading_more = None;
@@ -1312,6 +1313,9 @@ impl App {
                     && cur < self.playback.queue.len()
                 {
                     let insert_at = cur + 1;
+                    if self.playback.shuffle {
+                        self.playback.play_next_uids.insert(item.uid);
+                    }
                     self.playback.queue.insert(insert_at, item);
                     if self.playback.status == PlayStatus::Stopped {
                         // Queue had finished/stopped: start playing the newly
@@ -1353,6 +1357,7 @@ impl App {
                     return;
                 }
                 self.playback.queue.remove(remove_idx);
+                self.playback.play_next_uids.remove(&uid);
                 if let Some(order) = &mut self.playback.unshuffled_order {
                     order.retain(|&id| id != uid);
                 }
@@ -1378,6 +1383,9 @@ impl App {
                         .map(|item| item.uid)
                         .collect();
                     self.playback.queue.truncate(cur + 1);
+                    self.playback
+                        .play_next_uids
+                        .retain(|id| !removed.contains(id));
                     if let Some(order) = &mut self.playback.unshuffled_order {
                         order.retain(|id| !removed.contains(id));
                     }
@@ -11047,7 +11055,8 @@ mod tests {
         assert_eq!(ids, expected_refs);
 
         // Starting a new queue with shuffle ON puts the clicked track first
-        // at index 0, keeps all tracks, and unshuffling restores index 4.
+        // at index 0, keeps all tracks, and unshuffling keeps v4 at index 0
+        // while restoring the remaining tracks in original order.
         app.apply(Action::ToggleShuffle);
         assert!(app.playback.shuffle);
         app.apply(Action::PlayQueue {
@@ -11061,7 +11070,56 @@ mod tests {
 
         app.apply(Action::ToggleShuffle);
         assert!(!app.playback.shuffle);
-        assert_eq!(app.playback.index, Some(4));
+        assert_eq!(app.playback.index, Some(0));
         assert_eq!(app.playback.current_id(), Some("v4"));
+        let restored_up_next: Vec<&str> = app.playback.queue[1..]
+            .iter()
+            .map(|i| i.track.id.as_str())
+            .collect();
+        assert_eq!(
+            restored_up_next,
+            vec![
+                "v0", "v1", "v2", "v3", "v5", "v6", "v7", "v8", "v9", "v10", "v11"
+            ]
+        );
+
+        // Play Next while shuffled stays immediately after the current track
+        // when shuffle is turned off.
+        app.apply(Action::PlayQueue {
+            tracks: vec![track("A"), track("B")],
+            start_index: 0,
+            from: None,
+        });
+        app.apply(Action::ToggleShuffle);
+        app.apply(Action::PlayNext(track("X")));
+        app.apply(Action::ToggleShuffle);
+        let ids: Vec<&str> = app
+            .playback
+            .queue
+            .iter()
+            .map(|i| i.track.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["A", "X", "B"]);
+
+        // Clearing Up Next while shuffled stays cleared after turning shuffle
+        // off (played history never moves back into Up Next).
+        app.apply(Action::ToggleShuffle);
+        app.apply(Action::PlayQueue {
+            tracks: vec![track("A"), track("B")],
+            start_index: 1,
+            from: None,
+        });
+        app.apply(Action::NextTrack);
+        assert_eq!(app.playback.current_id(), Some("A"));
+        app.apply(Action::AddToQueue(track("X")));
+        app.apply(Action::ClearUpNext);
+        assert_eq!(app.playback.queue.len(), 2);
+        app.apply(Action::ToggleShuffle);
+        assert_eq!(
+            app.playback.index,
+            Some(1),
+            "current track stays at end with empty Up Next"
+        );
+        assert_eq!(app.playback.queue.len(), 2);
     }
 }

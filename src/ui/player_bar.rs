@@ -83,8 +83,11 @@ pub struct PlaybackState {
     /// Whether new queues and up-next tracks play in shuffled order.
     pub shuffle: bool,
     /// Original queue `uid` order saved when shuffle is turned on, so turning
-    /// shuffle off restores the queue's original order.
+    /// shuffle off restores remaining up-next tracks to their original order.
     pub unshuffled_order: Option<Vec<u64>>,
+    /// Queue `uid`s inserted via Play Next while shuffled, kept ahead of
+    /// restored tracks when turning shuffle off.
+    pub play_next_uids: std::collections::HashSet<u64>,
 }
 
 impl Default for PlaybackState {
@@ -112,6 +115,7 @@ impl Default for PlaybackState {
             from_last_uid: 0,
             shuffle: false,
             unshuffled_order: None,
+            play_next_uids: std::collections::HashSet::new(),
         }
     }
 }
@@ -139,6 +143,7 @@ impl PlaybackState {
         self.radio = Radio::None;
         self.from = from;
         self.unshuffled_order = None;
+        self.play_next_uids.clear();
         self.queue.clear();
         self.queue.reserve(tracks.len());
         for track in tracks {
@@ -164,17 +169,20 @@ impl PlaybackState {
     }
 
     /// Turns shuffle on or off for the current queue. Turning it on keeps the
-    /// playing song in place and shuffles up-next tracks; turning it off
-    /// restores the saved unshuffled order while keeping the current song
-    /// active.
+    /// playing song and playback history in place and shuffles up-next tracks;
+    /// turning it off restores only the remaining up-next tracks (preserving
+    /// explicit Play Next items at the front and never resurrecting played
+    /// history into Up Next).
     pub fn set_shuffle(&mut self, enabled: bool) {
         self.shuffle = enabled;
         if enabled {
             if self.queue.is_empty() {
                 self.unshuffled_order = None;
+                self.play_next_uids.clear();
                 return;
             }
             self.unshuffled_order = Some(self.queue.iter().map(|item| item.uid).collect());
+            self.play_next_uids.clear();
             if let Some(cur) = self.index {
                 let start = cur + 1;
                 if start + 1 < self.queue.len() {
@@ -183,26 +191,38 @@ impl PlaybackState {
             } else if self.queue.len() > 1 {
                 shuffle_slice(&mut self.queue);
             }
-        } else if let Some(original) = self.unshuffled_order.take() {
-            let current_uid = self
+        } else {
+            let original = self.unshuffled_order.take();
+            let play_next = std::mem::take(&mut self.play_next_uids);
+            let Some(original) = original else {
+                return;
+            };
+            let up_next_start = self
                 .index
-                .and_then(|i| self.queue.get(i))
-                .map(|item| item.uid);
+                .map(|cur| (cur + 1).min(self.queue.len()))
+                .unwrap_or(0);
+            if up_next_start >= self.queue.len() {
+                return;
+            }
             let mut rank = std::collections::HashMap::with_capacity(original.len());
             for (pos, uid) in original.into_iter().enumerate() {
                 rank.insert(uid, pos);
             }
-            // Items present in the original order return to their original
-            // positions; tracks queued later keep their relative order after.
-            let mut indexed: Vec<(usize, QueueItem)> = std::mem::take(&mut self.queue)
-                .into_iter()
-                .enumerate()
-                .collect();
+            // Reorder only the remaining up-next slice: explicit Play Next
+            // items stay first, then remaining original tracks in their saved
+            // order, then tracks appended later (Add to queue / radio).
+            let tail: Vec<QueueItem> = self.queue.drain(up_next_start..).collect();
+            let mut indexed: Vec<(usize, QueueItem)> = tail.into_iter().enumerate().collect();
             indexed.sort_by_key(|(cur_pos, item)| {
-                (rank.get(&item.uid).copied().unwrap_or(usize::MAX), *cur_pos)
+                if play_next.contains(&item.uid) {
+                    (0u8, *cur_pos)
+                } else if let Some(&orig_pos) = rank.get(&item.uid) {
+                    (1u8, orig_pos)
+                } else {
+                    (2u8, *cur_pos)
+                }
             });
-            self.queue = indexed.into_iter().map(|(_, item)| item).collect();
-            self.index = current_uid.and_then(|uid| self.index_of_uid(uid));
+            self.queue.extend(indexed.into_iter().map(|(_, item)| item));
         }
     }
 
@@ -280,7 +300,7 @@ pub fn show(
     actions: &mut Vec<Action>,
 ) {
     let full = ui.available_rect_before_wrap();
-    let [left_rect, center_rect, right_rect] = zones(full, Transport::measure(ui).width(ui));
+    let [left_rect, center_rect, right_rect] = zones(full, Transport::measure(ui, true).width(ui));
     let active_track = playback
         .current()
         .filter(|_| playback.status != PlayStatus::Stopped || can_play);
@@ -351,6 +371,7 @@ pub fn show(
         active_track,
         playback,
         can_play,
+        true,
         palette,
         actions,
     );
@@ -398,9 +419,11 @@ const TOGGLE: f32 = 36.0;
 /// Space between the transport buttons.
 const TRANSPORT_GAP: f32 = 12.0;
 
-/// Widths of the transport buttons (Shuffle, Prev, Play/Pause, Next, plus a
-/// symmetric right slot so Play/Pause stays dead-center over the seek bar).
+/// Widths of the transport buttons. In the full player bar, Shuffle and a
+/// symmetric right slot flank Prev/Play/Next so Play/Pause stays dead-center;
+/// the Mini player keeps its compact three-button transport.
 struct Transport {
+    show_shuffle: bool,
     shuffle: f32,
     prev: f32,
     toggle: f32,
@@ -409,8 +432,9 @@ struct Transport {
 }
 
 impl Transport {
-    fn measure(_ui: &egui::Ui) -> Self {
+    fn measure(_ui: &egui::Ui, show_shuffle: bool) -> Self {
         Self {
+            show_shuffle,
             shuffle: ICON_BUTTON,
             prev: ICON_BUTTON,
             toggle: TOGGLE,
@@ -420,7 +444,12 @@ impl Transport {
     }
 
     fn width(&self, _ui: &egui::Ui) -> f32 {
-        self.shuffle + self.prev + self.toggle + self.next + self.balance + 4.0 * TRANSPORT_GAP
+        let base = self.prev + self.toggle + self.next + 2.0 * TRANSPORT_GAP;
+        if self.show_shuffle {
+            base + self.shuffle + self.balance + 2.0 * TRANSPORT_GAP
+        } else {
+            base
+        }
     }
 }
 
@@ -545,16 +574,18 @@ fn draw_heart(ui: &mut egui::Ui, heart: &Heart<'_>, palette: &Palette, actions: 
 
 /// The transport and seek bar. With no `track` they still show, disabled, so
 /// the bar keeps its shape before anything plays.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_center_controls(
     ui: &mut egui::Ui,
     track: Option<&PlayTrack>,
     playback: &PlaybackState,
     can_play: bool,
+    show_shuffle: bool,
     palette: &Palette,
     actions: &mut Vec<Action>,
 ) {
     ui.spacing_mut().item_spacing.y = 4.0;
-    let transport = Transport::measure(ui);
+    let transport = Transport::measure(ui, show_shuffle);
     // As tall as the Play circle from the start, so the smaller buttons are
     // centred on it rather than on a shorter first guess of the row.
     let row = vec2(ui.available_width(), TOGGLE);
@@ -564,27 +595,29 @@ pub(super) fn draw_center_controls(
         ui.add_space(((ui.available_width() - transport.width(ui)) / 2.0).max(0.0));
         ui.spacing_mut().item_spacing.x = TRANSPORT_GAP;
         let (rest, hover) = (palette.secondary, palette.text);
-        let (shuffle_rest, shuffle_hover, shuffle_label, shuffle_tip) = if playback.shuffle {
-            (
-                palette.accent,
-                palette.accent,
-                "Shuffle, on",
-                "Disable shuffle",
+        if show_shuffle {
+            let (shuffle_rest, shuffle_hover, shuffle_label, shuffle_tip) = if playback.shuffle {
+                (
+                    palette.accent,
+                    palette.accent,
+                    "Shuffle, on",
+                    "Disable shuffle",
+                )
+            } else {
+                (rest, hover, "Shuffle", "Enable shuffle")
+            };
+            let shuffle_btn = icon_button(
+                ui,
+                Icon::Shuffle,
+                ICON,
+                shuffle_rest,
+                shuffle_hover,
+                shuffle_label,
             )
-        } else {
-            (rest, hover, "Shuffle", "Enable shuffle")
-        };
-        let shuffle_btn = icon_button(
-            ui,
-            Icon::Shuffle,
-            ICON,
-            shuffle_rest,
-            shuffle_hover,
-            shuffle_label,
-        )
-        .on_hover_text(shuffle_tip);
-        if super::clicked(&shuffle_btn) {
-            actions.push(Action::ToggleShuffle);
+            .on_hover_text(shuffle_tip);
+            if super::clicked(&shuffle_btn) {
+                actions.push(Action::ToggleShuffle);
+            }
         }
         let prev_btn = ui
             .add_enabled_ui(track.is_some() && playback.has_prev(), |ui| {
@@ -623,12 +656,22 @@ pub(super) fn draw_center_controls(
         if super::clicked(&next_btn) {
             actions.push(Action::NextTrack);
         }
-        // Symmetric right slot balances Shuffle so Play/Pause stays centered,
-        // and hosts the loading spinner without shifting layout.
-        let (spinner_slot, _) =
-            ui.allocate_exact_size(vec2(transport.balance, ICON_BUTTON), Sense::hover());
-        if matches!(playback.status, PlayStatus::Loading { .. }) {
-            let spinner = egui::Rect::from_center_size(spinner_slot.center(), vec2(12.0, 12.0));
+        if show_shuffle {
+            // Symmetric right slot balances Shuffle so Play/Pause stays centered,
+            // and hosts the loading spinner without shifting layout.
+            let (spinner_slot, _) =
+                ui.allocate_exact_size(vec2(transport.balance, ICON_BUTTON), Sense::hover());
+            if matches!(playback.status, PlayStatus::Loading { .. }) {
+                let spinner = egui::Rect::from_center_size(spinner_slot.center(), vec2(12.0, 12.0));
+                egui::Spinner::new().size(12.0).paint_at(ui, spinner);
+                ui.interact(spinner, ui.id().with("loading"), Sense::hover())
+                    .on_hover_text("Loading…");
+            }
+        } else if matches!(playback.status, PlayStatus::Loading { .. }) {
+            let spinner = egui::Rect::from_center_size(
+                egui::pos2(next_btn.rect.right() + 14.0, next_btn.rect.center().y),
+                vec2(12.0, 12.0),
+            );
             egui::Spinner::new().size(12.0).paint_at(ui, spinner);
             ui.interact(spinner, ui.id().with("loading"), Sense::hover())
                 .on_hover_text("Loading…");
