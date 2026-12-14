@@ -246,6 +246,9 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                     UpdateStatus::UpToDate => " · Up to date",
                     UpdateStatus::Checking { manual: true } => " · Checking…",
                     UpdateStatus::Available(_) => " · Update available",
+                    UpdateStatus::Downloading { .. } => " · Downloading update",
+                    UpdateStatus::Ready { .. } => " · Update ready",
+                    UpdateStatus::Restarting(_) => " · Restarting…",
                     _ => "",
                 };
                 ui.label(RichText::new(format!("{version_line}{status_suffix}")).strong());
@@ -260,7 +263,9 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                         } else {
                             RichText::new(channel.label()).color(palette.text)
                         };
-                        let btn = scroll_if_focused(ui.add(
+                        // Fixed while an update downloads or installs.
+                        let btn = scroll_if_focused(ui.add_enabled(
+                            !view.update.installing(),
                             egui::Button::selectable(active, label)
                                 .min_size(egui::vec2(0.0, 28.0)),
                         ));
@@ -275,7 +280,9 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                         .weak()
                         .small(),
                 );
-                if let UpdateStatus::Failed(why) = view.update {
+                if let UpdateStatus::Failed(why) | UpdateStatus::InstallFailed { why, .. } =
+                    view.update
+                {
                     ui.add_space(6.0);
                     ui.colored_label(ui.visuals().error_fg_color, why);
                 }
@@ -287,6 +294,14 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                 let focused_id = ui.memory(|m| m.focused());
                 let prev_update_focused = focused_id
                     .is_some_and(|fid| prev_update_ids.iter().flatten().any(|id| *id == fid));
+                // Keeps keyboard focus on the update control when it changes
+                // from one state's button to the next.
+                let follow_focus = |button: &egui::Response| {
+                    if prev_update_focused && focused_id != Some(button.id) {
+                        button.request_focus();
+                        button.scroll_to_me(None);
+                    }
+                };
                 let active_update_ids = ui
                     .horizontal_wrapped(|ui| match view.update {
                         UpdateStatus::Available(release) => {
@@ -327,12 +342,86 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                                 btn.scroll_to_me(None);
                             }
                             if super::sidebar::update_button_clicked(&btn) {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
+                                if release.installable {
+                                    actions.push(Action::InstallUpdate);
+                                } else {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
+                                }
                             }
                             if super::sidebar::update_button_clicked(&recheck) {
                                 actions.push(Action::CheckForUpdates);
                             }
                             [Some(btn.id), Some(recheck.id)]
+                        }
+                        UpdateStatus::Downloading { release, progress } => {
+                            let label = match progress.and_then(|p| Some((p.done, p.total?))) {
+                                Some((done, total)) if total > 0 => format!(
+                                    "Downloading v{}… {}%",
+                                    release.version,
+                                    done.saturating_mul(100) / total
+                                ),
+                                _ => format!("Downloading v{}…", release.version),
+                            };
+                            let busy = update_button(
+                                ui,
+                                "settings_page_update_downloading",
+                                egui::Button::new(RichText::new(label).weak()),
+                            );
+                            follow_focus(&busy);
+                            let _ = super::clicked(&busy);
+                            [Some(busy.id), None]
+                        }
+                        UpdateStatus::Ready { release, .. } => {
+                            let restart = update_button(
+                                ui,
+                                "settings_page_update_restart",
+                                egui::Button::new(
+                                    RichText::new(format!("Restart to update to v{}", release.version))
+                                        .color(palette.on_accent),
+                                )
+                                .fill(palette.accent),
+                            );
+                            follow_focus(&restart);
+                            if super::sidebar::update_button_clicked(&restart) {
+                                actions.push(Action::RestartToUpdate);
+                            }
+                            [Some(restart.id), None]
+                        }
+                        UpdateStatus::Restarting(_) => {
+                            let busy = update_button(
+                                ui,
+                                "settings_page_update_restarting",
+                                egui::Button::new(RichText::new("Restarting…").weak()),
+                            );
+                            follow_focus(&busy);
+                            let _ = super::clicked(&busy);
+                            [Some(busy.id), None]
+                        }
+                        UpdateStatus::InstallFailed { release, .. } => {
+                            let retry = update_button(
+                                ui,
+                                "settings_page_update_retry",
+                                egui::Button::new("Try again"),
+                            );
+                            let page = update_button(
+                                ui,
+                                "settings_page_update_page",
+                                egui::Button::new("Download from GitHub"),
+                            );
+                            if prev_update_focused
+                                && focused_id != Some(retry.id)
+                                && focused_id != Some(page.id)
+                            {
+                                retry.request_focus();
+                                retry.scroll_to_me(None);
+                            }
+                            if super::sidebar::update_button_clicked(&retry) {
+                                actions.push(Action::InstallUpdate);
+                            }
+                            if super::sidebar::update_button_clicked(&page) {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
+                            }
+                            [Some(retry.id), Some(page.id)]
                         }
                         UpdateStatus::Checking { manual: true } => {
                             let checking = scroll_if_focused(
@@ -476,6 +565,17 @@ fn setting_row(
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
     });
+}
+
+/// One of the Updates card's buttons, under its own id so a state change
+/// never reuses another state's id.
+fn update_button(ui: &mut egui::Ui, id_salt: &str, button: egui::Button) -> egui::Response {
+    scroll_if_focused(
+        ui.scope_builder(egui::UiBuilder::new().id_salt(id_salt), |ui| {
+            ui.add(button.min_size(egui::vec2(0.0, 28.0)))
+        })
+        .inner,
+    )
 }
 
 fn section_card(
