@@ -18,6 +18,7 @@ use super::detail::draw_track_credits;
 use super::icons::{ICON_BUTTON_PAD, Icon, circle_button, icon_button, icon_button_with_id};
 use super::{Action, Page};
 use crate::backend::{self, PlayTrack};
+use crate::settings::RepeatMode;
 use crate::theme::Palette;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,6 +89,8 @@ pub struct PlaybackState {
     /// Queue `uid`s inserted via Play Next while shuffled, kept ahead of
     /// restored tracks when turning shuffle off.
     pub play_next_uids: std::collections::HashSet<u64>,
+    /// Whether the queue or the playing song repeats.
+    pub repeat: RepeatMode,
 }
 
 impl Default for PlaybackState {
@@ -116,12 +119,13 @@ impl Default for PlaybackState {
             shuffle: false,
             unshuffled_order: None,
             play_next_uids: std::collections::HashSet::new(),
+            repeat: RepeatMode::Off,
         }
     }
 }
 
 impl PlaybackState {
-    pub fn from_settings(volume: f32, muted: bool, shuffle: bool) -> Self {
+    pub fn from_settings(volume: f32, muted: bool, shuffle: bool, repeat: RepeatMode) -> Self {
         let remembered = volume.clamp(0.0, 1.0);
         let is_muted = muted || remembered == 0.0;
         Self {
@@ -129,6 +133,7 @@ impl PlaybackState {
             muted: is_muted,
             unmuted_volume: if remembered > 0.0 { remembered } else { 1.0 },
             shuffle,
+            repeat,
             ..Self::default()
         }
     }
@@ -259,7 +264,29 @@ impl PlaybackState {
     }
 
     pub fn has_next(&self) -> bool {
-        self.index.is_some_and(|i| i + 1 < self.queue.len())
+        self.next_index().is_some()
+    }
+
+    /// The entry Next moves to: the one after the playing song, or the
+    /// first once the queue is done while Repeat all is on.
+    pub fn next_index(&self) -> Option<usize> {
+        let i = self.index?;
+        if i + 1 < self.queue.len() {
+            Some(i + 1)
+        } else if self.repeat == RepeatMode::All && !self.queue.is_empty() {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
+    /// The entry that plays by itself when the playing song ends: the same
+    /// one under Repeat one, otherwise the one Next would move to.
+    pub fn follow_index(&self) -> Option<usize> {
+        match self.repeat {
+            RepeatMode::One => self.index.filter(|&i| i < self.queue.len()),
+            _ => self.next_index(),
+        }
     }
 
     pub fn has_prev(&self) -> bool {
@@ -425,16 +452,16 @@ const TOGGLE: f32 = 36.0;
 /// Space between the transport buttons.
 const TRANSPORT_GAP: f32 = 12.0;
 
-/// Widths of the transport buttons. In the full player bar, Shuffle and a
-/// symmetric right slot flank Prev/Play/Next so Play/Pause stays dead-center;
-/// the Mini player keeps its compact three-button transport.
+/// Widths of the transport buttons. In the full player bar, Shuffle and
+/// Repeat flank Prev/Play/Next so Play/Pause stays dead-center; the Mini
+/// player keeps its compact three-button transport.
 struct Transport {
     show_shuffle: bool,
     shuffle: f32,
     prev: f32,
     toggle: f32,
     next: f32,
-    balance: f32,
+    repeat: f32,
 }
 
 impl Transport {
@@ -445,14 +472,14 @@ impl Transport {
             prev: ICON_BUTTON,
             toggle: TOGGLE,
             next: ICON_BUTTON,
-            balance: ICON_BUTTON,
+            repeat: ICON_BUTTON,
         }
     }
 
     fn width(&self, _ui: &egui::Ui) -> f32 {
         let base = self.prev + self.toggle + self.next + 2.0 * TRANSPORT_GAP;
         if self.show_shuffle {
-            base + self.shuffle + self.balance + 2.0 * TRANSPORT_GAP
+            base + self.shuffle + self.repeat + 2.0 * TRANSPORT_GAP
         } else {
             base
         }
@@ -662,20 +689,40 @@ pub(super) fn draw_center_controls(
         if super::clicked(&next_btn) {
             actions.push(Action::NextTrack);
         }
+        // The loading spinner sits just past the last button, outside the
+        // centred row, so it never moves the buttons.
+        let mut last = next_btn.rect;
         if show_shuffle {
-            // Symmetric right slot balances Shuffle so Play/Pause stays centered,
-            // and hosts the loading spinner without shifting layout.
-            let (spinner_slot, _) =
-                ui.allocate_exact_size(vec2(transport.balance, ICON_BUTTON), Sense::hover());
-            if matches!(playback.status, PlayStatus::Loading { .. }) {
-                let spinner = egui::Rect::from_center_size(spinner_slot.center(), vec2(12.0, 12.0));
-                egui::Spinner::new().size(12.0).paint_at(ui, spinner);
-                ui.interact(spinner, ui.id().with("loading"), Sense::hover())
-                    .on_hover_text("Loading…");
+            let (icon, tint, label, tip) = match playback.repeat {
+                RepeatMode::Off => (Icon::Repeat, rest, "Repeat", "Enable repeat"),
+                RepeatMode::All => (
+                    Icon::Repeat,
+                    palette.accent,
+                    "Repeat, all",
+                    "Enable repeat one",
+                ),
+                RepeatMode::One => (
+                    Icon::RepeatOne,
+                    palette.accent,
+                    "Repeat, one",
+                    "Disable repeat",
+                ),
+            };
+            let hover_tint = if playback.repeat == RepeatMode::Off {
+                hover
+            } else {
+                tint
+            };
+            let repeat_btn =
+                icon_button(ui, icon, ICON, tint, hover_tint, label).on_hover_text(tip);
+            if super::clicked(&repeat_btn) {
+                actions.push(Action::CycleRepeat);
             }
-        } else if matches!(playback.status, PlayStatus::Loading { .. }) {
+            last = repeat_btn.rect;
+        }
+        if matches!(playback.status, PlayStatus::Loading { .. }) {
             let spinner = egui::Rect::from_center_size(
-                egui::pos2(next_btn.rect.right() + 14.0, next_btn.rect.center().y),
+                egui::pos2(last.right() + 14.0, last.center().y),
                 vec2(12.0, 12.0),
             );
             egui::Spinner::new().size(12.0).paint_at(ui, spinner);

@@ -53,6 +53,28 @@ impl RadioMode {
     }
 }
 
+/// What happens when the playing song ends: carry on (`Off`), go round the
+/// queue again (`All`) or play the same song again (`One`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatMode {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
+impl RepeatMode {
+    /// The mode the Repeat button moves to next: Off, All, One, Off.
+    pub fn cycled(self) -> Self {
+        match self {
+            Self::Off => Self::All,
+            Self::All => Self::One,
+            Self::One => Self::Off,
+        }
+    }
+}
+
 /// Which GitHub release channel YumuZip checks for updates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -102,6 +124,9 @@ pub struct Settings {
     /// Whether new queues and up-next tracks play in shuffled order.
     #[serde(default)]
     pub shuffle: bool,
+    /// Whether the queue or the playing song repeats.
+    #[serde(default, deserialize_with = "repeat_or_default")]
+    pub repeat: RepeatMode,
     /// How Autoplay and Start radio pick follow-up songs.
     #[serde(default, deserialize_with = "radio_mode_or_default")]
     pub radio_mode: RadioMode,
@@ -122,6 +147,11 @@ fn radio_mode_or_default<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+fn repeat_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<RepeatMode, D::Error> {
+    let value = serde_json::Value::deserialize(value)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 fn update_channel_or_default<'de, D: serde::Deserializer<'de>>(
     value: D,
 ) -> Result<UpdateChannel, D::Error> {
@@ -137,6 +167,7 @@ impl Default for Settings {
             muted: false,
             autoplay: default_autoplay(),
             shuffle: false,
+            repeat: RepeatMode::default(),
             radio_mode: RadioMode::default(),
             update_channel: UpdateChannel::default(),
         }
@@ -243,6 +274,7 @@ mod tests {
             muted: false,
             autoplay: true,
             shuffle: true,
+            repeat: RepeatMode::One,
             radio_mode: RadioMode::YouTubeRadio,
             update_channel: UpdateChannel::Nightly,
         };
@@ -259,6 +291,7 @@ mod tests {
             muted: true,
             autoplay: false,
             shuffle: false,
+            repeat: RepeatMode::Off,
             radio_mode: RadioMode::SimilarArtists,
             update_channel: UpdateChannel::Stable,
         };
@@ -284,6 +317,9 @@ mod tests {
 
         fs::write(&path, r#"{"theme": "dark", "volume": -2.0}"#).unwrap();
         assert_eq!(Settings::load_from(&path).volume, 0.0);
+
+        fs::write(&path, r#"{"theme": "dark", "repeat": "forever"}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).repeat, RepeatMode::Off);
     }
 
     #[test]
@@ -300,6 +336,7 @@ mod tests {
                 muted: false,
                 autoplay: true,
                 shuffle: false,
+                repeat: RepeatMode::Off,
                 radio_mode: RadioMode::SimilarArtists,
                 update_channel: UpdateChannel::Stable,
             }
