@@ -98,6 +98,8 @@ covers setup, testing and how to propose a change.
 
 ## Credits and license
 
+See the [code signing policy](https://yumuzip.app/code-signing/) for the status of signed releases.
+
 YumuZip builds on [Spotifast](https://github.com/crmne/spotifast) and takes
 inspiration from [Kaset](https://github.com/sozercan/kaset).
 See the [MIT license](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).

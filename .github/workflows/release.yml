@@ -240,6 +240,8 @@ jobs:
 
           ### Signing and installation
 
+          [Code signing policy](https://yumuzip.app/code-signing/)
+
           EOF
           {
             if [[ "$MACOS_NOTARIZED" == true ]]; then
