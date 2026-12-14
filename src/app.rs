@@ -1500,16 +1500,16 @@ impl App {
                 self.check_for_updates(true);
             }
             Action::SetUpdateChannel(channel) => {
-                if self.update_channel != channel {
+                // The channel stays put while an update is on its way in
+                // (Settings disables it), so a retry never offers the other
+                // channel's release.
+                if self.update_channel != channel && !self.update.installing() {
                     self.update_channel = channel;
                     self.volume_dirty = false;
                     self.backend.save_settings(self.current_settings());
-                    // Trigger a fresh check on the newly selected channel,
-                    // unless an update is already on its way in.
-                    if !self.update.installing() {
-                        self.update = crate::update::UpdateStatus::Idle;
-                        self.check_for_updates(true);
-                    }
+                    // Trigger a fresh check on the newly selected channel.
+                    self.update = crate::update::UpdateStatus::Idle;
+                    self.check_for_updates(true);
                 }
             }
             Action::InstallUpdate => {
@@ -10901,8 +10901,14 @@ mod tests {
         ));
 
         // Neither a check nor a channel switch interrupts the download.
+        let channel = app.update_channel;
+        let other = match channel {
+            UpdateChannel::Stable => UpdateChannel::Nightly,
+            UpdateChannel::Nightly => UpdateChannel::Stable,
+        };
         app.apply(Action::CheckForUpdates);
-        app.apply(Action::SetUpdateChannel(UpdateChannel::Nightly));
+        app.apply(Action::SetUpdateChannel(other));
+        assert_eq!(app.update_channel, channel, "the channel stays put");
         app.handle(Event::UpdateChecked {
             request: app.update_request,
             result: Ok(CheckOutcome::UpToDate),

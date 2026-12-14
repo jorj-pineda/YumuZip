@@ -263,7 +263,9 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                         } else {
                             RichText::new(channel.label()).color(palette.text)
                         };
-                        let btn = scroll_if_focused(ui.add(
+                        // Fixed while an update downloads or installs.
+                        let btn = scroll_if_focused(ui.add_enabled(
+                            !view.update.installing(),
                             egui::Button::selectable(active, label)
                                 .min_size(egui::vec2(0.0, 28.0)),
                         ));

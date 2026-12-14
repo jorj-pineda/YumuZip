@@ -3,12 +3,20 @@
 //! unpacks it next to the installed app, and on "Restart to update" puts it
 //! in place of the running copy and starts it.
 //!
-//! - macOS: the whole `YumuZip.app` bundle is swapped for the new one. The
-//!   running app keeps its files open, so moving the old bundle aside is safe.
+//! - macOS: the new `YumuZip.app` and the installed one trade places in one
+//!   step (`renamex_np` with `RENAME_SWAP`), so there is never a moment with
+//!   no app at its path. The running app keeps its files open, so this is
+//!   safe while it runs.
 //! - Windows: a running `yumuzip.exe` cannot be replaced, but it can be
-//!   renamed. It becomes `yumuzip.exe.old`, the new one takes its name, and
+//!   renamed. It becomes `.yumuzip.exe.old`, the new one takes its name, and
 //!   the next start deletes the old file.
-//! - Linux: the new program is renamed over the old one in one step.
+//! - Linux: the old program is kept as a hard link, then the new one is
+//!   renamed over it in one step.
+//!
+//! If starting the new app fails, the old one is put back. Every folder and
+//! file an update makes is named after the installed app (`.YumuZip.app.
+//! update`), so another copy beside it is never touched, and one lock in the
+//! data folder keeps two running copies from updating or tidying at once.
 //!
 //! Everything here touches the network or the disk, so it runs on the
 //! backend, never the UI thread. Nothing runs until the user clicks.
@@ -25,15 +33,16 @@ const DOWNLOAD_PREFIX: &str = "https://github.com/jorj-pineda/YumuZip/releases/d
 /// to quit before opening its window.
 pub const AFTER_UPDATE_ARG: &str = "--after-update";
 
-/// Next to the installed app, so the swap is a rename on the same disk.
-const STAGING_DIR: &str = ".yumuzip-update";
-
-/// Where the old macOS bundle waits until it is deleted.
-const OLD_BUNDLE: &str = ".yumuzip-old.app";
-
 /// Held by the app that is restarting until it exits; the new one waits for
 /// it (see [`wait_for_previous`]).
 const RESTART_LOCK: &str = "restart.lock";
+
+/// Held from the start of a download until the app quits or the update
+/// fails, so no other running copy tidies or updates meanwhile.
+const UPDATE_LOCK: &str = "update.lock";
+
+/// This process's hold on [`UPDATE_LOCK`], once it has it.
+static UPDATE_LOCK_HELD: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
 
 /// The installed app this process runs from, and how to replace it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,12 +54,67 @@ pub enum Target {
 }
 
 impl Target {
-    /// The folder the app sits in, where the update is unpacked.
-    fn folder(&self) -> Option<&Path> {
+    fn path(&self) -> &Path {
         match self {
-            Self::Bundle(path) | Self::Program(path) => path.parent(),
+            Self::Bundle(path) | Self::Program(path) => path,
         }
     }
+
+    /// A hidden path beside the installed app, named after it, so the swap
+    /// is a rename on the same disk and never meets another copy's files.
+    fn beside(&self, suffix: &str) -> Option<PathBuf> {
+        let path = self.path();
+        let mut name = std::ffi::OsString::from(".");
+        name.push(path.file_name()?);
+        name.push(suffix);
+        Some(path.parent()?.join(name))
+    }
+
+    /// Where the update is downloaded and unpacked.
+    fn staging(&self) -> Option<PathBuf> {
+        self.beside(".update")
+    }
+
+    /// Where the replaced program waits on Windows and Linux.
+    fn backup(&self) -> Option<PathBuf> {
+        self.beside(".old")
+    }
+}
+
+/// Where the lock files live: the data folder, or the build's own folder
+/// in tests, so tests never touch the user's files.
+fn lock_dir() -> PathBuf {
+    if cfg!(test) {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/self-update-tests");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    } else {
+        crate::paths::state_dir()
+    }
+}
+
+/// Takes [`UPDATE_LOCK`] for this process, or says another copy has it.
+fn take_update_lock() -> Result<(), String> {
+    let mut held = UPDATE_LOCK_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if held.is_some() {
+        return Ok(());
+    }
+    let busy = || "Another YumuZip window is updating. Try again once it is done.".to_string();
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_dir().join(UPDATE_LOCK))
+        .map_err(|_| busy())?;
+    file.try_lock().map_err(|_| busy())?;
+    *held = Some(file);
+    Ok(())
+}
+
+fn release_update_lock() {
+    let mut held = UPDATE_LOCK_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    *held = None;
 }
 
 /// A downloaded, checked and unpacked update, ready to be swapped in.
@@ -128,12 +192,15 @@ pub async fn prepare(
     progress: impl Fn(Progress),
 ) -> Result<Staged, String> {
     let asset = asset_name(version).ok_or("This platform has no update package.")?;
-    let folder = target
-        .folder()
+    let staging = target
+        .staging()
         .ok_or("YumuZip could not tell which folder it is in.")?;
-    let staging = folder.join(STAGING_DIR);
+    take_update_lock()?;
     let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging).map_err(|_| cannot_write(folder))?;
+    if std::fs::create_dir_all(&staging).is_err() {
+        release_update_lock();
+        return Err(cannot_write(staging.parent().unwrap_or(&staging)));
+    }
 
     let result = async {
         let sums = crate::tools::get(client, &download_url(version, "SHA256SUMS.txt"))
@@ -166,6 +233,7 @@ pub async fn prepare(
     .await;
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&staging);
+        release_update_lock();
     }
     result
 }
@@ -239,84 +307,152 @@ fn verify(new: &Path) -> Result<(), String> {
 
 /// Puts the staged update in place of the installed app and starts it. The
 /// caller then quits; the new app waits for that before opening its window.
-/// On failure the installed app is left as it was.
+/// On failure the installed app is left as it was, or the error says where
+/// its old copy is.
 pub fn apply(staged: &Staged) -> Result<(), String> {
-    swap(&staged.target, &staged.new)?;
-    if let Some(folder) = staged.target.folder() {
-        let _ = std::fs::remove_dir_all(folder.join(STAGING_DIR));
+    let result = apply_and_relaunch(staged);
+    if result.is_err() {
+        release_update_lock();
     }
-    hold_restart_lock();
-    relaunch(&staged.target)
+    result
 }
 
-fn swap(target: &Target, new: &Path) -> Result<(), String> {
+fn apply_and_relaunch(staged: &Staged) -> Result<(), String> {
+    take_update_lock()?;
+    let target = &staged.target;
     let failed = |e: std::io::Error| format!("Could not put the update in place: {e}");
     match target {
         Target::Bundle(bundle) => {
-            let folder = bundle.parent().ok_or("No folder for the app.")?;
-            let old = folder.join(OLD_BUNDLE);
-            let _ = std::fs::remove_dir_all(&old);
-            std::fs::rename(bundle, &old).map_err(failed)?;
-            if let Err(e) = std::fs::rename(new, bundle) {
-                let _ = std::fs::rename(&old, bundle);
-                return Err(failed(e));
+            // The two bundles trade places: the old one is now in staging.
+            exchange(&staged.new, bundle).map_err(failed)?;
+            let restart = hold_restart_lock();
+            if let Err(why) = relaunch(target) {
+                drop(restart);
+                return Err(match exchange(&staged.new, bundle) {
+                    Ok(()) => why,
+                    Err(_) => format!("{why} The previous version is at {}.", staged.new.display()),
+                });
             }
-            let _ = std::fs::remove_dir_all(&old);
-            Ok(())
+            std::mem::forget(restart);
         }
-        Target::Program(program) if cfg!(windows) => {
-            let old = old_program(program);
-            let _ = std::fs::remove_file(&old);
-            std::fs::rename(program, &old).map_err(failed)?;
-            if let Err(e) = std::fs::rename(new, program) {
-                let _ = std::fs::rename(&old, program);
-                return Err(failed(e));
+        Target::Program(program) => {
+            let backup = target.backup().ok_or("No folder for the app.")?;
+            let _ = std::fs::remove_file(&backup);
+            if cfg!(windows) {
+                // A running program can be renamed, not replaced.
+                std::fs::rename(program, &backup).map_err(failed)?;
+            } else {
+                // The running copy keeps its file, so it is linked, not moved.
+                std::fs::hard_link(program, &backup).map_err(failed)?;
             }
-            Ok(())
+            if let Err(e) = std::fs::rename(&staged.new, program) {
+                return Err(put_back(&backup, program, failed(e)));
+            }
+            let restart = hold_restart_lock();
+            if let Err(why) = relaunch(target) {
+                drop(restart);
+                let _ = std::fs::remove_file(program);
+                return Err(put_back(&backup, program, why));
+            }
+            std::mem::forget(restart);
+            if !cfg!(windows) {
+                let _ = std::fs::remove_file(&backup);
+            }
         }
-        // Renaming over a running program is allowed on Linux: the running
-        // copy keeps the old file until it quits.
-        Target::Program(program) => std::fs::rename(new, program).map_err(failed),
+    }
+    if let Some(staging) = target.staging() {
+        let _ = std::fs::remove_dir_all(staging);
+    }
+    Ok(())
+}
+
+/// Moves the old program back after a failed update; if even that fails,
+/// says where it is so it can be moved by hand.
+fn put_back(backup: &Path, program: &Path, why: String) -> String {
+    match std::fs::rename(backup, program) {
+        Ok(()) => why,
+        Err(_) => format!(
+            "{why} The previous version is at {}; rename it to {}.",
+            backup.display(),
+            program.display()
+        ),
     }
 }
 
-fn old_program(program: &Path) -> PathBuf {
-    let mut name = program.as_os_str().to_owned();
-    name.push(".old");
-    PathBuf::from(name)
+/// Swaps two paths in one step, so neither is ever missing.
+#[cfg(target_os = "macos")]
+fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    const RENAME_SWAP: std::ffi::c_uint = 0x2;
+    unsafe extern "C" {
+        fn renamex_np(
+            from: *const std::ffi::c_char,
+            to: *const std::ffi::c_char,
+            flags: std::ffi::c_uint,
+        ) -> std::ffi::c_int;
+    }
+    let path = |p: &Path| {
+        std::ffi::CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+    };
+    let (a, b) = (path(a)?, path(b)?);
+    // SAFETY: both are valid NUL-terminated paths that outlive the call.
+    if unsafe { renamex_np(a.as_ptr(), b.as_ptr(), RENAME_SWAP) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
+/// Bundles are macOS only.
+#[cfg(not(target_os = "macos"))]
+fn exchange(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+/// Starts the new app. `open` is waited for, so a bundle macOS refuses to
+/// open counts as a failure; a program counts as started once it spawns.
 fn relaunch(target: &Target) -> Result<(), String> {
-    let mut command = match target {
+    let failed = |e: String| format!("YumuZip could not start the new version: {e}");
+    match target {
         Target::Bundle(bundle) => {
-            let mut open = std::process::Command::new("open");
-            open.arg("-n").arg(bundle).arg("--args");
-            open
+            let status = std::process::Command::new("open")
+                .arg("-n")
+                .arg(bundle)
+                .arg("--args")
+                .arg(AFTER_UPDATE_ARG)
+                .status()
+                .map_err(|e| failed(e.to_string()))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err(failed(format!("macOS answered {status}.")))
+            }
         }
-        Target::Program(program) => std::process::Command::new(program),
-    };
-    command.arg(AFTER_UPDATE_ARG);
-    crate::tools::without_console(&mut command)
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("The update is installed, but YumuZip could not restart: {e}"))
+        Target::Program(program) => {
+            let mut command = std::process::Command::new(program);
+            command.arg(AFTER_UPDATE_ARG);
+            crate::tools::without_console(&mut command)
+                .spawn()
+                .map(drop)
+                .map_err(|e| failed(e.to_string()))
+        }
+    }
 }
 
-/// Locks a file that the new app waits on, and keeps it locked until this
-/// process exits, when the system lets go of it.
-fn hold_restart_lock() {
-    let Ok(file) = std::fs::File::create(crate::paths::state_dir().join(RESTART_LOCK)) else {
-        return;
-    };
-    if file.lock().is_ok() {
-        std::mem::forget(file);
-    }
+/// Locks a file that the new app waits on. The caller keeps it locked until
+/// this process exits (the system then lets go), or drops it if the new app
+/// did not start.
+fn hold_restart_lock() -> Option<std::fs::File> {
+    let file = std::fs::File::create(lock_dir().join(RESTART_LOCK)).ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
 /// In a relaunched app, waits up to ten seconds for the app it replaced to
 /// quit, so the two never run at once.
 pub fn wait_for_previous() {
-    let path = crate::paths::state_dir().join(RESTART_LOCK);
+    let path = lock_dir().join(RESTART_LOCK);
     let Ok(file) = std::fs::File::options()
         .read(true)
         .write(true)
@@ -335,23 +471,22 @@ pub fn wait_for_previous() {
     }
 }
 
-/// Removes what an update left behind: an unfinished download, the old
-/// macOS bundle, or the old Windows program (which could not be deleted
-/// while it ran).
+/// Removes what an update of this app left behind: an unfinished download
+/// (or, on macOS, the old bundle), and the old program on Windows, which
+/// could not be deleted while it ran. Skipped while another running copy is
+/// updating.
 pub fn tidy() {
     let Some(target) = target() else { return };
-    let Some(folder) = target.folder() else {
+    if take_update_lock().is_err() {
         return;
-    };
-    let _ = std::fs::remove_dir_all(folder.join(STAGING_DIR));
-    match &target {
-        Target::Bundle(_) => {
-            let _ = std::fs::remove_dir_all(folder.join(OLD_BUNDLE));
-        }
-        Target::Program(program) => {
-            let _ = std::fs::remove_file(old_program(program));
-        }
     }
+    if let Some(staging) = target.staging() {
+        let _ = std::fs::remove_dir_all(staging);
+    }
+    if let (Target::Program(_), Some(backup)) = (&target, target.backup()) {
+        let _ = std::fs::remove_file(backup);
+    }
+    release_update_lock();
 }
 
 #[cfg(test)]
@@ -386,7 +521,26 @@ mod tests {
         assert_eq!(target_for(translocated), None);
     }
 
+    #[test]
+    fn update_files_are_named_after_the_installed_app() {
+        let bundle = Target::Bundle("/Applications/YumuZip.app".into());
+        assert_eq!(
+            bundle.staging(),
+            Some("/Applications/.YumuZip.app.update".into())
+        );
+        let program = Target::Program("/opt/yumuzip/yumuzip".into());
+        assert_eq!(
+            program.staging(),
+            Some("/opt/yumuzip/.yumuzip.update".into())
+        );
+        assert_eq!(program.backup(), Some("/opt/yumuzip/.yumuzip.old".into()));
+        // A second copy under another name never shares them.
+        let other = Target::Bundle("/Applications/YumuZip 2.app".into());
+        assert_ne!(other.staging(), bundle.staging());
+    }
+
     /// A folder under the build's own target folder, never /tmp.
+    #[cfg(unix)]
     fn scratch(name: &str) -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target/self-update-tests")
@@ -396,48 +550,47 @@ mod tests {
         dir
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     #[test]
-    fn a_swap_puts_the_new_app_in_place_and_leaves_no_old_copy() {
-        let dir = scratch("swap");
+    fn bundles_trade_places_in_one_step_and_trade_back() {
+        let dir = scratch("exchange");
         let bundle = dir.join("YumuZip.app");
         std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
         std::fs::write(bundle.join("Contents/MacOS/yumuzip"), "old").unwrap();
-        let new = dir.join(STAGING_DIR).join("unpacked/YumuZip.app");
+        let new = dir.join(".YumuZip.app.update/unpacked/YumuZip.app");
         std::fs::create_dir_all(new.join("Contents/MacOS")).unwrap();
         std::fs::write(new.join("Contents/MacOS/yumuzip"), "new").unwrap();
+        let read = |p: &Path| std::fs::read_to_string(p.join("Contents/MacOS/yumuzip")).unwrap();
 
-        swap(&Target::Bundle(bundle.clone()), &new).unwrap();
-        let now = std::fs::read_to_string(bundle.join("Contents/MacOS/yumuzip")).unwrap();
-        assert_eq!(now, "new");
-        assert!(!dir.join(OLD_BUNDLE).exists());
-
-        let program = dir.join("yumuzip");
-        std::fs::write(&program, "old").unwrap();
-        let staged = dir.join("yumuzip-new");
-        std::fs::write(&staged, "new").unwrap();
-        swap(&Target::Program(program.clone()), &staged).unwrap();
-        assert_eq!(std::fs::read_to_string(&program).unwrap(), "new");
+        exchange(&new, &bundle).unwrap();
+        assert_eq!(read(&bundle), "new");
+        assert_eq!(read(&new), "old", "the old app waits in staging");
+        exchange(&new, &bundle).unwrap();
+        assert_eq!(read(&bundle), "old", "and comes back if the new one fails");
+        assert!(exchange(&dir.join("missing.app"), &bundle).is_err());
+        assert_eq!(read(&bundle), "old");
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_failed_swap_leaves_the_installed_app_as_it_was() {
-        let dir = scratch("failed-swap");
-        let bundle = dir.join("YumuZip.app");
-        std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
-        std::fs::write(bundle.join("Contents/MacOS/yumuzip"), "old").unwrap();
-        let missing = dir.join("nothing-here.app");
-        assert!(swap(&Target::Bundle(bundle.clone()), &missing).is_err());
-        let still = std::fs::read_to_string(bundle.join("Contents/MacOS/yumuzip")).unwrap();
-        assert_eq!(still, "old");
+    fn a_failed_update_puts_the_old_program_back() {
+        let dir = scratch("put-back");
+        let program = dir.join("yumuzip");
+        let backup = dir.join(".yumuzip.old");
+        std::fs::write(&backup, "old").unwrap();
+        let why = put_back(&backup, &program, "It failed.".into());
+        assert_eq!(why, "It failed.");
+        assert_eq!(std::fs::read_to_string(&program).unwrap(), "old");
+        // With nothing to put back, the message says where to look.
+        let why = put_back(&backup, &program, "It failed.".into());
+        assert!(why.contains(".yumuzip.old"), "{why}");
     }
 
     #[test]
-    fn a_windows_program_moves_aside_to_an_old_file() {
-        assert_eq!(
-            old_program(Path::new("C:/YumuZip/yumuzip.exe")),
-            PathBuf::from("C:/YumuZip/yumuzip.exe.old")
-        );
+    fn one_running_copy_at_a_time_holds_the_update_lock() {
+        take_update_lock().unwrap();
+        // Taking it again in the same process is fine.
+        take_update_lock().unwrap();
+        release_update_lock();
     }
 }
