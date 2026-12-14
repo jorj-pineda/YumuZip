@@ -24,7 +24,7 @@ jobs:
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           # A pull request checks out its merge commit; its first parent is
@@ -76,12 +76,12 @@ jobs:
           # list of what is safe to skip, so a new kind of file runs the
           # checks by default. (.gitattributes is excluded because it can
           # affect checkout encoding/line endings for build inputs.)
-          docs_only='^(site/|packaging/|README\.md$|CONTRIBUTING\.md$|THIRD_PARTY_NOTICES\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|\.gitignore$|\.github/pull_request_template\.md$|\.github/workflows/(pages|release)\.yml$)'
+          docs_only='^(site/|packaging/|README\.md$|CONTRIBUTING\.md$|THIRD_PARTY_NOTICES\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|\.gitignore$|\.github/pull_request_template\.md$|\.github/dependabot\.yml$|\.github/workflows/(audit|pages|release)\.yml$)'
           rc=0
           grep -qvE "$docs_only" <<< "$changed" || rc=$?
           if [[ "$rc" -eq 1 ]]; then
             echo "rust=false" >> "$GITHUB_OUTPUT"
-            echo "Only docs, website or packaging changed; skipping the Rust checks."
+            echo "No Rust build inputs changed; skipping the Rust checks."
           elif [[ "$rc" -eq 0 ]]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "Rust-relevant files changed; running the full checks."
@@ -110,14 +110,14 @@ jobs:
     steps:
       - name: Skip notice
         if: env.RUST_CHANGED != 'true'
-        run: echo "Only docs, website or packaging changed; the Rust checks are skipped."
-      - uses: actions/checkout@v7
+        run: echo "No Rust build inputs changed; the Rust checks are skipped."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: env.RUST_CHANGED == 'true'
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         if: env.RUST_CHANGED == 'true'
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: env.RUST_CHANGED == 'true'
       # rodio's audio output (cpal) links ALSA on Linux.
       - name: Linux packages
