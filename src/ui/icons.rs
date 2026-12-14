@@ -32,6 +32,7 @@ pub enum Icon {
     Shuffle,
     Repeat,
     RepeatOne,
+    Refresh,
 }
 
 /// Pixels per side of the masks build.rs makes from the SVG files.
@@ -68,6 +69,7 @@ impl Icon {
             Self::Shuffle => mask!("shuffle"),
             Self::Repeat => mask!("repeat"),
             Self::RepeatOne => mask!("repeat-1"),
+            Self::Refresh => mask!("refresh-cw"),
         }
     }
 
@@ -121,6 +123,17 @@ pub fn icon_button(
     label: &str,
 ) -> egui::Response {
     icon_button_with_id(ui, None, icon, size, color, hover, label)
+}
+
+/// A Refresh icon button, dimmed and disabled while `loading` (no spinner,
+/// which would repaint every frame). Returns whether it was clicked.
+pub fn refresh_button(ui: &mut egui::Ui, loading: bool, color: Color32, hover: Color32) -> bool {
+    let button = ui
+        .add_enabled_ui(!loading, |ui| {
+            icon_button(ui, Icon::Refresh, 18.0, color, hover, "Refresh").on_hover_text("Refresh")
+        })
+        .inner;
+    super::clicked(&button)
 }
 
 /// An [`icon_button`] with its own id, for a button that stands for
@@ -256,6 +269,7 @@ mod tests {
             Icon::Shuffle,
             Icon::Repeat,
             Icon::RepeatOne,
+            Icon::Refresh,
         ] {
             let mask = icon.mask();
             assert_eq!(mask.len(), SIDE * SIDE, "{icon:?}");

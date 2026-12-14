@@ -106,11 +106,8 @@ pub fn show_signed_in(
             if super::clicked(&ui.button("Sign out")) {
                 actions.push(Action::SignOut);
             }
-            let refresh = ui.add_enabled(
-                !matches!(library.state, LibraryLoad::Loading),
-                egui::Button::new("Refresh"),
-            );
-            if super::clicked(&refresh) {
+            let loading = matches!(library.state, LibraryLoad::Loading);
+            if super::icons::refresh_button(ui, loading, palette.secondary, palette.text) {
                 actions.push(Action::RefreshLibrary);
             }
         });
