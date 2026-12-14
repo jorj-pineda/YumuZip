@@ -44,8 +44,8 @@ YouTube Music Premium.**
 
 Download YumuZip for Windows, macOS or Linux from
 [yumuzip.app](https://yumuzip.app). The site also shows the first-launch steps
-for each platform. Every build and its SHA-256 checksum is listed on
-[GitHub Releases](https://github.com/jorj-pineda/YumuZip/releases/latest).
+on macOS and Windows. Every build is listed with its SHA-256 checksum on
+[GitHub Releases](https://github.com/jorj-pineda/YumuZip/releases).
 The app checks for new versions and links to the download when one is out.
 
 Releases are not signed yet, so macOS and Windows ask you to confirm on
