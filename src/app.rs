@@ -10591,4 +10591,258 @@ mod tests {
         });
         assert_eq!(opened_url, Some(release.url.as_str()));
     }
+
+    #[test]
+    fn update_arriving_mid_click_cannot_redirect_sign_in_or_check_for_updates() {
+        use crate::update::{Release, UpdateStatus};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |events| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(260.0, 520.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let draw_sidebar = |update: &UpdateStatus, events, actions: &mut Vec<Action>| {
+            let auth = Auth::default();
+            let palette = Palette::dark();
+            let mut output = ctx.run_ui(frame(events), |ui| {
+                ui::sidebar::show(
+                    ui,
+                    &Page::Home,
+                    &auth,
+                    &LibraryView::default(),
+                    None,
+                    &ArtworkCache::default(),
+                    ThemeMode::Dark,
+                    &palette,
+                    update,
+                    actions,
+                )
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let button_center = |output: &egui::FullOutput, label: &str| {
+            let tree = output
+                .platform_output
+                .accesskit_update
+                .as_ref()
+                .expect("accesskit is on");
+            let bounds = tree
+                .nodes
+                .iter()
+                .find_map(|(_, node)| (node.label() == Some(label)).then(|| node.bounds()))
+                .flatten()
+                .unwrap_or_else(|| panic!("{label:?} button should be present"));
+            egui::pos2(
+                ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                ((bounds.y0 + bounds.y1) * 0.5) as f32,
+            )
+        };
+        let release = Release {
+            version: "0.2.0".into(),
+            url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0".into(),
+        };
+        let available = UpdateStatus::Available(release);
+
+        // 1. Press down on "Sign in", then have an update arrive before release.
+        let mut actions = Vec::new();
+        let drawn = draw_sidebar(&UpdateStatus::Idle, vec![], &mut actions);
+        let sign_in_pos = button_center(&drawn, "Sign in");
+        draw_sidebar(
+            &UpdateStatus::Idle,
+            vec![
+                egui::Event::PointerMoved(sign_in_pos),
+                egui::Event::PointerButton {
+                    pos: sign_in_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut actions,
+        );
+        let release_out = draw_sidebar(
+            &available,
+            vec![egui::Event::PointerButton {
+                pos: sign_in_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut actions,
+        );
+        assert!(
+            !release_out
+                .platform_output
+                .commands
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::OpenUrl(_))),
+            "releasing a Sign in click when an update appears must not open the release URL"
+        );
+
+        // 2. Press down on "Check for updates" in Settings, then have an update
+        // arrive before release.
+        let menu_id = crate::ui::sidebar::settings_menu_id();
+        egui::Popup::open_id(&ctx, menu_id);
+        draw_sidebar(&UpdateStatus::Idle, vec![], &mut actions);
+        let drawn = draw_sidebar(&UpdateStatus::Idle, vec![], &mut actions);
+        let check_pos = button_center(&drawn, "Check for updates");
+        draw_sidebar(
+            &UpdateStatus::Idle,
+            vec![
+                egui::Event::PointerMoved(check_pos),
+                egui::Event::PointerButton {
+                    pos: check_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut actions,
+        );
+        let release_out = draw_sidebar(
+            &available,
+            vec![egui::Event::PointerButton {
+                pos: check_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut actions,
+        );
+        assert!(
+            !release_out
+                .platform_output
+                .commands
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::OpenUrl(_))),
+            "releasing a Check for updates click when an update appears must not open the release URL"
+        );
+    }
+
+    #[test]
+    fn keyboard_update_check_keeps_focus_and_blocks_space_from_toggling_playback() {
+        use crate::backend::PlayTrack;
+        use crate::update::{CheckOutcome, Release, UpdateStatus};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(Backend::offline("offline"));
+        app.playback.queue = vec![crate::ui::player_bar::QueueItem {
+            uid: 1,
+            track: PlayTrack {
+                id: "v1".into(),
+                title: "Track 1".into(),
+                subtitle: "Artist".into(),
+                artists: vec![],
+                album: None,
+                duration_secs: Some(180),
+                artwork: None,
+            },
+        }];
+        app.playback.index = Some(0);
+        app.playback.status = PlayStatus::Playing;
+
+        let now = std::cell::Cell::new(0.0);
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            now.set(now.get() + 0.05);
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                time: Some(now.get()),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            output
+        };
+        let key_event = |key: egui::Key, pressed: bool| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let key_tap = |key: egui::Key| vec![key_event(key, true), key_event(key, false)];
+        let focused_label = |output: &egui::FullOutput| -> Option<String> {
+            let tree = output.platform_output.accesskit_update.as_ref()?;
+            let focus = tree.focus;
+            tree.nodes
+                .iter()
+                .find(|(id, _)| *id == focus)
+                .and_then(|(_, node)| node.label().map(str::to_string))
+        };
+
+        // Open Settings menu and Tab until "Check for updates" is focused.
+        let menu_id = crate::ui::sidebar::settings_menu_id();
+        egui::Popup::open_id(&ctx, menu_id);
+        draw(&mut app, vec![]);
+        let mut found = false;
+        for _ in 0..20 {
+            let out = draw(&mut app, key_tap(egui::Key::Tab));
+            if focused_label(&out).as_deref() == Some("Check for updates") {
+                found = true;
+                break;
+            }
+        }
+        assert!(found, "Tab should reach 'Check for updates' in Settings");
+
+        // Press Space to start a manual update check; playback must stay Playing.
+        draw(&mut app, key_tap(egui::Key::Space));
+        assert_eq!(app.update, UpdateStatus::Checking { manual: true });
+        assert_eq!(app.playback.status, PlayStatus::Playing);
+
+        // Draw while checking: focus remains on the checking button, and
+        // pressing Space again must NOT toggle playback.
+        let busy_out = draw(&mut app, vec![]);
+        assert_eq!(
+            focused_label(&busy_out).as_deref(),
+            Some("Checking for updates…")
+        );
+        draw(&mut app, key_tap(egui::Key::Space));
+        assert_eq!(
+            app.playback.status,
+            PlayStatus::Playing,
+            "Space while checking for updates must not pause playback"
+        );
+
+        // When the check finishes UpToDate, focus stays on "Check for updates".
+        let req1 = app.update_request;
+        app.handle(Event::UpdateChecked {
+            request: req1,
+            result: Ok(CheckOutcome::UpToDate),
+        });
+        let up_to_date_out = draw(&mut app, vec![]);
+        assert_eq!(
+            focused_label(&up_to_date_out).as_deref(),
+            Some("Check for updates")
+        );
+
+        // Start another check via Space, then finish with Available: focus
+        // transfers cleanly to "Update to v0.2.0" and playback stays Playing.
+        draw(&mut app, key_tap(egui::Key::Space));
+        assert_eq!(app.update, UpdateStatus::Checking { manual: true });
+        let req2 = app.update_request;
+        app.handle(Event::UpdateChecked {
+            request: req2,
+            result: Ok(CheckOutcome::Available(Release {
+                version: "0.2.0".into(),
+                url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0".into(),
+            })),
+        });
+        draw(&mut app, vec![]);
+        let avail_out = draw(&mut app, vec![]);
+        assert_eq!(
+            focused_label(&avail_out).as_deref(),
+            Some("Update to v0.2.0")
+        );
+        assert_eq!(app.playback.status, PlayStatus::Playing);
+    }
 }

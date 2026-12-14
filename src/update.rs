@@ -81,22 +81,11 @@ fn parse_component(part: &str) -> Option<u64> {
     part.parse().ok()
 }
 
-fn safe_release_url(raw: Option<&str>) -> String {
-    let Some(url) = raw.map(str::trim) else {
-        return LATEST_RELEASE_PAGE.to_string();
-    };
-    let Some(tag) = url.strip_prefix(RELEASE_TAG_PREFIX) else {
-        return LATEST_RELEASE_PAGE.to_string();
-    };
-    if !tag.is_empty()
-        && !tag.contains("..")
-        && tag
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-    {
-        url.to_string()
-    } else {
-        LATEST_RELEASE_PAGE.to_string()
+fn safe_release_url(raw: Option<&str>, tag: &str) -> String {
+    let expected = format!("{RELEASE_TAG_PREFIX}{}", tag.trim());
+    match raw.map(str::trim) {
+        Some(url) if url == expected => expected,
+        _ => LATEST_RELEASE_PAGE.to_string(),
     }
 }
 
@@ -120,7 +109,7 @@ pub fn evaluate_release_json(body: &[u8], current_version: &str) -> Result<Check
         let (major, minor, patch) = latest;
         Ok(CheckOutcome::Available(Release {
             version: format!("{major}.{minor}.{patch}"),
-            url: safe_release_url(json["html_url"].as_str()),
+            url: safe_release_url(json["html_url"].as_str(), tag),
         }))
     } else {
         Ok(CheckOutcome::UpToDate)
@@ -270,20 +259,30 @@ mod tests {
     }
 
     #[test]
-    fn falls_back_to_canonical_url_if_html_url_is_untrusted() {
-        let json = br#"{
-            "tag_name": "v0.2.0",
-            "html_url": "https://evil.example/download",
-            "draft": false,
-            "prerelease": false
-        }"#;
-        assert_eq!(
-            evaluate_release_json(json, "0.1.0"),
-            Ok(CheckOutcome::Available(Release {
-                version: "0.2.0".into(),
-                url: LATEST_RELEASE_PAGE.into(),
-            }))
-        );
+    fn falls_back_to_canonical_url_if_html_url_is_untrusted_or_mismatched() {
+        for bad_url in [
+            "https://evil.example/download",
+            "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.1.0",
+            "https://github.com/jorj-pineda/YumuZip/releases/tag/.",
+            "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0?x=1",
+        ] {
+            let json = format!(
+                r#"{{
+                    "tag_name": "v0.2.0",
+                    "html_url": "{bad_url}",
+                    "draft": false,
+                    "prerelease": false
+                }}"#
+            );
+            assert_eq!(
+                evaluate_release_json(json.as_bytes(), "0.1.0"),
+                Ok(CheckOutcome::Available(Release {
+                    version: "0.2.0".into(),
+                    url: LATEST_RELEASE_PAGE.into(),
+                })),
+                "url {bad_url:?} must fall back to LATEST_RELEASE_PAGE"
+            );
+        }
     }
 
     #[test]
