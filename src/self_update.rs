@@ -510,15 +510,50 @@ pub fn wait_for_previous() {
     }
 }
 
+/// The file this process was started from, as (device, inode), so tidying
+/// can tell whether it is still the one installed.
+#[cfg(unix)]
+static STARTED_FROM: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+
+/// Notes which file this process runs, as early as possible.
+pub fn note_start() {
+    #[cfg(unix)]
+    if let Some(id) = std::env::current_exe().ok().and_then(|exe| file_id(&exe)) {
+        let _ = STARTED_FROM.set(id);
+    }
+}
+
+#[cfg(unix)]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+/// Whether the installed program is the one this process runs: false for a
+/// copy started before an update replaced it, whose leftovers it must not
+/// tidy. Windows cannot delete a running program, so there it always is.
+fn runs_installed_copy() -> bool {
+    #[cfg(unix)]
+    {
+        let now = std::env::current_exe().ok().and_then(|exe| file_id(&exe));
+        STARTED_FROM.get().is_some() && STARTED_FROM.get().copied() == now
+    }
+    #[cfg(not(unix))]
+    true
+}
+
 /// Removes what an update of this app left behind, once this new version
 /// has started: an unfinished download, the old bundle (macOS, in staging)
 /// or the old program (Windows and Linux). A macOS bundle that could not be
 /// put back stays at its backup path for the user. Called only once the
-/// installed version has drawn a frame, so the copy it removes is no longer
-/// needed. Skipped while any update is under way, or kept from cleanup, in
-/// this process or another.
+/// installed version has drawn a frame, and only by that version, so the
+/// copy it removes is no longer needed. Skipped while any update is under
+/// way, or kept from cleanup, in this process or another.
 pub fn tidy() {
-    if let Some(target) = target() {
+    if let Some(target) = target()
+        && runs_installed_copy()
+    {
         tidy_target(&target);
     }
 }
@@ -657,6 +692,13 @@ mod tests {
             unused_backup(&target, 2),
             Some(dir.join(".YumuZip.app.old-2"))
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn only_the_installed_copy_tidies() {
+        note_start();
+        assert!(runs_installed_copy(), "the test binary is still in place");
     }
 
     #[test]

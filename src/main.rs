@@ -34,6 +34,7 @@ use backend::{NO_CONNECTION, metadata_client, search_failure};
 
 fn main() {
     quiet_rustypipe_panics();
+    self_update::note_start();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Started by an update: wait for the app it replaces to quit first.
     if args.first().map(String::as_str) == Some(self_update::AFTER_UPDATE_ARG) {
