@@ -279,6 +279,7 @@ impl App {
             muted: self.playback.muted,
             autoplay: self.autoplay,
             shuffle: self.playback.shuffle,
+            repeat: self.playback.repeat,
             radio_mode: self.radio_mode,
             update_channel: self.update_channel,
         }
@@ -326,6 +327,7 @@ impl App {
                 settings.volume,
                 settings.muted,
                 settings.shuffle,
+                settings.repeat,
             ),
             backend,
             player,
@@ -433,8 +435,8 @@ impl App {
     fn sync_player_next(&self) {
         let next_id = self
             .playback
-            .index
-            .and_then(|i| self.playback.queue.get(i + 1))
+            .follow_index()
+            .and_then(|i| self.playback.queue.get(i))
             .map(|item| item.track.id.clone());
         self.player.set_next(self.playback.generation, next_id);
     }
@@ -444,15 +446,15 @@ impl App {
             return;
         };
         let video_id = item.track.id.clone();
-        let next_id = self
-            .playback
-            .queue
-            .get(index + 1)
-            .map(|next| next.track.id.clone());
         self.playback.generation += 1;
         self.playback.pending_seek = None;
         self.playback.pending_resume = None;
         self.playback.index = Some(index);
+        let next_id = self
+            .playback
+            .follow_index()
+            .and_then(|i| self.playback.queue.get(i))
+            .map(|next| next.track.id.clone());
         self.playback.status = PlayStatus::Loading { paused: false };
         self.playback.position = Duration::ZERO;
         self.playback.error = None;
@@ -693,11 +695,10 @@ impl App {
                     self.playback.error = Some(format!("Stopped early: {why}"));
                     self.playback.needs_sign_in_prompt = false;
                     self.playback.status = PlayStatus::Stopped;
-                } else if let Some(i) = self.playback.index
-                    && i + 1 < self.playback.queue.len()
+                } else if let Some(i) = self.playback.follow_index()
                     && self.auth.has_premium()
                 {
-                    self.start_queue_index(i + 1);
+                    self.start_queue_index(i);
                 } else {
                     self.playback.status = PlayStatus::Stopped;
                     self.playback.position = Duration::ZERO;
@@ -1084,11 +1085,10 @@ impl App {
                 }
             },
             Action::NextTrack => {
-                if let Some(i) = self.playback.index
-                    && i + 1 < self.playback.queue.len()
+                if let Some(i) = self.playback.next_index()
                     && self.auth.has_premium()
                 {
-                    self.start_queue_index(i + 1);
+                    self.start_queue_index(i);
                 }
             }
             Action::PrevTrack => {
@@ -1316,6 +1316,12 @@ impl App {
             }
             Action::ToggleShuffle => {
                 self.playback.set_shuffle(!self.playback.shuffle);
+                self.sync_player_next();
+                self.volume_dirty = false;
+                self.backend.save_settings(self.current_settings());
+            }
+            Action::CycleRepeat => {
+                self.playback.repeat = self.playback.repeat.cycled();
                 self.sync_player_next();
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
@@ -2925,6 +2931,7 @@ impl eframe::App for App {
 mod tests {
     use super::*;
     use crate::backend::{DeviceCode, Row};
+    use crate::settings::RepeatMode;
 
     #[test]
     fn the_lyrics_panel_follows_the_playing_song() {
@@ -7893,6 +7900,7 @@ mod tests {
             muted: false,
             autoplay: true,
             shuffle: false,
+            repeat: RepeatMode::Off,
             radio_mode: RadioMode::SimilarArtists,
             update_channel: UpdateChannel::Stable,
         };
@@ -11039,6 +11047,60 @@ mod tests {
             )),
             "a fresh Enter press should open the release URL"
         );
+    }
+
+    #[test]
+    fn repeat_goes_round_the_queue_or_replays_one_song_and_is_saved() {
+        use crate::backend::PlayTrack;
+        let track = |id: &str| PlayTrack {
+            id: id.into(),
+            title: id.into(),
+            subtitle: String::new(),
+            artists: vec![],
+            album: None,
+            duration_secs: None,
+            artwork: None,
+        };
+        let mut app = App::new(Backend::offline("offline"));
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        app.apply(Action::PlayQueue {
+            tracks: vec![track("a"), track("b")],
+            start_index: 1,
+            from: None,
+        });
+        let end = |app: &mut App| {
+            app.handle_player_event(PlayerEvent::TrackEnded {
+                generation: app.playback.generation,
+                error: None,
+            });
+        };
+        assert!(!app.playback.has_next(), "off: the last song has no next");
+
+        app.apply(Action::CycleRepeat);
+        assert_eq!(app.playback.repeat, RepeatMode::All);
+        assert_eq!(app.current_settings().repeat, RepeatMode::All, "saved");
+        assert!(app.playback.has_next(), "all: next wraps to the first");
+        end(&mut app);
+        assert_eq!(app.playback.current_id(), Some("a"), "all: starts over");
+        assert!(
+            matches!(app.playback.radio, Radio::None),
+            "repeat wins over autoplay"
+        );
+
+        app.apply(Action::CycleRepeat);
+        assert_eq!(app.playback.repeat, RepeatMode::One);
+        end(&mut app);
+        assert_eq!(app.playback.current_id(), Some("a"), "one: same song again");
+        app.apply(Action::NextTrack);
+        assert_eq!(app.playback.current_id(), Some("b"), "Next still skips");
+
+        app.apply(Action::CycleRepeat);
+        assert_eq!(app.playback.repeat, RepeatMode::Off);
+        end(&mut app);
+        assert_eq!(app.playback.status, PlayStatus::Stopped, "off: queue ends");
     }
 
     #[test]
