@@ -156,7 +156,6 @@ pub fn run() -> eframe::Result {
             app.check_auth();
             app.load_home();
             app.prepare_playback();
-            app.backend.tidy_update();
             app.check_for_updates(false);
             Ok(Box::new(app))
         }),
@@ -189,6 +188,9 @@ pub struct App {
     radio_declined: Option<u64>,
     volume_dirty: bool,
     close_requested: bool,
+    /// Set until the first frame is drawn; then what an update left behind
+    /// (the previous version, kept in case this one could not start) goes.
+    tidy_pending: bool,
     /// Whether the window is the mini player.
     mini: bool,
     /// The full window's size when it became the mini player, to go back to,
@@ -314,6 +316,7 @@ impl App {
             radio_declined: None,
             volume_dirty: false,
             close_requested: false,
+            tidy_pending: true,
             mini: false,
             full_size: None,
             full_maximized: false,
@@ -3098,6 +3101,9 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw_frame(ui);
+        if std::mem::take(&mut self.tidy_pending) {
+            self.backend.tidy_update();
+        }
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

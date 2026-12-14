@@ -75,7 +75,8 @@ impl Target {
         self.beside(".update")
     }
 
-    /// Where the replaced program waits on Windows and Linux.
+    /// Where the replaced program waits on Windows and Linux, and where a
+    /// macOS bundle that could not be put back is kept.
     fn backup(&self) -> Option<PathBuf> {
         self.beside(".old")
     }
@@ -100,16 +101,19 @@ fn take_update_lock() -> Result<(), String> {
         return Ok(());
     }
     let busy = || "Another YumuZip window is updating. Try again once it is done.".to_string();
-    let file = std::fs::File::options()
+    let file = open_update_lock().map_err(|_| busy())?;
+    file.try_lock().map_err(|_| busy())?;
+    *held = Some(file);
+    Ok(())
+}
+
+fn open_update_lock() -> std::io::Result<std::fs::File> {
+    std::fs::File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(lock_dir().join(UPDATE_LOCK))
-        .map_err(|_| busy())?;
-    file.try_lock().map_err(|_| busy())?;
-    *held = Some(file);
-    Ok(())
 }
 
 fn release_update_lock() {
@@ -331,12 +335,12 @@ fn apply_and_relaunch(staged: &Staged) -> Result<(), String> {
                 if exchange(&staged.new, bundle).is_ok() {
                     return Err(why);
                 }
-                // Out of staging, which a retry or a later start clears.
-                let backup = target.backup().ok_or("No folder for the app.")?;
-                let kept = match std::fs::rename(&staged.new, &backup) {
-                    Ok(()) => backup,
-                    Err(_) => staged.new.clone(),
-                };
+                // Out of staging, which a retry or a later start clears, to
+                // a path no earlier failure has used.
+                let kept = (1..100)
+                    .filter_map(|n| unused_backup(target, n))
+                    .find(|path| std::fs::rename(&staged.new, path).is_ok())
+                    .unwrap_or_else(|| staged.new.clone());
                 return Err(format!(
                     "{why} The previous version is at {}.",
                     kept.display()
@@ -371,6 +375,17 @@ fn apply_and_relaunch(staged: &Staged) -> Result<(), String> {
     // the new app has started and tidies it away, so a version that cannot
     // start still has its predecessor beside it.
     Ok(())
+}
+
+/// The `n`th place for a macOS bundle that could not be put back, if
+/// nothing is there yet: `.YumuZip.app.old`, then `.YumuZip.app.old-2`, ...
+fn unused_backup(target: &Target, n: u32) -> Option<PathBuf> {
+    let path = if n == 1 {
+        target.backup()?
+    } else {
+        target.beside(&format!(".old-{n}"))?
+    };
+    (!path.exists()).then_some(path)
 }
 
 /// Moves the old program back after a failed update; if even that fails,
@@ -490,11 +505,16 @@ pub fn tidy() {
 }
 
 fn tidy_target(target: &Target) {
-    let updating_here = UPDATE_LOCK_HELD
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_some();
-    if updating_here || take_update_lock().is_err() {
+    // The guard is held throughout, so a download in this process cannot
+    // start between the check and the clean-up; it waits until tidying ends.
+    let mut held = UPDATE_LOCK_HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if held.is_some() {
+        return;
+    }
+    let Ok(lock) = open_update_lock() else {
+        return;
+    };
+    if lock.try_lock().is_err() {
         return;
     }
     if let Some(staging) = target.staging() {
@@ -503,7 +523,8 @@ fn tidy_target(target: &Target) {
     if let (Target::Program(_), Some(backup)) = (target, target.backup()) {
         let _ = std::fs::remove_file(backup);
     }
-    release_update_lock();
+    drop(lock);
+    *held = None;
 }
 
 #[cfg(test)]
@@ -603,6 +624,20 @@ mod tests {
         // With nothing to put back, the message says where to look.
         let why = put_back(&backup, &program, "It failed.".into());
         assert!(why.contains(".yumuzip.old"), "{why}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_bundle_that_cannot_be_put_back_never_replaces_an_earlier_one() {
+        let dir = scratch("unused-backup");
+        let target = Target::Bundle(dir.join("YumuZip.app"));
+        assert_eq!(unused_backup(&target, 1), target.backup());
+        std::fs::create_dir_all(target.backup().unwrap().join("Contents")).unwrap();
+        assert_eq!(unused_backup(&target, 1), None);
+        assert_eq!(
+            unused_backup(&target, 2),
+            Some(dir.join(".YumuZip.app.old-2"))
+        );
     }
 
     #[test]
