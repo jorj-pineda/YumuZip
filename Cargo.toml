@@ -33,8 +33,8 @@ symphonia-adapter-libopus = "0.2.9"
 # the Linux window systems.
 eframe = { version = "0.36.2", default-features = false, features = ["accesskit", "default_fonts", "glow", "links", "wayland", "x11"] }
 # Reads which characters a system font has before loading it (see
-# src/fonts.rs). Already built for egui; this is the same version.
-skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
+# src/fonts.rs).
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 # Checks yt-dlp downloads against the SHA-256 sums published with each
 # release (src/tools.rs). RustCrypto; no default features.
 sha2 = { version = "0.10", default-features = false }
