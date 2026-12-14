@@ -56,12 +56,17 @@
     </div>
     <section class="wrap band" id="performance" aria-labelledby="numbers">
       <div>
-        <h2 id="numbers">At idle on Windows 11</h2>
+        <h2 id="numbers">At idle</h2>
+        <fieldset>
+          <legend>Platform</legend>
+          <label><input type="radio" name="system" checked>Windows 11</label>
+          <label><input type="radio" name="system" id="mac">macOS</label>
+        </fieldset>
         <a href="https://github.com/jorj-pineda/YumuZip#performance">How we measured ↗</a>
       </div>
-      <div><strong>54–56 <small>MiB</small></strong>Private working set</div>
+      <div><span class="win"><strong>54–56 <small>MiB</small></strong>Private working set</span><span class="mac"><strong>110–123 <small>MB</small></strong>Memory footprint</span></div>
       <div><strong>0.0<small>%</small></strong>CPU · one logical processor</div>
-      <div><strong>19.7 <small>MiB</small></strong>App executable alone</div>
+      <div><span class="win"><strong>19.7 <small>MiB</small></strong>App executable alone</span><span class="mac"><strong>16.0 <small>MiB</small></strong>Apple silicon executable</span></div>
     </section>
     <section class="wrap section" id="features">
       <h2 class="label">Features</h2>

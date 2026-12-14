@@ -59,6 +59,7 @@ if (!mobile) {
     showPlatform("Windows", "windows11", "windows-x86_64.zip");
   } else if (/Mac/i.test(platform) && navigator.maxTouchPoints <= 1) {
     showPlatform("Mac", "apple", "macos-universal.dmg");
+    document.getElementById("mac").checked = true;
   } else if (/Linux/i.test(platform)) {
     showPlatform("Linux", "linux", "linux-x86_64.tar.gz");
   }
