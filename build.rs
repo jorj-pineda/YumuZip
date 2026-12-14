@@ -74,18 +74,19 @@ fn app_icon() {
     std::fs::write(Path::new(&out).join("app-icon.rgba"), rgba).expect("write app icon");
 }
 
-/// Exposes a short git commit SHA (`YUMUZIP_GIT_SHA`) when available so the
+/// Exposes the full git commit SHA (`YUMUZIP_GIT_SHA`) when available so the
 /// Nightly update channel can tell whether the running build already matches
 /// the latest nightly release.
 fn emit_git_sha() {
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    watch_git_head();
     let sha = std::env::var("GITHUB_SHA")
         .ok()
-        .filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(|s| s[..7].to_ascii_lowercase())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .or_else(|| {
             let out = std::process::Command::new("git")
-                .args(["rev-parse", "--short=7", "HEAD"])
+                .args(["rev-parse", "HEAD"])
                 .output()
                 .ok()?;
             if !out.status.success() {
@@ -95,10 +96,50 @@ fn emit_git_sha() {
                 .ok()?
                 .trim()
                 .to_ascii_lowercase();
-            (s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit())).then_some(s)
+            (s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())).then_some(s)
         });
     if let Some(sha) = sha {
         println!("cargo:rustc-env=YUMUZIP_GIT_SHA={sha}");
+    }
+}
+
+/// Tells Cargo to rerun this build script when the local Git `HEAD` moves.
+fn watch_git_head() {
+    let dot_git = Path::new(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git.to_path_buf()
+    } else if dot_git.is_file() {
+        let Ok(content) = std::fs::read_to_string(dot_git) else {
+            return;
+        };
+        let Some(rest) = content.trim().strip_prefix("gitdir:") else {
+            return;
+        };
+        let path = Path::new(rest.trim());
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            Path::new(".").join(path)
+        }
+    } else {
+        return;
+    };
+
+    let head = git_dir.join("HEAD");
+    if head.exists() {
+        println!("cargo:rerun-if-changed={}", head.display());
+        if let Ok(content) = std::fs::read_to_string(&head)
+            && let Some(ref_path) = content.trim().strip_prefix("ref:")
+        {
+            let ref_file = git_dir.join(ref_path.trim());
+            if ref_file.exists() {
+                println!("cargo:rerun-if-changed={}", ref_file.display());
+            }
+            let packed = git_dir.join("packed-refs");
+            if packed.exists() {
+                println!("cargo:rerun-if-changed={}", packed.display());
+            }
+        }
     }
 }
 

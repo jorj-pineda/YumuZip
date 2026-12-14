@@ -11,7 +11,7 @@ use super::auth::{Auth, AuthStatus};
 use crate::backend::PremiumStatus;
 use crate::settings::{RadioMode, UpdateChannel};
 use crate::theme::{Palette, ThemeMode};
-use crate::update::{BUILD_COMMIT, CURRENT_VERSION, UpdateStatus};
+use crate::update::{BUILD_COMMIT, CURRENT_VERSION, UpdateStatus, short_commit};
 
 const REPO_URL: &str = "https://github.com/jorj-pineda/YumuZip";
 const BUG_REPORT_URL: &str =
@@ -55,10 +55,10 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                         } else {
                             RichText::new(choice.label()).color(palette.text)
                         };
-                        let btn = ui.add(
+                        let btn = scroll_if_focused(ui.add(
                             egui::Button::selectable(active, label)
                                 .min_size(egui::vec2(0.0, 28.0)),
-                        );
+                        ));
                         if super::clicked(&btn) && choice != view.theme {
                             actions.push(Action::SetTheme(choice));
                         }
@@ -77,18 +77,20 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
             // 2. Playback
             section_card(ui, palette, "Playback", |ui| {
                 let mut shuffle = view.shuffle;
-                if super::clicked(
-                    &ui.checkbox(&mut shuffle, "Shuffle")
+                let shuffle_cb = scroll_if_focused(
+                    ui.checkbox(&mut shuffle, "Shuffle")
                         .on_hover_text("Play new queues and up-next tracks in shuffled order"),
-                ) {
+                );
+                if super::clicked(&shuffle_cb) {
                     actions.push(Action::ToggleShuffle);
                 }
                 ui.add_space(4.0);
                 let mut autoplay = view.autoplay;
-                if super::clicked(
-                    &ui.checkbox(&mut autoplay, "Autoplay")
+                let autoplay_cb = scroll_if_focused(
+                    ui.checkbox(&mut autoplay, "Autoplay")
                         .on_hover_text("Keep playing similar songs when the queue ends"),
-                ) {
+                );
+                if super::clicked(&autoplay_cb) {
                     actions.push(Action::ToggleAutoplay);
                 }
                 ui.add_space(10.0);
@@ -102,10 +104,10 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                         } else {
                             RichText::new(mode.label()).color(palette.text)
                         };
-                        let btn = ui.add(
+                        let btn = scroll_if_focused(ui.add(
                             egui::Button::selectable(active, label)
                                 .min_size(egui::vec2(0.0, 28.0)),
-                        );
+                        ));
                         if super::clicked(&btn) && mode != view.radio_mode {
                             actions.push(Action::SetRadioMode(mode));
                         }
@@ -147,17 +149,20 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| match &view.auth.status {
                     AuthStatus::SignedIn { premium, .. } => {
-                        if matches!(premium, PremiumStatus::Free | PremiumStatus::Failed(_))
-                            && super::clicked(&ui.button("Recheck Premium status"))
-                        {
-                            actions.push(Action::RetryPremiumCheck);
+                        if matches!(premium, PremiumStatus::Free | PremiumStatus::Failed(_)) {
+                            let recheck = scroll_if_focused(ui.button("Recheck Premium status"));
+                            if super::clicked(&recheck) {
+                                actions.push(Action::RetryPremiumCheck);
+                            }
                         }
-                        if super::clicked(&ui.button("Sign out")) {
+                        let sign_out = scroll_if_focused(ui.button("Sign out"));
+                        if super::clicked(&sign_out) {
                             actions.push(Action::SignOut);
                         }
                     }
                     AuthStatus::CheckFailed(_) => {
-                        if super::clicked(&ui.button("Retry sign-in")) {
+                        let retry = scroll_if_focused(ui.button("Retry sign-in"));
+                        if super::clicked(&retry) {
                             actions.push(Action::RetryAuthCheck);
                         }
                     }
@@ -166,7 +171,8 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                             RichText::new("Sign in").color(palette.on_accent),
                         )
                         .fill(palette.accent);
-                        if super::clicked(&ui.add(btn)) {
+                        let resp = scroll_if_focused(ui.add(btn));
+                        if super::clicked(&resp) {
                             actions.push(Action::StartSignIn);
                         }
                     }
@@ -179,7 +185,7 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
             // 4. Updates
             section_card(ui, palette, "Updates", |ui| {
                 let version_line = match BUILD_COMMIT {
-                    Some(sha) => format!("YumuZip v{CURRENT_VERSION} ({sha})"),
+                    Some(sha) => format!("YumuZip v{CURRENT_VERSION} ({})", short_commit(sha)),
                     None => format!("YumuZip v{CURRENT_VERSION}"),
                 };
                 let status_suffix = match view.update {
@@ -200,10 +206,10 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                         } else {
                             RichText::new(channel.label()).color(palette.text)
                         };
-                        let btn = ui.add(
+                        let btn = scroll_if_focused(ui.add(
                             egui::Button::selectable(active, label)
                                 .min_size(egui::vec2(0.0, 28.0)),
-                        );
+                        ));
                         if super::clicked(&btn) && channel != view.update_channel {
                             actions.push(Action::SetUpdateChannel(channel));
                         }
@@ -220,17 +226,18 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                     ui.colored_label(ui.visuals().error_fg_color, why);
                 }
                 ui.add_space(8.0);
-                let update_ctrl_id_key = egui::Id::new("settings_page_update_ctrl_id");
-                let prev_update_id = ui
-                    .data(|d| d.get_temp::<Option<egui::Id>>(update_ctrl_id_key))
-                    .flatten();
-                let prev_update_focused =
-                    prev_update_id.is_some_and(|id| ui.memory(|m| m.focused() == Some(id)));
-                let active_update_id = ui
+                let update_ctrl_id_key = egui::Id::new("settings_page_update_ctrl_ids");
+                let prev_update_ids = ui
+                    .data(|d| d.get_temp::<[Option<egui::Id>; 2]>(update_ctrl_id_key))
+                    .unwrap_or([None, None]);
+                let focused_id = ui.memory(|m| m.focused());
+                let prev_update_focused = focused_id
+                    .is_some_and(|fid| prev_update_ids.iter().flatten().any(|id| *id == fid));
+                let active_update_ids = ui
                     .horizontal_wrapped(|ui| match view.update {
                         UpdateStatus::Available(release) => {
-                            let btn = ui
-                                .scope_builder(
+                            let btn = scroll_if_focused(
+                                ui.scope_builder(
                                     egui::UiBuilder::new()
                                         .id_salt("settings_page_update_available"),
                                     |ui| {
@@ -244,15 +251,10 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                                         )
                                     },
                                 )
-                                .inner;
-                            if prev_update_focused && prev_update_id != Some(btn.id) {
-                                btn.request_focus();
-                            }
-                            if super::sidebar::update_button_clicked(&btn) {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
-                            }
-                            let recheck = ui
-                                .scope_builder(
+                                .inner,
+                            );
+                            let recheck = scroll_if_focused(
+                                ui.scope_builder(
                                     egui::UiBuilder::new().id_salt("settings_page_recheck_updates"),
                                     |ui| {
                                         ui.add(
@@ -261,15 +263,26 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                                         )
                                     },
                                 )
-                                .inner;
+                                .inner,
+                            );
+                            if prev_update_focused
+                                && focused_id != Some(btn.id)
+                                && focused_id != Some(recheck.id)
+                            {
+                                btn.request_focus();
+                                btn.scroll_to_me(None);
+                            }
+                            if super::sidebar::update_button_clicked(&btn) {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
+                            }
                             if super::sidebar::update_button_clicked(&recheck) {
                                 actions.push(Action::CheckForUpdates);
                             }
-                            btn.id
+                            [Some(btn.id), Some(recheck.id)]
                         }
                         UpdateStatus::Checking { manual: true } => {
-                            let checking = ui
-                                .scope_builder(
+                            let checking = scroll_if_focused(
+                                ui.scope_builder(
                                     egui::UiBuilder::new()
                                         .id_salt("settings_page_checking_updates"),
                                     |ui| {
@@ -281,19 +294,21 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                                         )
                                     },
                                 )
-                                .inner;
-                            if prev_update_focused && prev_update_id != Some(checking.id) {
+                                .inner,
+                            );
+                            if prev_update_focused && focused_id != Some(checking.id) {
                                 checking.request_focus();
+                                checking.scroll_to_me(None);
                             }
                             let _ = super::clicked(&checking);
-                            checking.id
+                            [Some(checking.id), None]
                         }
                         UpdateStatus::Idle
                         | UpdateStatus::Checking { manual: false }
                         | UpdateStatus::UpToDate
                         | UpdateStatus::Failed(_) => {
-                            let check = ui
-                                .scope_builder(
+                            let check = scroll_if_focused(
+                                ui.scope_builder(
                                     egui::UiBuilder::new().id_salt("settings_page_check_updates"),
                                     |ui| {
                                         ui.add(
@@ -302,18 +317,20 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                                         )
                                     },
                                 )
-                                .inner;
-                            if prev_update_focused && prev_update_id != Some(check.id) {
+                                .inner,
+                            );
+                            if prev_update_focused && focused_id != Some(check.id) {
                                 check.request_focus();
+                                check.scroll_to_me(None);
                             }
                             if super::sidebar::update_button_clicked(&check) {
                                 actions.push(Action::CheckForUpdates);
                             }
-                            check.id
+                            [Some(check.id), None]
                         }
                     })
                     .inner;
-                ui.data_mut(|d| d.insert_temp(update_ctrl_id_key, Some(active_update_id)));
+                ui.data_mut(|d| d.insert_temp(update_ctrl_id_key, active_update_ids));
             });
 
             ui.add_space(12.0);
@@ -328,13 +345,16 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                 );
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    if super::clicked(&ui.button("GitHub")) {
+                    let github = scroll_if_focused(ui.button("GitHub"));
+                    if super::clicked(&github) {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(REPO_URL));
                     }
-                    if super::clicked(&ui.button("Report a bug")) {
+                    let bug = scroll_if_focused(ui.button("Report a bug"));
+                    if super::clicked(&bug) {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(BUG_REPORT_URL));
                     }
-                    if super::clicked(&ui.button("Request a feature")) {
+                    let feature = scroll_if_focused(ui.button("Request a feature"));
+                    if super::clicked(&feature) {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(FEATURE_REQUEST_URL));
                     }
                 });
@@ -348,6 +368,13 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
 
             ui.add_space(16.0);
         });
+}
+
+fn scroll_if_focused(response: egui::Response) -> egui::Response {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
+    response
 }
 
 fn section_card(

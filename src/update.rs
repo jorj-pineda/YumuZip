@@ -12,8 +12,13 @@ use crate::settings::UpdateChannel;
 /// The running app's version, from `Cargo.toml`.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// Short git commit SHA embedded at build time (when built from git or CI).
+/// Full git commit SHA embedded at build time (when built from git or CI).
 pub const BUILD_COMMIT: Option<&str> = option_env!("YUMUZIP_GIT_SHA");
+
+/// Abbreviates a commit SHA to 7 hex characters for display.
+pub fn short_commit(sha: &str) -> &str {
+    &sha[..sha.len().min(7)]
+}
 
 /// GitHub API endpoint returning the latest published, non-draft,
 /// non-prerelease release of YumuZip.
@@ -156,16 +161,17 @@ pub fn evaluate_nightly_json(
         .as_str()
         .map(str::trim)
         .filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .map(|s| s[..7].to_ascii_lowercase());
+        .map(str::to_ascii_lowercase);
 
-    if let (Some(cur), Some(latest)) = (current_commit, nightly_sha.as_deref())
-        && cur.eq_ignore_ascii_case(latest)
-    {
-        return Ok(CheckOutcome::UpToDate);
+    if let (Some(cur), Some(latest)) = (current_commit, nightly_sha.as_deref()) {
+        let cur = cur.trim();
+        if cur.len() == latest.len() && cur.eq_ignore_ascii_case(latest) {
+            return Ok(CheckOutcome::UpToDate);
+        }
     }
 
     let version = match nightly_sha {
-        Some(sha) => format!("nightly ({sha})"),
+        Some(sha) => format!("nightly ({})", short_commit(&sha)),
         None => "nightly".to_string(),
     };
     Ok(CheckOutcome::Available(Release {
@@ -360,27 +366,42 @@ mod tests {
 
     #[test]
     fn nightly_channel_compares_commit_sha_and_ignores_drafts() {
-        let json = br#"{
+        let full_latest = "abcdef1234567890abcdef1234567890abcdef12";
+        let full_other = "1111111234567890abcdef1234567890abcdef12";
+        let json = format!(
+            r#"{{
             "tag_name": "nightly",
-            "target_commitish": "abcdef1234567890",
+            "target_commitish": "{full_latest}",
             "html_url": "https://github.com/jorj-pineda/YumuZip/releases/tag/nightly",
             "draft": false,
             "prerelease": true
-        }"#;
+        }}"#
+        );
         assert_eq!(
-            evaluate_nightly_json(json, Some("1111111")),
+            evaluate_nightly_json(json.as_bytes(), Some(full_other)),
             Ok(CheckOutcome::Available(Release {
                 version: "nightly (abcdef1)".into(),
                 url: NIGHTLY_RELEASE_PAGE.into(),
             }))
         );
         assert_eq!(
-            evaluate_nightly_json(json, Some("abcdef1")),
+            evaluate_nightly_json(json.as_bytes(), Some(full_latest)),
             Ok(CheckOutcome::UpToDate)
         );
-        let draft = br#"{"tag_name": "nightly", "target_commitish": "abcdef1", "draft": true}"#;
+        // A prefix-only match with different full commit IDs is not considered up to date.
+        let same_prefix_diff_full = "abcdef1999999999abcdef1234567890abcdef12";
         assert_eq!(
-            evaluate_nightly_json(draft, Some("1111111")),
+            evaluate_nightly_json(json.as_bytes(), Some(same_prefix_diff_full)),
+            Ok(CheckOutcome::Available(Release {
+                version: "nightly (abcdef1)".into(),
+                url: NIGHTLY_RELEASE_PAGE.into(),
+            }))
+        );
+        let draft = format!(
+            r#"{{"tag_name": "nightly", "target_commitish": "{full_latest}", "draft": true}}"#
+        );
+        assert_eq!(
+            evaluate_nightly_json(draft.as_bytes(), Some(full_other)),
             Ok(CheckOutcome::UpToDate)
         );
     }
