@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: checks-${{ github.ref }}
@@ -13,27 +14,114 @@ permissions:
   contents: read
 
 jobs:
+  # Decides whether the Rust checks need to run. Docs and website changes
+  # cannot affect the build, so they skip the 3-OS build. Anything not on the
+  # docs list below, and any case where the diff cannot be worked out, runs
+  # the full checks.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # A pull request checks out its merge commit; its first parent is
+          # the base it merges into, so one extra commit is enough.
+          fetch-depth: 2
+      - name: Find changed files
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          FORCED: ${{ github.event.forced }}
+        run: |
+          run_all() {
+            echo "Running the full checks: $1"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          case "$EVENT" in
+            pull_request)
+              # The merge commit against its first parent is exactly what the
+              # pull request changes on top of the current base.
+              git rev-parse --verify --quiet HEAD^2 > /dev/null \
+                || run_all "the checkout is not a merge commit"
+              base="HEAD^1"
+              ;;
+            push)
+              [[ "$FORCED" != "true" ]] || run_all "force push"
+              [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]] \
+                || run_all "no previous commit to compare with"
+              git fetch --no-tags --depth=1 origin "$BEFORE" \
+                || run_all "previous commit $BEFORE is not available"
+              base="$BEFORE"
+              ;;
+            *)
+              run_all "event $EVENT"
+              ;;
+          esac
+
+          changed="$(git diff --name-only "$base" HEAD)" \
+            || run_all "git diff failed"
+          [[ -n "$changed" ]] || run_all "no changed files found"
+          echo "Changed files:"
+          echo "$changed"
+
+          # Paths that cannot affect the Rust build or its tests. Keep this a
+          # list of what is safe to skip, so a new kind of file runs the
+          # checks by default.
+          docs_only='^(site/|packaging/|README\.md$|CONTRIBUTING\.md$|THIRD_PARTY_NOTICES\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|\.gitignore$|\.gitattributes$|\.github/pull_request_template\.md$|\.github/workflows/(pages|release)\.yml$)'
+          if grep -qvE "$docs_only" <<< "$changed"; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "Rust-relevant files changed; running the full checks."
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+            echo "Only docs, website or packaging changed; skipping the Rust checks."
+          fi
+
   checks:
     name: checks (${{ matrix.os }})
+    needs: changes
+    # Run even if the changes job failed; its output is then empty, which
+    # counts as "changed" below, so the full checks run.
+    if: ${{ !cancelled() }}
     # YumuZip targets macOS, Linux and Windows; each must build and pass.
+    # The jobs always start and the steps are skipped instead: a skipped
+    # matrix job reports one check with an unexpanded name, which would
+    # leave the required "checks (<os>)" statuses waiting on docs-only pull
+    # requests.
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      RUST_CHANGED: ${{ needs.changes.outputs.rust != 'false' }}
     steps:
+      - name: Skip notice
+        if: env.RUST_CHANGED != 'true'
+        run: echo "Only docs, website or packaging changed; the Rust checks are skipped."
       - uses: actions/checkout@v7
+        if: env.RUST_CHANGED == 'true'
       - uses: dtolnay/rust-toolchain@stable
+        if: env.RUST_CHANGED == 'true'
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        if: env.RUST_CHANGED == 'true'
       # rodio's audio output (cpal) links ALSA on Linux.
       - name: Linux packages
-        if: runner.os == 'Linux'
+        if: env.RUST_CHANGED == 'true' && runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - name: Format
+        if: env.RUST_CHANGED == 'true'
         run: cargo fmt --check
       - name: Lint
+        if: env.RUST_CHANGED == 'true'
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
+        if: env.RUST_CHANGED == 'true'
         run: cargo test --locked
