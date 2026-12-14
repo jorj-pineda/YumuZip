@@ -74,9 +74,8 @@ fn app_icon() {
     std::fs::write(Path::new(&out).join("app-icon.rgba"), rgba).expect("write app icon");
 }
 
-/// Exposes the full git commit SHA (`YUMUZIP_GIT_SHA`) when available so the
-/// Nightly update channel can tell whether the running build already matches
-/// the latest nightly release.
+/// Exposes the full git commit SHA (`YUMUZIP_GIT_SHA`) when available, shown
+/// beside the version in Settings so a bug report names the exact build.
 fn emit_git_sha() {
     println!("cargo:rerun-if-env-changed=GITHUB_SHA");
     watch_git_head();
