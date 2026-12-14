@@ -26,7 +26,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       is_tag: ${{ steps.meta.outputs.is_tag }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Resolve and validate version
@@ -57,25 +57,35 @@ jobs:
   build-windows:
     name: Build Windows (x86_64)
     needs: prepare
+    # Only tag releases enter the protected `release` environment where signing
+    # secrets live; branch dry runs use `dry-run` and stay unsigned.
+    environment: ${{ needs.prepare.outputs.is_tag == 'true' && 'release' || 'dry-run' }}
     runs-on: windows-latest
+    outputs:
+      signed: ${{ steps.package.outputs.signed }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build release binary
         run: cargo build --release --locked
       - name: Package Windows zip
+        id: package
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          WINDOWS_CERT_PFX: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.WINDOWS_CERT_PFX || '' }}
+          WINDOWS_CERT_PASSWORD: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.WINDOWS_CERT_PASSWORD || '' }}
         run: |
           ./packaging/windows/package.ps1 `
             -Version $env:VERSION `
             -Binary target/release/yumuzip.exe `
             -OutDir dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-windows
           path: dist/YumuZip-*-windows-x86_64.zip
@@ -84,17 +94,22 @@ jobs:
   build-macos:
     name: Build macOS (universal)
     needs: prepare
+    environment: ${{ needs.prepare.outputs.is_tag == 'true' && 'release' || 'dry-run' }}
     runs-on: macos-latest
+    outputs:
+      signed: ${{ steps.package.outputs.signed }}
+      notarized: ${{ steps.notary.outputs.notarized }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '12.0'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install SVG rasterizer for .icns
         run: brew install librsvg
       - name: Build Apple Silicon binary
@@ -102,15 +117,43 @@ jobs:
       - name: Build Intel binary
         run: cargo build --release --locked --target x86_64-apple-darwin
       - name: Package universal macOS DMG
+        id: package
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          APPLE_CERTIFICATE_P12: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_CERTIFICATE_P12 || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
         run: |
           bash packaging/macos/package.sh \
             "$VERSION" \
             target/aarch64-apple-darwin/release/yumuzip \
             target/x86_64-apple-darwin/release/yumuzip \
             dist
-      - uses: actions/upload-artifact@v7
+      - name: Notarize and staple signed DMG when credentials are available
+        id: notary
+        if: needs.prepare.outputs.is_tag == 'true' && steps.package.outputs.signed == 'true'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          APPLE_ID: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_APP_PASSWORD: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_APP_PASSWORD || '' }}
+        run: |
+          if [[ -z "$APPLE_ID" || -z "$APPLE_TEAM_ID" || -z "$APPLE_APP_PASSWORD" ]]; then
+            exit 0
+          fi
+          dmg="dist/YumuZip-${VERSION}-macos-universal.dmg"
+          if ! result="$(xcrun notarytool submit "$dmg" --wait --output-format json \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" 2>/dev/null)"; then
+            echo "::error::The notarization submission failed."
+            exit 1
+          fi
+          if [[ "$(plutil -extract status raw -o - - <<< "$result")" != "Accepted" ]]; then
+            echo "::error::Apple did not accept the DMG for notarization."
+            exit 1
+          fi
+          xcrun stapler staple "$dmg"
+          echo "notarized=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-macos
           path: dist/YumuZip-*-macos-universal.dmg
@@ -122,11 +165,13 @@ jobs:
     # Build on Ubuntu 22.04 LTS for wider glibc compatibility across distros.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config cmake
       - name: Build release binary
@@ -139,7 +184,7 @@ jobs:
             "$VERSION" \
             target/release/yumuzip \
             dist
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-linux
           path: dist/YumuZip-*-linux-x86_64.tar.gz
@@ -154,7 +199,7 @@ jobs:
     steps:
       # v8 enforces artifact digest verification (fails on mismatch rather than
       # warning as v4 did), which is intentional for release binaries.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
           path: dist
@@ -164,7 +209,7 @@ jobs:
           cd dist
           sha256sum YumuZip-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-bundle
           path: dist/*
@@ -174,6 +219,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          MACOS_SIGNED: ${{ needs.build-macos.outputs.signed }}
+          MACOS_NOTARIZED: ${{ needs.build-macos.outputs.notarized }}
+          WINDOWS_SIGNED: ${{ needs.build-windows.outputs.signed }}
         run: |
           cat <<EOF > release-notes.md
           ## YumuZip ${VERSION}
@@ -190,13 +238,23 @@ jobs:
           - **Linux (x86_64):** \`YumuZip-${VERSION}-linux-x86_64.tar.gz\` — includes \`yumuzip\`, \`yumuzip.desktop\`, and \`yumuzip.svg\`.
           - **Checksums:** \`SHA256SUMS.txt\`.
 
-          ### Unsigned build notes
+          ### Signing and installation
 
-          These early releases are not yet signed with Apple Developer or Windows Authenticode certificates:
-
-          - **macOS:** If Gatekeeper warns that the app cannot be verified, open **System Settings → Privacy & Security** and click **Open Anyway** (or run \`xattr -dr com.apple.quarantine /Applications/YumuZip.app\`).
-          - **Windows:** If SmartScreen appears, click **More info → Run anyway**.
           EOF
+          {
+            if [[ "$MACOS_NOTARIZED" == true ]]; then
+              echo '- **macOS:** Signed with Developer ID and notarized by Apple.'
+            elif [[ "$MACOS_SIGNED" == true ]]; then
+              echo '- **macOS:** Signed with Developer ID without notarization. If Gatekeeper blocks the app, open **System Settings → Privacy & Security** and click **Open Anyway**.'
+            else
+              echo '- **macOS:** Ad-hoc signed. If Gatekeeper warns, open **System Settings → Privacy & Security** and click **Open Anyway**.'
+            fi
+            if [[ "$WINDOWS_SIGNED" == true ]]; then
+              echo '- **Windows:** Test-signed with Authenticode (not publicly trusted). If SmartScreen appears, click **More info → Run anyway**.'
+            else
+              echo '- **Windows:** Unsigned. If SmartScreen appears, click **More info → Run anyway**.'
+            fi
+          } >> release-notes.md
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --draft \
