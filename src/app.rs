@@ -364,6 +364,7 @@ impl App {
         self.library.loading_more = None;
         self.library.more_playlists_error = None;
         self.library.more_albums_error = None;
+        self.library.more_artists_error = None;
         self.library.state = LibraryLoad::Loading;
         self.backend
             .load_library(self.auth.attempt, self.library.request);
@@ -381,6 +382,7 @@ impl App {
         self.library.loading_more = None;
         self.library.more_playlists_error = None;
         self.library.more_albums_error = None;
+        self.library.more_artists_error = None;
         self.library.state = LibraryLoad::Idle;
         self.detail.clear_cache();
         self.detail.retry_after_sign_out = false;
@@ -932,6 +934,7 @@ impl App {
                 let section = match tab {
                     LibraryTab::Playlists => data.playlists.as_ref().ok(),
                     LibraryTab::Albums => data.albums.as_ref().ok(),
+                    LibraryTab::Artists => data.artists.as_ref().ok(),
                 };
                 let Some(section) = section else {
                     return;
@@ -946,7 +949,7 @@ impl App {
                 self.backend.load_library_more(
                     self.auth.attempt,
                     self.library.more_request,
-                    tab == LibraryTab::Playlists,
+                    tab.kind(),
                     token,
                     seen_tokens,
                 );
@@ -2000,7 +2003,7 @@ impl App {
                     && matches!(self.library.state, LibraryLoad::Loading)
                 {
                     self.library.state = match result {
-                        Ok(data) => LibraryLoad::Loaded(data),
+                        Ok(data) => LibraryLoad::Loaded(Box::new(data)),
                         Err(why) => LibraryLoad::Failed(why),
                     };
                 }
@@ -2008,14 +2011,10 @@ impl App {
             Event::LibraryMoreLoaded {
                 attempt,
                 request,
-                playlists,
+                kind,
                 result,
             } => {
-                let tab = if playlists {
-                    LibraryTab::Playlists
-                } else {
-                    LibraryTab::Albums
-                };
+                let tab = LibraryTab::from_kind(kind);
                 if attempt == self.auth.attempt
                     && request == self.library.more_request
                     && self.auth.is_signed_in()
@@ -2029,6 +2028,7 @@ impl App {
                                 let target = match tab {
                                     LibraryTab::Playlists => data.playlists.as_mut().ok(),
                                     LibraryTab::Albums => data.albums.as_mut().ok(),
+                                    LibraryTab::Artists => data.artists.as_mut().ok(),
                                 };
                                 if let Some(section) = target {
                                     let mut existing: std::collections::HashSet<String> =
@@ -8637,6 +8637,7 @@ mod tests {
         // Partial failure (playlists failed, albums loaded) preserves the error
         // and Retry action instead of looking like an empty playlists section.
         let partial = LibraryData {
+            artists: Ok(LibrarySection::default()),
             playlists: Err("Could not load your library right now. Try again.".into()),
             albums: Ok(LibrarySection {
                 rows: vec![Row {
@@ -8704,6 +8705,7 @@ mod tests {
         assert!(req3 > req2);
         let _ = app.backend.poll();
         let data = LibraryData {
+            artists: Ok(LibrarySection::default()),
             playlists: Ok(LibrarySection {
                 rows: vec![
                     Row {
@@ -8778,7 +8780,7 @@ mod tests {
         app.handle(Event::LibraryMoreLoaded {
             attempt: 1,
             request: failed_more_req,
-            playlists: true,
+            kind: crate::backend::LibraryKind::Playlists,
             result: Err("Could not load your library right now. Try again.".into()),
         });
         let err_out = draw(&mut app, vec![]);
@@ -8806,7 +8808,7 @@ mod tests {
         app.handle(Event::LibraryMoreLoaded {
             attempt: 1,
             request: more_lib_req,
-            playlists: true,
+            kind: crate::backend::LibraryKind::Playlists,
             result: Ok(LibrarySection {
                 rows: vec![
                     Row {
