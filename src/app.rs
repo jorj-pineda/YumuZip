@@ -2163,6 +2163,7 @@ impl App {
         for command in self.media.poll() {
             self.media_command(ui.ctx(), command);
         }
+        self.zoom_keys(ui.ctx());
         // Replay any focused Search text captured after a click on the previous
         // frame. When the previous frame also carried leaving actions after
         // that text (e.g. `[click, Cmd+2, text, Cmd+1]`), flush the carried
@@ -2691,26 +2692,39 @@ impl App {
         }
     }
 
-    /// Hands egui a zoom chosen in Settings, and keeps one chosen with
-    /// egui's own Cmd+Plus, Cmd+Minus and Cmd+0 within range and saved.
-    /// Only a comparison on most frames, so idle CPU is unchanged.
+    /// Steps the zoom on Cmd+Plus (or Cmd+=), Cmd+Minus and Cmd+0. egui's
+    /// own handler is turned off: it runs after the frame, so it would draw
+    /// one frame past the limits and could step from 100% before the saved
+    /// zoom is applied. Here each press starts from the saved zoom and is
+    /// clamped before any frame draws at it.
+    fn zoom_keys(&mut self, ctx: &egui::Context) {
+        use egui::gui_zoom::kb_shortcuts as keys;
+        if ctx.options(|o| o.zoom_with_keyboard) {
+            ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        }
+        let mut zoom = self.zoom;
+        ctx.input_mut(|i| {
+            if i.consume_shortcut(&keys::ZOOM_RESET) {
+                zoom = 1.0;
+            }
+            while i.consume_shortcut(&keys::ZOOM_IN) || i.consume_shortcut(&keys::ZOOM_IN_SECONDARY)
+            {
+                zoom += 0.1;
+            }
+            while i.consume_shortcut(&keys::ZOOM_OUT) {
+                zoom -= 0.1;
+            }
+        });
+        if zoom != self.zoom {
+            self.apply(Action::SetZoom(zoom));
+        }
+    }
+
+    /// Hands egui a zoom chosen in Settings, with the keyboard, or loaded at
+    /// start. Nothing to do on most frames, so idle CPU is unchanged.
     fn sync_zoom(&mut self, ctx: &egui::Context) {
         if let Some(zoom) = self.zoom_pending.take() {
             ctx.set_zoom_factor(zoom);
-            return;
-        }
-        let now = ctx.zoom_factor();
-        if (now - self.zoom).abs() < 0.001 {
-            return;
-        }
-        let kept = crate::settings::clamp_zoom(now);
-        if (kept - now).abs() >= 0.001 {
-            ctx.set_zoom_factor(kept);
-        }
-        if (kept - self.zoom).abs() >= 0.001 {
-            self.zoom = kept;
-            self.volume_dirty = false;
-            self.backend.save_settings(self.current_settings());
         }
     }
 
@@ -4697,34 +4711,64 @@ mod tests {
     #[test]
     fn zoom_from_settings_or_keyboard_stays_in_range_and_is_saved() {
         let ctx = egui::Context::default();
-        let mut app = App::new(Backend::offline("offline"));
-        let frame = |app: &mut App| {
+        let frame_with = |app: &mut App, events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
                     egui::vec2(900.0, 600.0),
                 )),
+                events,
                 ..Default::default()
             };
-            ctx.run_ui(input, |ui| app.draw_frame(ui))
-                .textures_delta
-                .clear();
+            let mut drawn_at = 0.0;
+            ctx.run_ui(input, |ui| {
+                drawn_at = ui.ctx().zoom_factor();
+                app.draw_frame(ui);
+            })
+            .textures_delta
+            .clear();
+            drawn_at
         };
-        app.apply(Action::SetZoom(1.3));
-        assert_eq!(app.zoom, 1.3);
-        assert_eq!(app.current_settings().zoom, 1.3, "saved");
-        frame(&mut app);
-        frame(&mut app);
-        assert_eq!(ctx.zoom_factor(), 1.3, "the window draws at it");
+        let key = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
 
-        // Cmd+Plus past the limit (egui's own shortcut) is held at 200%.
-        ctx.set_zoom_factor(3.0);
-        frame(&mut app);
-        frame(&mut app);
-        frame(&mut app);
+        // A saved 150%, with Cmd+Plus pressed on the very first frame,
+        // steps from 150%, not from egui's 100%.
+        let settings = Settings {
+            zoom: 1.5,
+            ..Settings::default()
+        };
+        let mut app = App::with_settings(
+            Backend::offline("offline"),
+            PlayerController::noop(settings.effective_volume()),
+            settings,
+        );
+        frame_with(&mut app, vec![key(egui::Key::Plus)]);
+        assert_eq!(app.zoom, 1.6);
+        assert_eq!(app.current_settings().zoom, 1.6, "saved");
+        assert_eq!(frame_with(&mut app, vec![]), 1.6, "the window draws at it");
+
+        // Held Cmd+Plus never draws a frame past 200%.
+        for _ in 0..6 {
+            let drawn = frame_with(&mut app, vec![key(egui::Key::Equals)]);
+            assert!(drawn <= crate::settings::ZOOM_MAX, "drew at {drawn}");
+        }
         assert_eq!(app.zoom, crate::settings::ZOOM_MAX);
-        assert_eq!(ctx.zoom_factor(), crate::settings::ZOOM_MAX);
-        assert_eq!(app.current_settings().zoom, crate::settings::ZOOM_MAX);
+        assert_eq!(frame_with(&mut app, vec![]), crate::settings::ZOOM_MAX);
+
+        // Cmd+0 resets; Cmd+Minus never draws below 50%.
+        frame_with(&mut app, vec![key(egui::Key::Num0)]);
+        assert_eq!(app.zoom, 1.0);
+        for _ in 0..8 {
+            let drawn = frame_with(&mut app, vec![key(egui::Key::Minus)]);
+            assert!(drawn >= crate::settings::ZOOM_MIN, "drew at {drawn}");
+        }
+        assert_eq!(app.zoom, crate::settings::ZOOM_MIN);
 
         app.apply(Action::SetZoom(0.1));
         assert_eq!(
