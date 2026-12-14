@@ -182,9 +182,15 @@ impl PlaybackState {
                 return;
             }
             self.unshuffled_order = Some(self.queue.iter().map(|item| item.uid).collect());
-            self.play_next_uids.clear();
             if let Some(cur) = self.index {
-                let start = cur + 1;
+                let mut start = cur + 1;
+                // Keep pending Play Next entries at the front of Up Next when
+                // enabling shuffle, and shuffle the remaining tracks after them.
+                while start < self.queue.len()
+                    && self.play_next_uids.contains(&self.queue[start].uid)
+                {
+                    start += 1;
+                }
                 if start + 1 < self.queue.len() {
                     shuffle_slice(&mut self.queue[start..]);
                 }

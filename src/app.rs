@@ -1313,9 +1313,7 @@ impl App {
                     && cur < self.playback.queue.len()
                 {
                     let insert_at = cur + 1;
-                    if self.playback.shuffle {
-                        self.playback.play_next_uids.insert(item.uid);
-                    }
+                    self.playback.play_next_uids.insert(item.uid);
                     self.playback.queue.insert(insert_at, item);
                     if self.playback.status == PlayStatus::Stopped {
                         // Queue had finished/stopped: start playing the newly
@@ -11121,5 +11119,19 @@ mod tests {
             "current track stays at end with empty Up Next"
         );
         assert_eq!(app.playback.queue.len(), 2);
+
+        // Play Next added BEFORE enabling shuffle stays immediately after the
+        // current track when shuffle is turned on.
+        app.apply(Action::PlayQueue {
+            tracks: (0..8).map(|i| track(&format!("s{i}"))).collect(),
+            start_index: 0,
+            from: None,
+        });
+        assert!(!app.playback.shuffle);
+        app.apply(Action::PlayNext(track("PN")));
+        app.apply(Action::ToggleShuffle);
+        assert!(app.playback.shuffle);
+        assert_eq!(app.playback.queue[0].track.id, "s0");
+        assert_eq!(app.playback.queue[1].track.id, "PN");
     }
 }
