@@ -41,9 +41,12 @@ const RESTART_LOCK: &str = "restart.lock";
 /// fails, so no other running copy tidies or updates meanwhile.
 const UPDATE_LOCK: &str = "update.lock";
 
-/// Left in staging when the previous macOS bundle could not be moved out of
-/// it, so neither a retry nor a later start deletes the only working copy.
-const KEPT_MARKER: &str = "previous-version-kept";
+/// Set when a failed macOS update could not move the previous bundle out of
+/// staging. This process then keeps [`UPDATE_LOCK`] until it quits and
+/// refuses another download, so nothing deletes the only working copy; a
+/// later start of the installed version may tidy it, having started.
+static PREVIOUS_IN_STAGING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// This process's hold on [`UPDATE_LOCK`], once it has it.
 static UPDATE_LOCK_HELD: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
@@ -203,14 +206,14 @@ pub async fn prepare(
     let staging = target
         .staging()
         .ok_or("YumuZip could not tell which folder it is in.")?;
-    take_update_lock()?;
-    if staging.join(KEPT_MARKER).exists() {
-        release_update_lock();
+    if PREVIOUS_IN_STAGING.load(std::sync::atomic::Ordering::SeqCst) {
         return Err(format!(
-            "The previous version of YumuZip is still in {}. Move it out, then try again.",
+            "The previous version of YumuZip is still in {}. Move it somewhere safe and \
+             restart YumuZip before updating again.",
             staging.display()
         ));
     }
+    take_update_lock()?;
     let _ = std::fs::remove_dir_all(&staging);
     if std::fs::create_dir_all(&staging).is_err() {
         release_update_lock();
@@ -326,7 +329,7 @@ fn verify(new: &Path) -> Result<(), String> {
 /// its old copy is.
 pub fn apply(staged: &Staged) -> Result<(), String> {
     let result = apply_and_relaunch(staged);
-    if result.is_err() {
+    if result.is_err() && !PREVIOUS_IN_STAGING.load(std::sync::atomic::Ordering::SeqCst) {
         release_update_lock();
     }
     result
@@ -352,9 +355,7 @@ fn apply_and_relaunch(staged: &Staged) -> Result<(), String> {
                     .filter_map(|n| unused_backup(target, n))
                     .find(|path| std::fs::rename(&staged.new, path).is_ok())
                     .unwrap_or_else(|| {
-                        if let Some(staging) = target.staging() {
-                            let _ = std::fs::write(staging.join(KEPT_MARKER), "");
-                        }
+                        PREVIOUS_IN_STAGING.store(true, std::sync::atomic::Ordering::SeqCst);
                         staged.new.clone()
                     });
                 return Err(format!(
@@ -512,8 +513,10 @@ pub fn wait_for_previous() {
 /// Removes what an update of this app left behind, once this new version
 /// has started: an unfinished download, the old bundle (macOS, in staging)
 /// or the old program (Windows and Linux). A macOS bundle that could not be
-/// put back stays at its backup path for the user. Skipped while any update
-/// is under way, in this process or another.
+/// put back stays at its backup path for the user. Called only once the
+/// installed version has drawn a frame, so the copy it removes is no longer
+/// needed. Skipped while any update is under way, or kept from cleanup, in
+/// this process or another.
 pub fn tidy() {
     if let Some(target) = target() {
         tidy_target(&target);
@@ -533,9 +536,7 @@ fn tidy_target(target: &Target) {
     if lock.try_lock().is_err() {
         return;
     }
-    if let Some(staging) = target.staging()
-        && !staging.join(KEPT_MARKER).exists()
-    {
+    if let Some(staging) = target.staging() {
         let _ = std::fs::remove_dir_all(staging);
     }
     if let (Target::Program(_), Some(backup)) = (target, target.backup()) {
@@ -656,18 +657,6 @@ mod tests {
             unused_backup(&target, 2),
             Some(dir.join(".YumuZip.app.old-2"))
         );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn tidying_keeps_a_previous_version_left_in_staging() {
-        let dir = scratch("kept");
-        let target = Target::Bundle(dir.join("YumuZip.app"));
-        let staging = target.staging().unwrap();
-        std::fs::create_dir_all(staging.join("unpacked/YumuZip.app")).unwrap();
-        std::fs::write(staging.join(KEPT_MARKER), "").unwrap();
-        tidy_target(&target);
-        assert!(staging.join("unpacked/YumuZip.app").exists());
     }
 
     #[test]
