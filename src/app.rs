@@ -169,6 +169,14 @@ pub struct App {
     theme: ThemeMode,
     palette: Palette,
     theme_dirty: bool,
+    /// How large the interface is drawn (1.0 = 100%), as saved.
+    zoom: f32,
+    /// A zoom chosen in Settings or loaded at start, for the next frame to
+    /// give egui.
+    zoom_pending: Option<f32>,
+    /// The zoom egui drew the last frame at. The window size eframe reports
+    /// at the start of a frame was measured at it, before a new zoom applies.
+    measured_zoom: f32,
     /// Whether a radio of the last song carries on when the queue ends.
     autoplay: bool,
     /// How Autoplay and Start radio pick follow-up songs.
@@ -182,7 +190,8 @@ pub struct App {
     close_requested: bool,
     /// Whether the window is the mini player.
     mini: bool,
-    /// The full window's size when it became the mini player, to go back to.
+    /// The full window's size when it became the mini player, to go back to,
+    /// in points at 100% zoom.
     full_size: Option<egui::Vec2>,
     /// Whether the full window was maximized or fullscreen, to go back to.
     full_maximized: bool,
@@ -282,6 +291,7 @@ impl App {
             repeat: self.playback.repeat,
             radio_mode: self.radio_mode,
             update_channel: self.update_channel,
+            zoom: self.zoom,
         }
     }
 
@@ -294,6 +304,9 @@ impl App {
             theme,
             palette: theme.palette(),
             theme_dirty: false,
+            zoom: settings.zoom,
+            zoom_pending: (settings.zoom != 1.0).then_some(settings.zoom),
+            measured_zoom: 1.0,
             autoplay: settings.autoplay,
             radio_mode: settings.radio_mode,
             autoplay_request: None,
@@ -1432,6 +1445,15 @@ impl App {
                     self.sync_player_next();
                 }
             }
+            Action::SetZoom(zoom) => {
+                let zoom = crate::settings::clamp_zoom(zoom);
+                if zoom != self.zoom {
+                    self.zoom = zoom;
+                    self.zoom_pending = Some(zoom);
+                    self.volume_dirty = false;
+                    self.backend.save_settings(self.current_settings());
+                }
+            }
             Action::SetTheme(theme) => {
                 self.theme = theme;
                 self.palette = self.theme.palette();
@@ -2146,6 +2168,7 @@ impl App {
         for command in self.media.poll() {
             self.media_command(ui.ctx(), command);
         }
+        self.zoom_keys(ui.ctx());
         // Replay any focused Search text captured after a click on the previous
         // frame. When the previous frame also carried leaving actions after
         // that text (e.g. `[click, Cmd+2, text, Cmd+1]`), flush the carried
@@ -2429,6 +2452,7 @@ impl App {
                             shuffle: self.playback.shuffle,
                             radio_mode: self.radio_mode,
                             update_channel: self.update_channel,
+                            zoom: self.zoom,
                             update: &self.update,
                             auth: &self.auth,
                             palette: &self.palette,
@@ -2596,6 +2620,7 @@ impl App {
         if std::mem::take(&mut self.theme_dirty) {
             theme::apply_mode(ui.ctx(), self.theme);
         }
+        self.sync_zoom(ui.ctx());
         if had_actions {
             ui.ctx().request_repaint();
         }
@@ -2628,12 +2653,20 @@ impl App {
         // A focused toggle button gives its focus to the one replacing it.
         ui::mini::pass_toggle_focus(ctx, !self.mini);
         if self.mini {
+            let measured_zoom = self.measured_zoom;
+            let zoom_now = ctx.zoom_factor();
             let (size, maximized, fullscreen) = ctx.input(|i| {
                 let v = i.viewport();
                 (
-                    // Wayland gives no inner rect; the drawing area has the
-                    // same size.
-                    Some(v.inner_rect.map_or(i.viewport_rect().size(), |r| r.size())),
+                    // Kept as at 100% zoom, so a zoom changed in the mini
+                    // player restores the same window on screen. Wayland
+                    // gives no inner rect; the drawing area has the same size.
+                    Some(
+                        v.inner_rect
+                            .map_or(i.viewport_rect().size() * zoom_now, |r| {
+                                r.size() * measured_zoom
+                            }),
+                    ),
                     v.maximized.unwrap_or(false),
                     v.fullscreen.unwrap_or(false),
                 )
@@ -2656,6 +2689,7 @@ impl App {
             let size = self
                 .full_size
                 .take()
+                .map(|s| s / ctx.zoom_factor())
                 .unwrap_or(egui::vec2(FULL_SIZE[0], FULL_SIZE[1]))
                 .max(egui::vec2(FULL_MIN_SIZE[0], FULL_MIN_SIZE[1]));
             ctx.send_viewport_cmd(Cmd::InnerSize(size));
@@ -2670,6 +2704,67 @@ impl App {
                 ctx.send_viewport_cmd(Cmd::Fullscreen(true));
             }
         }
+    }
+
+    /// Steps the zoom on Cmd+Plus (or Cmd+=), Cmd+Minus and Cmd+0. egui's
+    /// own handler is turned off: it runs after the frame, so it would draw
+    /// one frame past the limits and could step from 100% before the saved
+    /// zoom is applied. Here each press starts from the saved zoom and is
+    /// clamped before any frame draws at it.
+    fn zoom_keys(&mut self, ctx: &egui::Context) {
+        use egui::gui_zoom::kb_shortcuts as keys;
+        if ctx.options(|o| o.zoom_with_keyboard) {
+            ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        }
+        // Each press in order, clamped as it goes, so two presses in one
+        // frame count twice and Plus then Minus at 200% ends at 190%.
+        let steps = [
+            (keys::ZOOM_RESET, None),
+            (keys::ZOOM_IN, Some(0.1)),
+            (keys::ZOOM_IN_SECONDARY, Some(0.1)),
+            (keys::ZOOM_OUT, Some(-0.1)),
+        ];
+        let mut zoom = self.zoom;
+        ctx.input_mut(|i| {
+            i.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                let Some((_, step)) = steps.iter().find(|(shortcut, _)| {
+                    *key == shortcut.logical_key && modifiers.matches_logically(shortcut.modifiers)
+                }) else {
+                    return true;
+                };
+                zoom = match step {
+                    Some(step) => crate::settings::clamp_zoom(zoom + step),
+                    None => 1.0,
+                };
+                false
+            });
+        });
+        if zoom != self.zoom {
+            self.apply(Action::SetZoom(zoom));
+        }
+    }
+
+    /// Hands egui a zoom chosen in Settings, with the keyboard, or loaded at
+    /// start. Nothing to do on most frames, so idle CPU is unchanged.
+    /// The mini player's window is sized in points, so it is resized again
+    /// on the next frame, once egui draws at the new zoom.
+    fn sync_zoom(&mut self, ctx: &egui::Context) {
+        if let Some(zoom) = self.zoom_pending.take() {
+            ctx.set_zoom_factor(zoom);
+            if self.window_mini {
+                self.mini_resize_pending = Some(Instant::now());
+            }
+        }
+        self.measured_zoom = ctx.zoom_factor();
     }
 
     /// Gives the window the mini player's size once it is neither maximized
@@ -4653,6 +4748,143 @@ mod tests {
     }
 
     #[test]
+    fn zoom_from_settings_or_keyboard_stays_in_range_and_is_saved() {
+        let ctx = egui::Context::default();
+        let frame_with = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut drawn_at = 0.0;
+            ctx.run_ui(input, |ui| {
+                drawn_at = ui.ctx().zoom_factor();
+                app.draw_frame(ui);
+            })
+            .textures_delta
+            .clear();
+            drawn_at
+        };
+        let key = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+
+        // A saved 150%, with Cmd+Plus pressed on the very first frame,
+        // steps from 150%, not from egui's 100%.
+        let settings = Settings {
+            zoom: 1.5,
+            ..Settings::default()
+        };
+        let mut app = App::with_settings(
+            Backend::offline("offline"),
+            PlayerController::noop(settings.effective_volume()),
+            settings,
+        );
+        frame_with(&mut app, vec![key(egui::Key::Plus)]);
+        assert_eq!(app.zoom, 1.6);
+        assert_eq!(app.current_settings().zoom, 1.6, "saved");
+        assert_eq!(frame_with(&mut app, vec![]), 1.6, "the window draws at it");
+
+        // Held Cmd+Plus never draws a frame past 200%.
+        for _ in 0..6 {
+            let drawn = frame_with(&mut app, vec![key(egui::Key::Equals)]);
+            assert!(drawn <= crate::settings::ZOOM_MAX, "drew at {drawn}");
+        }
+        assert_eq!(app.zoom, crate::settings::ZOOM_MAX);
+        assert_eq!(frame_with(&mut app, vec![]), crate::settings::ZOOM_MAX);
+
+        // Cmd+0 resets; Cmd+Minus never draws below 50%.
+        frame_with(&mut app, vec![key(egui::Key::Num0)]);
+        assert_eq!(app.zoom, 1.0);
+        for _ in 0..8 {
+            let drawn = frame_with(&mut app, vec![key(egui::Key::Minus)]);
+            assert!(drawn >= crate::settings::ZOOM_MIN, "drew at {drawn}");
+        }
+        assert_eq!(app.zoom, crate::settings::ZOOM_MIN);
+
+        // Presses arriving in one frame each count, in order.
+        frame_with(&mut app, vec![key(egui::Key::Plus), key(egui::Key::Plus)]);
+        assert_eq!(app.zoom, 0.7);
+        app.apply(Action::SetZoom(2.0));
+        frame_with(&mut app, vec![key(egui::Key::Plus), key(egui::Key::Minus)]);
+        assert_eq!(app.zoom, 1.9);
+
+        // In the mini player, a new zoom sizes the window again.
+        app.apply(Action::ToggleMiniPlayer);
+        frame_with(&mut app, vec![]);
+        frame_with(&mut app, vec![]);
+        app.mini_resize_pending = None;
+        frame_with(&mut app, vec![key(egui::Key::Minus)]);
+        assert!(app.mini_resize_pending.is_some(), "mini window resized");
+
+        // Leaving the mini player after a zoom change restores the window
+        // that was left, not one scaled by the new zoom.
+        app.full_size = Some(egui::vec2(1100.0, 700.0) * 1.8);
+        app.apply(Action::SetZoom(1.0));
+        frame_with(&mut app, vec![]);
+        app.apply(Action::ToggleMiniPlayer);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+        output.textures_delta.clear();
+        let asked = output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                egui::ViewportCommand::InnerSize(size) => Some(*size),
+                _ => None,
+            });
+        assert_eq!(asked, Some(egui::vec2(1980.0, 1260.0)));
+
+        // Entering the mini player on the frame a new zoom takes effect keeps
+        // the size eframe measured at the old zoom.
+        let mut app = App::new(Backend::offline("offline"));
+        frame_with(&mut app, vec![key(egui::Key::Plus)]);
+        app.apply(Action::ToggleMiniPlayer);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .inner_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1100.0, 700.0),
+        ));
+        ctx.run_ui(input, |ui| {
+            assert_eq!(ui.ctx().zoom_factor(), 1.1, "the new zoom is in effect");
+            app.draw_frame(ui);
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(app.full_size, Some(egui::vec2(1100.0, 700.0)));
+
+        app.apply(Action::SetZoom(0.1));
+        assert_eq!(
+            app.zoom,
+            crate::settings::ZOOM_MIN,
+            "Settings can't go below"
+        );
+    }
+
+    #[test]
     fn match_system_follows_the_operating_system_as_it_changes() {
         let ctx = egui::Context::default();
         let mut app = App::new(Backend::offline("offline"));
@@ -4717,7 +4949,13 @@ mod tests {
                 let bounds = tree
                     .nodes
                     .iter()
-                    .find(|(_, node)| node.label() == Some(label))
+                    .find(|(_, node)| {
+                        if label == "Theme menu" {
+                            node.role() == egui::accesskit::Role::ComboBox
+                        } else {
+                            node.label() == Some(label)
+                        }
+                    })
                     .and_then(|(_, node)| node.bounds())
                     .unwrap_or_else(|| panic!("{label:?} button is shown"));
                 let at = egui::pos2(
@@ -4741,6 +4979,8 @@ mod tests {
         // Dark -> Light while OS reports Dark.
         // The toggle is in the Settings menu.
         click_button(&mut app, "Settings", egui::Theme::Dark);
+        // Open the theme menu, then choose.
+        click_button(&mut app, "Theme menu", egui::Theme::Dark);
         let clicked_to_light = click_button(&mut app, "Light theme", egui::Theme::Dark);
         assert_eq!(app.theme, ThemeMode::Light);
         assert_eq!(
@@ -4761,6 +5001,7 @@ mod tests {
 
         // Light -> Dark while OS reports Light.
         click_button(&mut app, "Settings", egui::Theme::Light);
+        click_button(&mut app, "Theme menu", egui::Theme::Light);
         let clicked_to_dark = click_button(&mut app, "Dark theme", egui::Theme::Light);
         assert_eq!(app.theme, ThemeMode::Dark);
         assert_eq!(
@@ -4778,6 +5019,42 @@ mod tests {
         assert!(ctx.global_style().visuals.dark_mode);
         assert!(has_fill(&dark_frame, Palette::dark().panel));
         assert!(has_fill(&dark_frame, Palette::dark().window));
+    }
+
+    #[test]
+    fn the_theme_menu_keeps_its_id_when_its_row_stacks() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(Backend::offline("offline"));
+        app.apply(Action::Open(Page::Settings));
+        let menu_at = |app: &mut App, width: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.expect("accesskit");
+            let (id, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == egui::accesskit::Role::ComboBox)
+                .expect("theme menu shown");
+            (
+                *id,
+                node.bounds().expect("placed").x1 - node.bounds().unwrap().x0,
+            )
+        };
+        menu_at(&mut app, 1300.0);
+        let (wide, _) = menu_at(&mut app, 1300.0);
+        app.apply(Action::ToggleQueue);
+        menu_at(&mut app, 760.0);
+        let (narrow, width) = menu_at(&mut app, 760.0);
+        assert!(width <= 200.5, "stacked at its own width, got {width}");
+        assert_eq!(wide, narrow, "focus follows the menu across layouts");
     }
 
     #[test]
@@ -4849,9 +5126,38 @@ mod tests {
         draw(&mut app, key_tap(egui::Key::Enter));
         let tree = draw(&mut app, vec![]);
         assert_eq!(app.page, Page::Settings);
-        let (graphite, _) = node(&tree, "Graphite theme").expect("theme choices shown on Settings");
         assert!(node(&tree, "Stable").is_some());
         assert!(node(&tree, "Nightly").is_some());
+
+        // Focus the theme menu and press Enter to open it.
+        let (menu, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::ComboBox)
+            .map(|(id, n)| (*id, n.clone()))
+            .expect("theme menu shown on Settings");
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .find(|(id, _)| *id == menu)
+                .and_then(|(_, n)| n.label()),
+            Some("Theme"),
+            "named for screen readers"
+        );
+        draw(
+            &mut app,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Focus,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: menu,
+                    data: None,
+                },
+            )],
+        );
+        draw(&mut app, key_tap(egui::Key::Enter));
+        let tree = draw(&mut app, vec![]);
+        let (graphite, _) = node(&tree, "Graphite theme").expect("theme choices in the open menu");
 
         // Focus Graphite theme and press Enter: applies the theme.
         draw(
@@ -7928,6 +8234,7 @@ mod tests {
             repeat: RepeatMode::Off,
             radio_mode: RadioMode::SimilarArtists,
             update_channel: UpdateChannel::Stable,
+            zoom: 1.0,
         };
         let mut app = App::with_settings(
             Backend::offline_with_settings_path("offline", settings_path.clone()),
@@ -10597,6 +10904,7 @@ mod tests {
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,
+                        zoom: 1.0,
                         update,
                         auth: &auth,
                         palette: &palette,
@@ -10769,6 +11077,7 @@ mod tests {
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,
+                        zoom: 1.0,
                         update,
                         auth: &auth,
                         palette: &palette,

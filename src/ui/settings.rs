@@ -9,7 +9,7 @@ use eframe::egui::{self, CornerRadius, RichText, Stroke};
 use super::Action;
 use super::auth::{Auth, AuthStatus};
 use crate::backend::PremiumStatus;
-use crate::settings::{RadioMode, UpdateChannel};
+use crate::settings::{RadioMode, UpdateChannel, ZOOM_MAX, ZOOM_MIN};
 use crate::theme::{Palette, ThemeMode};
 use crate::update::{BUILD_COMMIT, CURRENT_VERSION, UpdateStatus, short_commit};
 
@@ -26,6 +26,8 @@ pub struct SettingsView<'a> {
     pub shuffle: bool,
     pub radio_mode: RadioMode,
     pub update_channel: UpdateChannel,
+    /// Interface zoom, 1.0 being 100%.
+    pub zoom: f32,
     pub update: &'a UpdateStatus,
     pub auth: &'a Auth,
     pub palette: &'a Palette,
@@ -42,25 +44,80 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
 
             // 1. Appearance
             section_card(ui, palette, "Appearance", |ui| {
-                ui.label(RichText::new("Theme").strong());
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    for choice in ThemeMode::ALL {
-                        let active = choice == view.theme;
-                        let label = if active {
-                            RichText::new(choice.label()).color(palette.on_accent)
-                        } else {
-                            RichText::new(choice.label()).color(palette.text)
-                        };
-                        let btn = scroll_if_focused(ui.add(
-                            egui::Button::selectable(active, label)
-                                .min_size(egui::vec2(0.0, 28.0)),
-                        ));
-                        if super::clicked(&btn) && choice != view.theme {
-                            actions.push(Action::SetTheme(choice));
+                setting_row(
+                    ui,
+                    "Theme",
+                    "Match system follows your computer's light or dark appearance.",
+                    THEME_MENU_WIDTH,
+                    |ui| {
+                        let combo = egui::ComboBox::from_id_salt("settings_theme")
+                            .selected_text(view.theme.label())
+                            .width(THEME_MENU_WIDTH)
+                            .show_ui(ui, |ui| {
+                                for choice in ThemeMode::ALL {
+                                    let item =
+                                        ui.selectable_label(choice == view.theme, choice.label());
+                                    if super::clicked(&item) && choice != view.theme {
+                                        actions.push(Action::SetTheme(choice));
+                                    }
+                                }
+                            });
+                        // Named for screen readers, which otherwise hear
+                        // only the current theme.
+                        combo.response.widget_info(|| {
+                            let mut info = egui::WidgetInfo::labeled(
+                                egui::WidgetType::ComboBox,
+                                true,
+                                "Theme",
+                            );
+                            info.current_text_value = Some(view.theme.label().to_owned());
+                            info
+                        });
+                        scroll_if_focused(combo.response);
+                    },
+                );
+                ui.add_space(8.0);
+                setting_row(
+                    ui,
+                    "Color from album art",
+                    "Use the current cover's color on pages and the player bar.",
+                    90.0,
+                    |ui| {
+                        ui.label(RichText::new("Coming soon").weak());
+                    },
+                );
+                ui.add_space(8.0);
+                let shortcut = if cfg!(target_os = "macos") {
+                    "Cmd"
+                } else {
+                    "Ctrl"
+                };
+                setting_row(
+                    ui,
+                    "Interface zoom",
+                    &format!(
+                        "{shortcut}+Plus and {shortcut}+Minus work anywhere; {shortcut}+0 resets."
+                    ),
+                    ZOOM_CONTROLS_WIDTH,
+                    |ui| {
+                        // Right to left: the + button comes first.
+                        let bigger = ui.add_enabled(
+                            view.zoom < ZOOM_MAX - 0.001,
+                            egui::Button::new("+").min_size(egui::vec2(28.0, 28.0)),
+                        );
+                        if super::clicked(&scroll_if_focused(bigger.on_hover_text("Zoom in"))) {
+                            actions.push(Action::SetZoom(view.zoom + 0.1));
                         }
-                    }
-                });
+                        ui.label(format!("{:.0}%", view.zoom * 100.0));
+                        let smaller = ui.add_enabled(
+                            view.zoom > ZOOM_MIN + 0.001,
+                            egui::Button::new("-").min_size(egui::vec2(28.0, 28.0)),
+                        );
+                        if super::clicked(&scroll_if_focused(smaller.on_hover_text("Zoom out"))) {
+                            actions.push(Action::SetZoom(view.zoom - 0.1));
+                        }
+                    },
+                );
                 ui.add_space(10.0);
                 coming_soon_row(
                     ui,
@@ -372,6 +429,53 @@ fn scroll_if_focused(response: egui::Response) -> egui::Response {
         response.scroll_to_me(None);
     }
     response
+}
+
+/// The theme menu's width, and the room set aside for it.
+const THEME_MENU_WIDTH: f32 = 200.0;
+/// Room for the zoom row's -, percentage and + controls.
+const ZOOM_CONTROLS_WIDTH: f32 = 120.0;
+
+/// One setting: its name and description on the left, its control on the
+/// right. The control's width is set aside first, so the description wraps
+/// instead of pushing it out of the pane; a pane too narrow for both puts
+/// the control under the text.
+fn setting_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    description: &str,
+    control_width: f32,
+    control: impl FnOnce(&mut egui::Ui),
+) {
+    const MIN_TEXT: f32 = 140.0;
+    let text = |ui: &mut egui::Ui| {
+        ui.add(egui::Label::new(RichText::new(title).strong()).wrap());
+        ui.add(egui::Label::new(RichText::new(description).weak().small()).wrap());
+    };
+    // The same id in both layouts, so a focused control keeps its focus
+    // when the window is resized across the threshold.
+    let control_id = ui.id().with(("setting_control", title));
+    let control = |ui: &mut egui::Ui| {
+        ui.scope_builder(egui::UiBuilder::new().id(control_id), control);
+    };
+    let gap = ui.spacing().item_spacing.x * 2.0;
+    let text_width = ui.available_width() - control_width - gap;
+    if text_width < MIN_TEXT {
+        text(ui);
+        ui.allocate_ui_with_layout(
+            egui::vec2(control_width, 0.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            control,
+        );
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(text_width);
+            text(ui);
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+    });
 }
 
 fn section_card(

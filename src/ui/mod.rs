@@ -275,6 +275,8 @@ pub enum Action {
     ClearUpNext,
     /// Switch to a theme from the Settings menu.
     SetTheme(crate::theme::ThemeMode),
+    /// Draw the interface at this zoom (1.0 = 100%).
+    SetZoom(f32),
     /// Close the app window (Cmd/Ctrl+W or Cmd/Ctrl+Q).
     CloseWindow,
     /// Fetch and decode a visible cover thumbnail off the UI thread.
