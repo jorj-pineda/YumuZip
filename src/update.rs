@@ -7,15 +7,28 @@
 
 use std::time::Duration;
 
+use crate::settings::UpdateChannel;
+
 /// The running app's version, from `Cargo.toml`.
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Short git commit SHA embedded at build time (when built from git or CI).
+pub const BUILD_COMMIT: Option<&str> = option_env!("YUMUZIP_GIT_SHA");
 
 /// GitHub API endpoint returning the latest published, non-draft,
 /// non-prerelease release of YumuZip.
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/jorj-pineda/YumuZip/releases/latest";
 
+/// GitHub API endpoint returning the rolling Nightly prerelease.
+const NIGHTLY_RELEASE_API: &str =
+    "https://api.github.com/repos/jorj-pineda/YumuZip/releases/tags/nightly";
+
 /// Canonical fallback URL when the API omits or alters `html_url`.
 pub const LATEST_RELEASE_PAGE: &str = "https://github.com/jorj-pineda/YumuZip/releases/latest";
+
+/// Canonical URL for the rolling Nightly prerelease page.
+pub const NIGHTLY_RELEASE_PAGE: &str =
+    "https://github.com/jorj-pineda/YumuZip/releases/tag/nightly";
 
 /// Allowed prefix for release tag URLs opened from the UI.
 const RELEASE_TAG_PREFIX: &str = "https://github.com/jorj-pineda/YumuZip/releases/tag/";
@@ -23,13 +36,25 @@ const RELEASE_TAG_PREFIX: &str = "https://github.com/jorj-pineda/YumuZip/release
 /// Maximum API response body size read into memory (512 KiB).
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
-/// A newer stable release found on GitHub.
+/// A newer release found on GitHub.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
-    /// Canonical `MAJOR.MINOR.PATCH` version without a leading `v`.
+    /// Canonical `MAJOR.MINOR.PATCH` version without a leading `v`, or a
+    /// nightly label such as `nightly (abc1234)`.
     pub version: String,
     /// Validated GitHub release page URL.
     pub url: String,
+}
+
+impl Release {
+    /// Label used on the "Update to …" buttons.
+    pub fn button_label(&self) -> String {
+        if self.version.starts_with("nightly") {
+            format!("Update to {}", self.version)
+        } else {
+            format!("Update to v{}", self.version)
+        }
+    }
 }
 
 /// Result of comparing GitHub's latest stable release with [`CURRENT_VERSION`].
@@ -116,10 +141,50 @@ pub fn evaluate_release_json(body: &[u8], current_version: &str) -> Result<Check
     }
 }
 
-/// Queries GitHub Releases for the latest stable version of YumuZip.
-pub async fn check_latest(client: &reqwest::Client) -> Result<CheckOutcome, String> {
+/// Evaluates a GitHub `/releases/tags/nightly` JSON payload against the
+/// running build's commit SHA (`current_commit`).
+pub fn evaluate_nightly_json(
+    body: &[u8],
+    current_commit: Option<&str>,
+) -> Result<CheckOutcome, String> {
+    let json: serde_json::Value =
+        serde_json::from_slice(body).map_err(|_| "Unexpected response from GitHub.".to_string())?;
+    if json["draft"].as_bool() == Some(true) {
+        return Ok(CheckOutcome::UpToDate);
+    }
+    let nightly_sha = json["target_commitish"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|s| s[..7].to_ascii_lowercase());
+
+    if let (Some(cur), Some(latest)) = (current_commit, nightly_sha.as_deref())
+        && cur.eq_ignore_ascii_case(latest)
+    {
+        return Ok(CheckOutcome::UpToDate);
+    }
+
+    let version = match nightly_sha {
+        Some(sha) => format!("nightly ({sha})"),
+        None => "nightly".to_string(),
+    };
+    Ok(CheckOutcome::Available(Release {
+        version,
+        url: NIGHTLY_RELEASE_PAGE.to_string(),
+    }))
+}
+
+/// Queries GitHub Releases for a newer version of YumuZip on `channel`.
+pub async fn check_latest(
+    client: &reqwest::Client,
+    channel: UpdateChannel,
+) -> Result<CheckOutcome, String> {
+    let endpoint = match channel {
+        UpdateChannel::Stable => LATEST_RELEASE_API,
+        UpdateChannel::Nightly => NIGHTLY_RELEASE_API,
+    };
     let mut response = client
-        .get(LATEST_RELEASE_API)
+        .get(endpoint)
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .timeout(Duration::from_secs(10))
@@ -151,7 +216,10 @@ pub async fn check_latest(client: &reqwest::Client) -> Result<CheckOutcome, Stri
         body.extend_from_slice(&chunk);
     }
 
-    evaluate_release_json(&body, CURRENT_VERSION)
+    match channel {
+        UpdateChannel::Stable => evaluate_release_json(&body, CURRENT_VERSION),
+        UpdateChannel::Nightly => evaluate_nightly_json(&body, BUILD_COMMIT),
+    }
 }
 
 #[cfg(test)]
@@ -288,5 +356,32 @@ mod tests {
     #[test]
     fn current_cargo_version_parses_as_stable() {
         assert!(parse_stable_version(CURRENT_VERSION).is_some());
+    }
+
+    #[test]
+    fn nightly_channel_compares_commit_sha_and_ignores_drafts() {
+        let json = br#"{
+            "tag_name": "nightly",
+            "target_commitish": "abcdef1234567890",
+            "html_url": "https://github.com/jorj-pineda/YumuZip/releases/tag/nightly",
+            "draft": false,
+            "prerelease": true
+        }"#;
+        assert_eq!(
+            evaluate_nightly_json(json, Some("1111111")),
+            Ok(CheckOutcome::Available(Release {
+                version: "nightly (abcdef1)".into(),
+                url: NIGHTLY_RELEASE_PAGE.into(),
+            }))
+        );
+        assert_eq!(
+            evaluate_nightly_json(json, Some("abcdef1")),
+            Ok(CheckOutcome::UpToDate)
+        );
+        let draft = br#"{"tag_name": "nightly", "target_commitish": "abcdef1", "draft": true}"#;
+        assert_eq!(
+            evaluate_nightly_json(draft, Some("1111111")),
+            Ok(CheckOutcome::UpToDate)
+        );
     }
 }

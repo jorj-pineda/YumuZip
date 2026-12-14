@@ -1,0 +1,200 @@
+name: Nightly
+
+on:
+  schedule:
+    # Daily at 06:00 UTC when main has new commits since the last nightly.
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Check for new commits on main
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.meta.outputs.should_build }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      full_sha: ${{ steps.meta.outputs.full_sha }}
+      build_date: ${{ steps.meta.outputs.build_date }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Compare main with existing nightly tag
+        id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          full_sha="$(git rev-parse HEAD)"
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          build_date="$(date -u +%Y-%m-%d)"
+          existing_sha="$(git ls-remote origin refs/tags/nightly | awk '{print $1}')"
+          if [[ "$EVENT" != "workflow_dispatch" && -n "$existing_sha" && "$existing_sha" == "$full_sha" ]]; then
+            echo "Nightly is already up to date with $short_sha; skipping build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Building nightly for $short_sha ($build_date)."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "short_sha=$short_sha" >> "$GITHUB_OUTPUT"
+          echo "full_sha=$full_sha" >> "$GITHUB_OUTPUT"
+          echo "build_date=$build_date" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    name: Build Windows nightly (x86_64)
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build release binary
+        env:
+          GITHUB_SHA: ${{ needs.prepare.outputs.full_sha }}
+        run: cargo build --release --locked
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          ./packaging/windows/package.ps1 `
+            -Version nightly `
+            -Binary target/release/yumuzip.exe `
+            -OutDir dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-windows
+          path: dist/YumuZip-nightly-windows-x86_64.zip
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS nightly (universal)
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install SVG rasterizer for .icns
+        run: brew install librsvg
+      - name: Build Apple Silicon binary
+        env:
+          GITHUB_SHA: ${{ needs.prepare.outputs.full_sha }}
+        run: cargo build --release --locked --target aarch64-apple-darwin
+      - name: Build Intel binary
+        env:
+          GITHUB_SHA: ${{ needs.prepare.outputs.full_sha }}
+        run: cargo build --release --locked --target x86_64-apple-darwin
+      - name: Package universal macOS DMG
+        run: |
+          bash packaging/macos/package.sh \
+            nightly \
+            target/aarch64-apple-darwin/release/yumuzip \
+            target/x86_64-apple-darwin/release/yumuzip \
+            dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-macos
+          path: dist/YumuZip-nightly-macos-universal.dmg
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux nightly (x86_64)
+    needs: prepare
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config cmake
+      - name: Build release binary
+        env:
+          GITHUB_SHA: ${{ needs.prepare.outputs.full_sha }}
+        run: cargo build --release --locked
+      - name: Package Linux tarball
+        run: |
+          bash packaging/linux/package.sh \
+            nightly \
+            target/release/yumuzip \
+            dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nightly-linux
+          path: dist/YumuZip-nightly-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish rolling Nightly prerelease
+    needs: [prepare, build-windows, build-macos, build-linux]
+    if: needs.prepare.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nightly-*
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          sha256sum YumuZip-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Update rolling nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
+          FULL_SHA: ${{ needs.prepare.outputs.full_sha }}
+          BUILD_DATE: ${{ needs.prepare.outputs.build_date }}
+        run: |
+          cat <<EOF > nightly-notes.md
+          ## YumuZip Nightly (${BUILD_DATE} · \`${SHORT_SHA}\`)
+
+          Automated nightly build from \`main\` commit \`${FULL_SHA}\`.
+          Expect rough edges; for tested releases, switch to the **Stable** channel in Settings.
+
+          ### Downloads
+
+          - **Windows (x86_64):** \`YumuZip-nightly-windows-x86_64.zip\`
+          - **macOS (Apple Silicon & Intel):** \`YumuZip-nightly-macos-universal.dmg\`
+          - **Linux (x86_64):** \`YumuZip-nightly-linux-x86_64.tar.gz\`
+          - **Checksums:** \`SHA256SUMS.txt\`
+
+          ### Unsigned build notes
+
+          - **macOS:** Ad-hoc signed. If Gatekeeper warns, open **System Settings → Privacy & Security** and click **Open Anyway**.
+          - **Windows:** Unsigned. If SmartScreen appears, click **More info → Run anyway**.
+          EOF
+          # Delete any prior nightly release and move the tag to the new commit.
+          gh release delete nightly --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create nightly dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$FULL_SHA" \
+            --prerelease \
+            --title "YumuZip Nightly (${BUILD_DATE} · ${SHORT_SHA})" \
+            --notes-file nightly-notes.md

@@ -11,7 +11,7 @@ use crate::backend::{
 };
 use crate::media_keys::{Command, MediaKeys, Snapshot, State as MediaState};
 use crate::player::{PlayerController, PlayerEvent};
-use crate::settings::{RadioMode, Settings};
+use crate::settings::{RadioMode, Settings, UpdateChannel};
 use crate::theme::{self, Palette, ThemeMode};
 use crate::ui::artwork::ArtworkCache;
 use crate::ui::auth::{Auth, AuthStatus};
@@ -198,8 +198,10 @@ pub struct App {
     window_mode_dirty: bool,
     /// Whether playback can run yet, while YumuZip gets its own yt-dlp.
     setup: Setup,
-    /// Status of checking GitHub Releases for a newer stable YumuZip.
+    /// Status of checking GitHub Releases for a newer YumuZip.
     update: crate::update::UpdateStatus,
+    /// Release channel to check (Stable or Nightly).
+    update_channel: UpdateChannel,
     /// Numbers each app update check so late responses are ignored.
     update_request: u64,
     /// A song was started while playback had to wait for yt-dlp.
@@ -278,6 +280,7 @@ impl App {
             autoplay: self.autoplay,
             shuffle: self.playback.shuffle,
             radio_mode: self.radio_mode,
+            update_channel: self.update_channel,
         }
     }
 
@@ -305,6 +308,7 @@ impl App {
             window_mode_dirty: false,
             setup: Setup::Ready,
             update: crate::update::UpdateStatus::Idle,
+            update_channel: settings.update_channel,
             update_request: 0,
             waiting_for_setup: false,
             forced_update_at: None,
@@ -505,7 +509,8 @@ impl App {
         }
         self.update_request += 1;
         self.update = crate::update::UpdateStatus::Checking { manual };
-        self.backend.check_for_updates(self.update_request);
+        self.backend
+            .check_for_updates(self.update_channel, self.update_request);
     }
 
     fn handle_setup(&mut self, update: SetupUpdate) {
@@ -1448,6 +1453,16 @@ impl App {
             Action::CheckForUpdates => {
                 self.check_for_updates(true);
             }
+            Action::SetUpdateChannel(channel) => {
+                if self.update_channel != channel {
+                    self.update_channel = channel;
+                    self.volume_dirty = false;
+                    self.backend.save_settings(self.current_settings());
+                    // Trigger a fresh check on the newly selected channel.
+                    self.update = crate::update::UpdateStatus::Idle;
+                    self.check_for_updates(true);
+                }
+            }
         }
     }
 
@@ -2270,7 +2285,6 @@ impl App {
                         &self.library,
                         self.playback.playing_from(),
                         &self.artwork,
-                        self.theme,
                         &self.palette,
                         &self.update,
                         &mut self.actions,
@@ -2373,6 +2387,20 @@ impl App {
                         &self.home,
                         &self.artwork,
                         &self.palette,
+                        &mut self.actions,
+                    ),
+                    Page::Settings => ui::settings::show(
+                        ui,
+                        ui::settings::SettingsView {
+                            theme: self.theme,
+                            autoplay: self.autoplay,
+                            shuffle: self.playback.shuffle,
+                            radio_mode: self.radio_mode,
+                            update_channel: self.update_channel,
+                            update: &self.update,
+                            auth: &self.auth,
+                            palette: &self.palette,
+                        },
                         &mut self.actions,
                     ),
                 }
@@ -3509,7 +3537,6 @@ mod tests {
                     &LibraryView::default(),
                     None,
                     &ArtworkCache::default(),
-                    ThemeMode::Dark,
                     &palette,
                     &crate::update::UpdateStatus::Idle,
                     actions,
@@ -4722,7 +4749,7 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_menu_opens_and_closes_from_the_keyboard() {
+    fn the_settings_page_opens_from_the_keyboard_and_applies_theme() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = App::new(Backend::offline("offline"));
@@ -4731,7 +4758,7 @@ mod tests {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(900.0, 600.0),
+                    egui::vec2(900.0, 760.0),
                 )),
                 events,
                 ..Default::default()
@@ -4743,12 +4770,23 @@ mod tests {
                 .accesskit_update
                 .expect("accesskit is on")
         };
-        let key = |key| egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
+        let key_tap = |key| {
+            vec![
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
         };
         let node = |tree: &egui::accesskit::TreeUpdate, label: &str| {
             tree.nodes
@@ -4756,23 +4794,15 @@ mod tests {
                 .find(|(_, node)| node.label() == Some(label))
                 .map(|(id, node)| (*id, node.clone()))
         };
-        let focused_label = |tree: &egui::accesskit::TreeUpdate| {
-            tree.nodes
-                .iter()
-                .find(|(id, _)| *id == tree.focus)
-                .and_then(|(_, node)| node.label().map(str::to_string))
-        };
 
         let tree = draw(&mut app, vec![]);
-        let (settings, closed) = node(&tree, "Settings").expect("Settings is shown");
-        assert_eq!(closed.is_expanded(), Some(false));
+        let (settings, _) = node(&tree, "Settings").expect("Settings is shown");
         assert!(
             node(&tree, "Light theme").is_none(),
-            "the menu starts closed"
+            "Settings page is not open on Home"
         );
 
-        // Focus Settings and press Enter: the menu opens with its first item
-        // focused, and Settings reports it is expanded.
+        // Focus Settings and press Enter: opens Page::Settings in the main view.
         draw(
             &mut app,
             vec![egui::Event::AccessKitActionRequest(
@@ -4784,49 +4814,31 @@ mod tests {
                 },
             )],
         );
-        draw(&mut app, vec![key(egui::Key::Enter)]);
+        draw(&mut app, key_tap(egui::Key::Enter));
         let tree = draw(&mut app, vec![]);
-        assert_eq!(
-            focused_label(&tree).as_deref(),
-            Some("Dark theme"),
-            "opening the menu focuses the theme in use"
-        );
-        let (_, open) = node(&tree, "Settings").expect("Settings is shown");
-        assert_eq!(open.is_expanded(), Some(true));
+        assert_eq!(app.page, Page::Settings);
+        let (graphite, _) = node(&tree, "Graphite theme").expect("theme choices shown on Settings");
+        assert!(node(&tree, "Stable").is_some());
+        assert!(node(&tree, "Nightly").is_some());
 
-        // Escape closes it and puts focus back on Settings.
-        draw(&mut app, vec![key(egui::Key::Escape)]);
-        let tree = draw(&mut app, vec![]);
-        assert!(
-            node(&tree, "Light theme").is_none(),
-            "Escape closes the menu"
+        // Focus Graphite theme and press Enter: applies the theme.
+        draw(
+            &mut app,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Focus,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: graphite,
+                    data: None,
+                },
+            )],
         );
-        assert_eq!(focused_label(&tree).as_deref(), Some("Settings"));
-        let (_, closed) = node(&tree, "Settings").expect("Settings is shown");
-        assert_eq!(closed.is_expanded(), Some(false));
-
-        // Tab moves to the next theme; Enter applies it and closes the menu,
-        // with focus back on Settings.
-        draw(&mut app, vec![key(egui::Key::Enter)]);
-        let tree = draw(&mut app, vec![]);
-        assert_eq!(focused_label(&tree).as_deref(), Some("Dark theme"));
-        draw(&mut app, vec![key(egui::Key::Tab)]);
-        let tree = draw(&mut app, vec![]);
-        assert_eq!(focused_label(&tree).as_deref(), Some("Graphite theme"));
-        draw(&mut app, vec![key(egui::Key::Enter)]);
-        let tree = draw(&mut app, vec![]);
+        draw(&mut app, key_tap(egui::Key::Enter));
         assert_eq!(
             app.theme,
             ThemeMode::Graphite,
-            "Enter applies the focused theme"
+            "Enter applies the focused theme on Settings"
         );
-        assert!(
-            node(&tree, "Dark theme").is_none() && node(&tree, "Graphite theme").is_none(),
-            "choosing an item closes the menu"
-        );
-        assert_eq!(focused_label(&tree).as_deref(), Some("Settings"));
-        let (_, closed) = node(&tree, "Settings").expect("Settings is shown");
-        assert_eq!(closed.is_expanded(), Some(false));
     }
 
     #[test]
@@ -4858,11 +4870,7 @@ mod tests {
                 ..Default::default()
             }
         };
-        // The theme toggle below lives in the Settings menu; holding the menu
-        // open keeps it on screen as the always-present control these checks
-        // click alongside keyboard input.
         let draw = |app: &mut App, events| {
-            egui::Popup::open_id(&ctx, crate::ui::sidebar::settings_menu_id());
             let mut output = ctx.run_ui(frame(events), |ui| app.draw_frame(ui));
             output.textures_delta.clear();
             output
@@ -5550,16 +5558,16 @@ mod tests {
         );
         assert_eq!(app.page, Page::Home);
         app.search.typed.clear();
-        let theme_before_carried_click = app.theme;
-        let theme_id_for_carried = draw(&mut app, vec![])
+        let queue_before_carried_click = app.queue_open;
+        let queue_id_for_carried = draw(&mut app, vec![])
             .platform_output
             .accesskit_update
             .expect("accesskit is on")
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Light theme"))
+            .find(|(_, node)| node.label() == Some("Queue"))
             .map(|(id, _)| *id)
-            .expect("Light theme toggle is shown");
+            .expect("Queue toggle is shown");
         draw(
             &mut app,
             vec![
@@ -5589,7 +5597,7 @@ mod tests {
                 egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
                     action: egui::accesskit::Action::Click,
                     target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node: theme_id_for_carried,
+                    target_node: queue_id_for_carried,
                     data: None,
                 }),
             ],
@@ -5603,32 +5611,32 @@ mod tests {
             app.search.typed, "q",
             "`/` after a carried Cmd+1 must not type `/` into the Search draft"
         );
-        assert_ne!(app.theme, theme_before_carried_click);
-        // Restore dark theme so the next test finds "Light theme".
-        app.apply(Action::SetTheme(ThemeMode::Dark));
+        assert_ne!(app.queue_open, queue_before_carried_click);
+        // Close Queue so subsequent sections start cleanly.
+        app.queue_open = false;
         draw(&mut app, vec![]);
 
         // With the Library button focused on Home, an AccessKit click on the
-        // theme toggle followed by Enter in the same frame toggles the theme
+        // Queue toggle followed by Enter in the same frame toggles the Queue
         // AND replays Enter to activate the focused Library button.
         draw(
             &mut app,
             vec![key_press(egui::Modifiers::COMMAND, egui::Key::Num1)],
         );
         assert_eq!(app.page, Page::Home);
-        let initial_theme = app.theme;
+        let initial_queue_open = app.queue_open;
         let home_tree = draw(&mut app, vec![])
             .platform_output
             .accesskit_update
             .expect("accesskit is on");
-        let theme_id = home_tree
+        let queue_toggle_id = home_tree
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Light theme"))
+            .find(|(_, node)| node.label() == Some("Queue"))
             .map(|(id, _)| *id)
-            .expect("Light theme toggle is shown");
+            .expect("Queue toggle is shown");
         // Focus the Library sidebar button via AccessKit, then send AccessKit
-        // Click(Light theme) + Enter in the same frame.
+        // Click(Queue) + Enter in the same frame.
         draw(
             &mut app,
             vec![egui::Event::AccessKitActionRequest(
@@ -5646,14 +5654,17 @@ mod tests {
                 egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
                     action: egui::accesskit::Action::Click,
                     target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node: theme_id,
+                    target_node: queue_toggle_id,
                     data: None,
                 }),
                 key_press(egui::Modifiers::NONE, egui::Key::Enter),
                 egui::Event::Text("x".into()),
             ],
         );
-        assert_ne!(app.theme, initial_theme, "theme toggle must still apply");
+        assert_ne!(
+            app.queue_open, initial_queue_open,
+            "Queue toggle must still apply"
+        );
         assert_eq!(
             app.page,
             Page::Library,
@@ -5674,20 +5685,15 @@ mod tests {
                 vec![key_press(egui::Modifiers::COMMAND, egui::Key::Num1)],
             );
             assert_eq!(app.page, Page::Home);
-            let toggle_label = if app.theme == ThemeMode::Dark {
-                "Light theme"
-            } else {
-                "Dark theme"
-            };
             let toggle_id = draw(&mut app, vec![])
                 .platform_output
                 .accesskit_update
                 .expect("accesskit is on")
                 .nodes
                 .iter()
-                .find(|(_, node)| node.label() == Some(toggle_label))
+                .find(|(_, node)| node.label() == Some("Queue"))
                 .map(|(id, _)| *id)
-                .expect("theme toggle is shown");
+                .expect("Queue toggle is shown");
             draw(
                 &mut app,
                 vec![egui::Event::AccessKitActionRequest(
@@ -5699,7 +5705,7 @@ mod tests {
                     },
                 )],
             );
-            let theme_before = app.theme;
+            let queue_before = app.queue_open;
             let mut events = vec![egui::Event::AccessKitActionRequest(
                 egui::accesskit::ActionRequest {
                     action: egui::accesskit::Action::Click,
@@ -5710,7 +5716,7 @@ mod tests {
             )];
             events.extend(extra_events);
             draw(&mut app, events);
-            assert_ne!(app.theme, theme_before);
+            assert_ne!(app.queue_open, queue_before);
             assert_eq!(
                 app.page,
                 Page::Library,
@@ -5718,23 +5724,23 @@ mod tests {
             );
         }
 
-        // Same `[AccessKit Click(Dark theme), Enter]` with Library focused,
-        // followed on the next frame by `[Cmd+1, AccessKit Click(Light theme)]`:
-        // Enter runs on frame 1, then frame 2 ends on Home with the theme toggled.
+        // Same `[AccessKit Click(Queue), Enter]` with Library focused,
+        // followed on the next frame by `[Cmd+1, AccessKit Click(Queue)]`:
+        // Enter runs on frame 1, then frame 2 ends on Home with Queue toggled.
         draw(
             &mut app,
             vec![key_press(egui::Modifiers::COMMAND, egui::Key::Num1)],
         );
         assert_eq!(app.page, Page::Home);
-        let dark_theme_id = draw(&mut app, vec![])
+        let queue_id_f1 = draw(&mut app, vec![])
             .platform_output
             .accesskit_update
             .expect("accesskit is on")
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Dark theme"))
+            .find(|(_, node)| node.label() == Some("Queue"))
             .map(|(id, _)| *id)
-            .expect("Dark theme toggle is shown");
+            .expect("Queue toggle is shown");
         draw(
             &mut app,
             vec![egui::Event::AccessKitActionRequest(
@@ -5752,23 +5758,23 @@ mod tests {
                 egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
                     action: egui::accesskit::Action::Click,
                     target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node: dark_theme_id,
+                    target_node: queue_id_f1,
                     data: None,
                 }),
                 key_press(egui::Modifiers::NONE, egui::Key::Enter),
             ],
         );
         assert_eq!(app.page, Page::Library);
-        let theme_before_f2 = app.theme;
-        let light_theme_id = draw(&mut app, vec![])
+        let queue_before_f2 = app.queue_open;
+        let queue_id_f2 = draw(&mut app, vec![])
             .platform_output
             .accesskit_update
             .expect("accesskit is on")
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Light theme"))
+            .find(|(_, node)| node.label() == Some("Queue"))
             .map(|(id, _)| *id)
-            .expect("Light theme toggle is shown");
+            .expect("Queue toggle is shown");
         draw(
             &mut app,
             vec![
@@ -5776,7 +5782,7 @@ mod tests {
                 egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
                     action: egui::accesskit::Action::Click,
                     target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node: light_theme_id,
+                    target_node: queue_id_f2,
                     data: None,
                 }),
             ],
@@ -5784,30 +5790,30 @@ mod tests {
         assert_eq!(
             app.page,
             Page::Home,
-            "Cmd+1 + theme click on the next frame must end on Home"
+            "Cmd+1 + Queue click on the next frame must end on Home"
         );
-        assert_ne!(app.theme, theme_before_f2);
+        assert_ne!(app.queue_open, queue_before_f2);
 
-        // From Home with an empty draft, `[theme click, Cmd+2, Text("q")]`
+        // From Home with an empty draft, `[Queue click, Cmd+2, Text("q")]`
         // followed on the repaint frame by `[Text("x"), AccessKit Click(Library)]`
         // appends `x` before leaving for Library, keeping `qx` in the draft.
         app.search.typed.clear();
-        let next_theme_id = draw(&mut app, vec![])
+        let next_queue_id = draw(&mut app, vec![])
             .platform_output
             .accesskit_update
             .expect("accesskit is on")
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some("Dark theme"))
+            .find(|(_, node)| node.label() == Some("Queue"))
             .map(|(id, _)| *id)
-            .expect("Dark theme toggle is shown");
+            .expect("Queue toggle is shown");
         draw(
             &mut app,
             vec![
                 egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
                     action: egui::accesskit::Action::Click,
                     target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node: next_theme_id,
+                    target_node: next_queue_id,
                     data: None,
                 }),
                 key_press(egui::Modifiers::COMMAND, egui::Key::Num2),
@@ -5841,21 +5847,16 @@ mod tests {
             vec![key_press(egui::Modifiers::COMMAND, egui::Key::Num2)],
         );
         assert_eq!(app.page, Page::Search);
-        let search_theme_label = if app.theme == ThemeMode::Dark {
-            "Light theme"
-        } else {
-            "Dark theme"
-        };
         let search_tree = draw(&mut app, vec![])
             .platform_output
             .accesskit_update
             .expect("accesskit is on");
-        let search_theme_id = search_tree
+        let search_queue_id = search_tree
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some(search_theme_label))
+            .find(|(_, node)| node.label() == Some("Queue"))
             .map(|(id, _)| *id)
-            .expect("theme toggle is shown");
+            .expect("Queue toggle is shown");
         let search_btn_id = search_tree
             .nodes
             .iter()
@@ -5874,20 +5875,20 @@ mod tests {
             )],
         );
         assert!(!ctx.text_edit_focused());
-        let theme_before_search_enter = app.theme;
+        let queue_before_search_enter = app.queue_open;
         draw(
             &mut app,
             vec![
                 egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
                     action: egui::accesskit::Action::Click,
                     target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node: search_theme_id,
+                    target_node: search_queue_id,
                     data: None,
                 }),
                 key_press(egui::Modifiers::NONE, egui::Key::Enter),
             ],
         );
-        assert_ne!(app.theme, theme_before_search_enter);
+        assert_ne!(app.queue_open, queue_before_search_enter);
         assert_eq!(
             app.page,
             Page::Library,
@@ -5990,20 +5991,15 @@ mod tests {
         );
         app.search.typed = "radiohead".into();
         app.search.query.clear();
-        let toggle_label = if app.theme == ThemeMode::Dark {
-            "Light theme"
-        } else {
-            "Dark theme"
-        };
         let toggle_id = draw(&mut app, vec![])
             .platform_output
             .accesskit_update
             .expect("accesskit is on")
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some(toggle_label))
+            .find(|(_, node)| node.label() == Some("Queue"))
             .map(|(id, _)| *id)
-            .expect("theme toggle is shown");
+            .expect("Queue toggle is shown");
         draw(
             &mut app,
             vec![egui::Event::AccessKitActionRequest(
@@ -6016,7 +6012,7 @@ mod tests {
             )],
         );
         assert!(!ctx.text_edit_focused());
-        let theme_before_submit_check = app.theme;
+        let queue_before_submit_check = app.queue_open;
         draw(
             &mut app,
             vec![
@@ -6029,7 +6025,7 @@ mod tests {
                 key_press(egui::Modifiers::NONE, egui::Key::Enter),
             ],
         );
-        assert_ne!(app.theme, theme_before_submit_check);
+        assert_ne!(app.queue_open, queue_before_submit_check);
         assert_eq!(app.page, Page::Search);
         // Repaint frame focuses the search field without submitting the draft.
         draw(&mut app, vec![]);
@@ -6103,22 +6099,17 @@ mod tests {
         }
         app.search.typed = "radiohead".into();
         app.search.query.clear();
-        let home_toggle_label = if app.theme == ThemeMode::Dark {
-            "Light theme"
-        } else {
-            "Dark theme"
-        };
         let home_toggle_id = draw(&mut app, vec![])
             .platform_output
             .accesskit_update
             .expect("accesskit is on")
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some(home_toggle_label))
+            .find(|(_, node)| node.label() == Some("Queue"))
             .map(|(id, _)| *id)
-            .expect("theme toggle is shown");
+            .expect("Queue toggle is shown");
         assert!(ctx.memory(|memory| memory.focused()).is_none());
-        let theme_before_focus_enter = app.theme;
+        let queue_before_focus_enter = app.queue_open;
         draw(
             &mut app,
             vec![
@@ -6137,7 +6128,7 @@ mod tests {
                 key_press(egui::Modifiers::NONE, egui::Key::Enter),
             ],
         );
-        assert_ne!(app.theme, theme_before_focus_enter);
+        assert_ne!(app.queue_open, queue_before_focus_enter);
         assert_eq!(app.page, Page::Search);
         draw(&mut app, vec![]);
         assert!(ctx.text_edit_focused());
@@ -6157,11 +6148,6 @@ mod tests {
         );
         app.search.typed = "radiohead".into();
         app.search.query.clear();
-        let ptr_toggle_label = if app.theme == ThemeMode::Dark {
-            "Light theme"
-        } else {
-            "Dark theme"
-        };
         let ptr_tree = draw(&mut app, vec![])
             .platform_output
             .accesskit_update
@@ -6169,14 +6155,14 @@ mod tests {
         let ptr_toggle_bounds = ptr_tree
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some(ptr_toggle_label))
+            .find(|(_, node)| node.label() == Some("Queue"))
             .and_then(|(_, node)| node.bounds())
-            .expect("theme toggle is shown");
+            .expect("Queue toggle is shown");
         let ptr_toggle_pos = egui::pos2(
             ((ptr_toggle_bounds.x0 + ptr_toggle_bounds.x1) / 2.0) as f32,
             ((ptr_toggle_bounds.y0 + ptr_toggle_bounds.y1) / 2.0) as f32,
         );
-        let theme_before_ptr_enter = app.theme;
+        let queue_before_ptr_enter = app.queue_open;
         draw(
             &mut app,
             vec![
@@ -6202,13 +6188,13 @@ mod tests {
                 key_press(egui::Modifiers::NONE, egui::Key::Enter),
             ],
         );
-        assert_ne!(app.theme, theme_before_ptr_enter);
+        assert_ne!(app.queue_open, queue_before_ptr_enter);
         assert_eq!(app.page, Page::Search);
         draw(&mut app, vec![]);
         assert!(ctx.text_edit_focused());
         assert!(
             app.search.query.is_empty(),
-            "Enter that activated Search alongside a pointer theme click must not submit the draft"
+            "Enter that activated Search alongside a pointer Queue click must not submit the draft"
         );
 
         // Same with Space + `Text(" ")`: Space opens Search and its paired
@@ -6218,25 +6204,20 @@ mod tests {
             vec![key_press(egui::Modifiers::COMMAND, egui::Key::Num1)],
         );
         app.search.typed = "radiohead".into();
-        let space_toggle_label = if app.theme == ThemeMode::Dark {
-            "Light theme"
-        } else {
-            "Dark theme"
-        };
         let space_toggle_bounds = draw(&mut app, vec![])
             .platform_output
             .accesskit_update
             .expect("accesskit is on")
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some(space_toggle_label))
+            .find(|(_, node)| node.label() == Some("Queue"))
             .and_then(|(_, node)| node.bounds())
-            .expect("theme toggle is shown");
+            .expect("Queue toggle is shown");
         let space_toggle_pos = egui::pos2(
             ((space_toggle_bounds.x0 + space_toggle_bounds.x1) / 2.0) as f32,
             ((space_toggle_bounds.y0 + space_toggle_bounds.y1) / 2.0) as f32,
         );
-        let theme_before_space = app.theme;
+        let queue_before_space = app.queue_open;
         draw(
             &mut app,
             vec![
@@ -6263,7 +6244,7 @@ mod tests {
                 egui::Event::Text(" ".into()),
             ],
         );
-        assert_ne!(app.theme, theme_before_space);
+        assert_ne!(app.queue_open, queue_before_space);
         assert_eq!(app.page, Page::Search);
         draw(&mut app, vec![]);
         assert_eq!(
@@ -6278,20 +6259,15 @@ mod tests {
             vec![key_press(egui::Modifiers::COMMAND, egui::Key::Num1)],
         );
         app.search.typed.clear();
-        let ctrl_space_toggle_label = if app.theme == ThemeMode::Dark {
-            "Light theme"
-        } else {
-            "Dark theme"
-        };
         let ctrl_space_toggle_bounds = draw(&mut app, vec![])
             .platform_output
             .accesskit_update
             .expect("accesskit is on")
             .nodes
             .iter()
-            .find(|(_, node)| node.label() == Some(ctrl_space_toggle_label))
+            .find(|(_, node)| node.label() == Some("Queue"))
             .and_then(|(_, node)| node.bounds())
-            .expect("theme toggle is shown");
+            .expect("Queue toggle is shown");
         let ctrl_space_toggle_pos = egui::pos2(
             ((ctrl_space_toggle_bounds.x0 + ctrl_space_toggle_bounds.x1) / 2.0) as f32,
             ((ctrl_space_toggle_bounds.y0 + ctrl_space_toggle_bounds.y1) / 2.0) as f32,
@@ -7918,6 +7894,7 @@ mod tests {
             autoplay: true,
             shuffle: false,
             radio_mode: RadioMode::SimilarArtists,
+            update_channel: UpdateChannel::Stable,
         };
         let mut app = App::with_settings(
             Backend::offline_with_settings_path("offline", settings_path.clone()),
@@ -10519,37 +10496,37 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_update_button_opens_release_url_and_settings_stays_open_while_checking() {
+    fn sidebar_update_button_opens_release_url_and_settings_page_checks_updates() {
         use crate::update::{Release, UpdateStatus};
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let frame = |events| egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(260.0, 520.0),
+                egui::vec2(760.0, 900.0),
             )),
             events,
             ..Default::default()
         };
 
-        // 1. In Settings menu, clicking "Check for updates" emits
-        // Action::CheckForUpdates and leaves the menu open.
-        let menu_id = crate::ui::sidebar::settings_menu_id();
-        egui::Popup::open_id(&ctx, menu_id);
-        let draw_sidebar = |update: &UpdateStatus, events, actions: &mut Vec<Action>| {
+        // 1. On the Settings page, clicking "Check for updates" emits
+        // Action::CheckForUpdates.
+        let draw_settings = |update: &UpdateStatus, events, actions: &mut Vec<Action>| {
             let auth = Auth::default();
             let palette = Palette::dark();
             let mut output = ctx.run_ui(frame(events), |ui| {
-                ui::sidebar::show(
+                ui::settings::show(
                     ui,
-                    &Page::Home,
-                    &auth,
-                    &LibraryView::default(),
-                    None,
-                    &ArtworkCache::default(),
-                    ThemeMode::Dark,
-                    &palette,
-                    update,
+                    ui::settings::SettingsView {
+                        theme: ThemeMode::Dark,
+                        autoplay: true,
+                        shuffle: false,
+                        radio_mode: RadioMode::SimilarArtists,
+                        update_channel: UpdateChannel::Stable,
+                        update,
+                        auth: &auth,
+                        palette: &palette,
+                    },
                     actions,
                 )
             });
@@ -10558,9 +10535,7 @@ mod tests {
         };
 
         let mut actions = Vec::new();
-        // Let the popup measure and anchor before reading its button bounds.
-        draw_sidebar(&UpdateStatus::Idle, vec![], &mut actions);
-        let drawn = draw_sidebar(&UpdateStatus::Idle, vec![], &mut actions);
+        let drawn = draw_settings(&UpdateStatus::Idle, vec![], &mut actions);
         let tree = drawn
             .platform_output
             .accesskit_update
@@ -10572,12 +10547,12 @@ mod tests {
                 (node.label() == Some("Check for updates")).then(|| node.bounds())
             })
             .flatten()
-            .expect("Check for updates button should be in Settings menu");
+            .expect("Check for updates button should be on Settings page");
         let pos = egui::pos2(
             ((check_bounds.x0 + check_bounds.x1) * 0.5) as f32,
             ((check_bounds.y0 + check_bounds.y1) * 0.5) as f32,
         );
-        draw_sidebar(
+        draw_settings(
             &UpdateStatus::Idle,
             vec![
                 egui::Event::PointerMoved(pos),
@@ -10590,7 +10565,7 @@ mod tests {
             ],
             &mut actions,
         );
-        draw_sidebar(
+        draw_settings(
             &UpdateStatus::Idle,
             vec![egui::Event::PointerButton {
                 pos,
@@ -10601,14 +10576,28 @@ mod tests {
             &mut actions,
         );
         assert!(actions.contains(&Action::CheckForUpdates));
-        assert!(
-            egui::Popup::is_id_open(&ctx, menu_id),
-            "Settings menu stays open so checking status is visible"
-        );
 
         // 2. When an update is available, the sidebar shows "Update to v0.2.0"
-        // outside the menu and clicking it opens the release URL.
-        egui::Popup::close_id(&ctx, menu_id);
+        // and clicking it opens the release URL.
+        let draw_sidebar = |update: &UpdateStatus, events, actions: &mut Vec<Action>| {
+            let auth = Auth::default();
+            let palette = Palette::dark();
+            let mut output = ctx.run_ui(frame(events), |ui| {
+                ui::sidebar::show(
+                    ui,
+                    &Page::Home,
+                    &auth,
+                    &LibraryView::default(),
+                    None,
+                    &ArtworkCache::default(),
+                    &palette,
+                    update,
+                    actions,
+                )
+            });
+            output.textures_delta.clear();
+            output
+        };
         let release = Release {
             version: "0.2.0".into(),
             url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0".into(),
@@ -10670,7 +10659,7 @@ mod tests {
         let frame = |events| egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(260.0, 520.0),
+                egui::vec2(760.0, 900.0),
             )),
             events,
             ..Default::default()
@@ -10686,9 +10675,30 @@ mod tests {
                     &LibraryView::default(),
                     None,
                     &ArtworkCache::default(),
-                    ThemeMode::Dark,
                     &palette,
                     update,
+                    actions,
+                )
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let draw_settings = |update: &UpdateStatus, events, actions: &mut Vec<Action>| {
+            let auth = Auth::default();
+            let palette = Palette::dark();
+            let mut output = ctx.run_ui(frame(events), |ui| {
+                ui::settings::show(
+                    ui,
+                    ui::settings::SettingsView {
+                        theme: ThemeMode::Dark,
+                        autoplay: true,
+                        shuffle: false,
+                        radio_mode: RadioMode::SimilarArtists,
+                        update_channel: UpdateChannel::Stable,
+                        update,
+                        auth: &auth,
+                        palette: &palette,
+                    },
                     actions,
                 )
             });
@@ -10754,14 +10764,11 @@ mod tests {
             "releasing a Sign in click when an update appears must not open the release URL"
         );
 
-        // 2. Press down on "Check for updates" in Settings, then have an update
-        // arrive before release.
-        let menu_id = crate::ui::sidebar::settings_menu_id();
-        egui::Popup::open_id(&ctx, menu_id);
-        draw_sidebar(&UpdateStatus::Idle, vec![], &mut actions);
-        let drawn = draw_sidebar(&UpdateStatus::Idle, vec![], &mut actions);
+        // 2. Press down on "Check for updates" on Settings page, then have an
+        // update arrive before release.
+        let drawn = draw_settings(&UpdateStatus::Idle, vec![], &mut actions);
         let check_pos = button_center(&drawn, "Check for updates");
-        draw_sidebar(
+        draw_settings(
             &UpdateStatus::Idle,
             vec![
                 egui::Event::PointerMoved(check_pos),
@@ -10774,7 +10781,7 @@ mod tests {
             ],
             &mut actions,
         );
-        let release_out = draw_sidebar(
+        let release_out = draw_settings(
             &available,
             vec![egui::Event::PointerButton {
                 pos: check_pos,
@@ -10797,10 +10804,9 @@ mod tests {
         // finish as UpToDate, then release: must NOT start a second check.
         actions.clear();
         let checking = UpdateStatus::Checking { manual: true };
-        draw_sidebar(&checking, vec![], &mut actions);
-        let drawn = draw_sidebar(&checking, vec![], &mut actions);
+        let drawn = draw_settings(&checking, vec![], &mut actions);
         let busy_pos = button_center(&drawn, "Checking for updates…");
-        draw_sidebar(
+        draw_settings(
             &checking,
             vec![
                 egui::Event::PointerMoved(busy_pos),
@@ -10813,7 +10819,7 @@ mod tests {
             ],
             &mut actions,
         );
-        draw_sidebar(
+        draw_settings(
             &UpdateStatus::UpToDate,
             vec![egui::Event::PointerButton {
                 pos: busy_pos,
@@ -10885,19 +10891,21 @@ mod tests {
                 .and_then(|(_, node)| node.label().map(str::to_string))
         };
 
-        // Open Settings menu and Tab until "Check for updates" is focused.
-        let menu_id = crate::ui::sidebar::settings_menu_id();
-        egui::Popup::open_id(&ctx, menu_id);
+        // Open Settings page and Tab until "Check for updates" is focused.
+        app.apply(Action::Open(Page::Settings));
         draw(&mut app, vec![]);
         let mut found = false;
-        for _ in 0..20 {
+        for _ in 0..40 {
             let out = draw(&mut app, key_tap(egui::Key::Tab));
             if focused_label(&out).as_deref() == Some("Check for updates") {
                 found = true;
                 break;
             }
         }
-        assert!(found, "Tab should reach 'Check for updates' in Settings");
+        assert!(
+            found,
+            "Tab should reach 'Check for updates' on Settings page"
+        );
 
         // Press Space to start a manual update check; playback must stay Playing.
         draw(&mut app, key_tap(egui::Key::Space));

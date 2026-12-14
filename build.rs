@@ -15,6 +15,7 @@ const SIDE: u32 = 64;
 const APP_ICON_SIDE: u32 = 256;
 
 fn main() {
+    emit_git_sha();
     app_icon();
     // The egui window icon is set at runtime. Windows also wants the icon
     // stored in the executable, which is what a folder and the taskbar use
@@ -71,6 +72,34 @@ fn app_icon() {
     let rgba = render_icon(APP_ICON_SIDE, full_bleed);
     let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
     std::fs::write(Path::new(&out).join("app-icon.rgba"), rgba).expect("write app icon");
+}
+
+/// Exposes a short git commit SHA (`YUMUZIP_GIT_SHA`) when available so the
+/// Nightly update channel can tell whether the running build already matches
+/// the latest nightly release.
+fn emit_git_sha() {
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+    let sha = std::env::var("GITHUB_SHA")
+        .ok()
+        .filter(|s| s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|s| s[..7].to_ascii_lowercase())
+        .or_else(|| {
+            let out = std::process::Command::new("git")
+                .args(["rev-parse", "--short=7", "HEAD"])
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let s = String::from_utf8(out.stdout)
+                .ok()?
+                .trim()
+                .to_ascii_lowercase();
+            (s.len() >= 7 && s.bytes().all(|b| b.is_ascii_hexdigit())).then_some(s)
+        });
+    if let Some(sha) = sha {
+        println!("cargo:rustc-env=YUMUZIP_GIT_SHA={sha}");
+    }
 }
 
 /// Draws assets/app-icon.svg at `side` pixels, straight RGBA.
