@@ -372,12 +372,13 @@ fn draw_settings_menu(
 ) {
     let menu_id = settings_menu_id();
     let items_id = menu_id.with("items");
-    let check_btn_id_key = menu_id.with("check_btn_id");
+    let update_ctrl_id_key = menu_id.with("update_ctrl_id");
     let was_open = egui::Popup::is_id_open(ui.ctx(), menu_id);
-    let prev_check_focused = ui
-        .data(|d| d.get_temp::<Option<egui::Id>>(check_btn_id_key))
-        .flatten()
-        .is_some_and(|id| ui.memory(|m| m.focused() == Some(id)));
+    let prev_update_id = ui
+        .data(|d| d.get_temp::<Option<egui::Id>>(update_ctrl_id_key))
+        .flatten();
+    let prev_update_focused =
+        prev_update_id.is_some_and(|id| ui.memory(|m| m.focused() == Some(id)));
     let button = ui.add(
         egui::Button::new((
             super::icons::Icon::Settings.image(ui.ctx(), 16.0, ui.visuals().text_color()),
@@ -442,49 +443,62 @@ fn draw_settings_menu(
                 _ => format!("YumuZip v{CURRENT_VERSION}"),
             };
             ui.add(egui::Label::new(RichText::new(version_label).weak()).extend());
-            match update {
+            // Each update state uses its own explicit ID subtree independent
+            // of sibling order (such as the optional error label), so a status
+            // change mid-click cannot redirect an in-progress press, while
+            // keyboard focus transfers cleanly across state transitions.
+            let active_update_id = match update {
                 UpdateStatus::Available(release) => {
-                    // Distinct ID from "Check for updates" so an arrival
-                    // mid-click cannot redirect a click into opening the URL.
                     let update_btn = ui
-                        .push_id("settings_update_available", |ui| {
-                            ui.add(
-                                egui::Button::new(
-                                    RichText::new(format!("Update to v{}", release.version))
-                                        .color(palette.on_accent),
+                        .scope_builder(
+                            egui::UiBuilder::new().id_salt(menu_id.with("update_available")),
+                            |ui| {
+                                ui.add(
+                                    egui::Button::new(
+                                        RichText::new(format!("Update to v{}", release.version))
+                                            .color(palette.on_accent),
+                                    )
+                                    .fill(palette.accent)
+                                    .min_size(egui::vec2(ui.available_width(), 0.0)),
                                 )
-                                .fill(palette.accent)
-                                .min_size(egui::vec2(ui.available_width(), 0.0)),
-                            )
-                        })
+                            },
+                        )
                         .inner;
-                    if prev_check_focused {
+                    if prev_update_focused && prev_update_id != Some(update_btn.id) {
                         update_btn.request_focus();
                     }
-                    ui.data_mut(|d| d.remove_temp::<Option<egui::Id>>(check_btn_id_key));
                     items.push(update_btn.id);
                     if super::clicked(&update_btn) {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
                         egui::Popup::close_id(ui.ctx(), menu_id);
                     }
+                    update_btn.id
                 }
                 UpdateStatus::Checking { manual: true } => {
-                    // Keep the same ID as "Check for updates" and remain
-                    // focusable so keyboard focus is preserved across the check
-                    // and Space cannot leak to playback while Settings is open.
+                    // Distinct ID from "Check for updates" so pressing while
+                    // busy and releasing after completion cannot start a second
+                    // check; still focusable so Space cannot leak to playback.
                     let checking = ui
-                        .push_id("settings_check_updates", |ui| {
-                            ui.add(
-                                egui::Button::new(RichText::new("Checking for updates…").weak())
+                        .scope_builder(
+                            egui::UiBuilder::new().id_salt(menu_id.with("checking_updates")),
+                            |ui| {
+                                ui.add(
+                                    egui::Button::new(
+                                        RichText::new("Checking for updates…").weak(),
+                                    )
                                     .min_size(egui::vec2(ui.available_width(), 0.0)),
-                            )
-                        })
+                                )
+                            },
+                        )
                         .inner;
-                    ui.data_mut(|d| d.insert_temp(check_btn_id_key, Some(checking.id)));
+                    if prev_update_focused && prev_update_id != Some(checking.id) {
+                        checking.request_focus();
+                    }
                     items.push(checking.id);
                     // Consume Space/Enter key activation without starting a
                     // second check.
                     let _ = super::clicked(&checking);
+                    checking.id
                 }
                 UpdateStatus::Idle
                 | UpdateStatus::Checking { manual: false }
@@ -494,20 +508,27 @@ fn draw_settings_menu(
                         ui.colored_label(ui.visuals().error_fg_color, why);
                     }
                     let check = ui
-                        .push_id("settings_check_updates", |ui| {
-                            ui.add(
-                                egui::Button::new("Check for updates")
-                                    .min_size(egui::vec2(ui.available_width(), 0.0)),
-                            )
-                        })
+                        .scope_builder(
+                            egui::UiBuilder::new().id_salt(menu_id.with("check_updates")),
+                            |ui| {
+                                ui.add(
+                                    egui::Button::new("Check for updates")
+                                        .min_size(egui::vec2(ui.available_width(), 0.0)),
+                                )
+                            },
+                        )
                         .inner;
-                    ui.data_mut(|d| d.insert_temp(check_btn_id_key, Some(check.id)));
+                    if prev_update_focused && prev_update_id != Some(check.id) {
+                        check.request_focus();
+                    }
                     items.push(check.id);
                     if super::clicked(&check) {
                         actions.push(Action::CheckForUpdates);
                     }
+                    check.id
                 }
-            }
+            };
+            ui.data_mut(|d| d.insert_temp(update_ctrl_id_key, Some(active_update_id)));
             items
         });
     let open = egui::Popup::is_id_open(ui.ctx(), menu_id);
@@ -520,7 +541,7 @@ fn draw_settings_menu(
         _ => {
             // Just closed: if focus was in the menu (or went nowhere), return
             // it to the button rather than dropping it on the window.
-            ui.data_mut(|data| data.remove_temp::<Option<egui::Id>>(check_btn_id_key));
+            ui.data_mut(|data| data.remove_temp::<Option<egui::Id>>(update_ctrl_id_key));
             let items: Vec<egui::Id> = ui
                 .data_mut(|data| data.remove_temp(items_id))
                 .unwrap_or_default();

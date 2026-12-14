@@ -10722,6 +10722,41 @@ mod tests {
                 .any(|c| matches!(c, egui::OutputCommand::OpenUrl(_))),
             "releasing a Check for updates click when an update appears must not open the release URL"
         );
+
+        // 3. Press down on "Checking for updates…" while busy, let the check
+        // finish as UpToDate, then release: must NOT start a second check.
+        actions.clear();
+        let checking = UpdateStatus::Checking { manual: true };
+        draw_sidebar(&checking, vec![], &mut actions);
+        let drawn = draw_sidebar(&checking, vec![], &mut actions);
+        let busy_pos = button_center(&drawn, "Checking for updates…");
+        draw_sidebar(
+            &checking,
+            vec![
+                egui::Event::PointerMoved(busy_pos),
+                egui::Event::PointerButton {
+                    pos: busy_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut actions,
+        );
+        draw_sidebar(
+            &UpdateStatus::UpToDate,
+            vec![egui::Event::PointerButton {
+                pos: busy_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut actions,
+        );
+        assert!(
+            !actions.contains(&Action::CheckForUpdates),
+            "releasing a press that began while busy must not trigger a second update check"
+        );
     }
 
     #[test]
@@ -10799,8 +10834,9 @@ mod tests {
         assert_eq!(app.update, UpdateStatus::Checking { manual: true });
         assert_eq!(app.playback.status, PlayStatus::Playing);
 
-        // Draw while checking: focus remains on the checking button, and
+        // Draw while checking: focus transfers to the checking button, and
         // pressing Space again must NOT toggle playback.
+        draw(&mut app, vec![]);
         let busy_out = draw(&mut app, vec![]);
         assert_eq!(
             focused_label(&busy_out).as_deref(),
@@ -10813,12 +10849,42 @@ mod tests {
             "Space while checking for updates must not pause playback"
         );
 
-        // When the check finishes UpToDate, focus stays on "Check for updates".
+        // When the check fails (error label appears above the button), focus
+        // transfers to "Check for updates", and Space retries instead of
+        // pausing playback.
         let req1 = app.update_request;
         app.handle(Event::UpdateChecked {
             request: req1,
+            result: Err("Could not reach GitHub.".into()),
+        });
+        draw(&mut app, vec![]);
+        let failed_out = draw(&mut app, vec![]);
+        assert_eq!(
+            focused_label(&failed_out).as_deref(),
+            Some("Check for updates")
+        );
+        draw(&mut app, key_tap(egui::Key::Space));
+        assert_eq!(app.update, UpdateStatus::Checking { manual: true });
+        assert_eq!(
+            app.playback.status,
+            PlayStatus::Playing,
+            "Space after failed update check must retry rather than pause playback"
+        );
+        // Retry hides the error label again; focus stays on "Checking for updates…".
+        draw(&mut app, vec![]);
+        let retry_busy_out = draw(&mut app, vec![]);
+        assert_eq!(
+            focused_label(&retry_busy_out).as_deref(),
+            Some("Checking for updates…")
+        );
+
+        // When the check finishes UpToDate, focus transfers to "Check for updates".
+        let req2 = app.update_request;
+        app.handle(Event::UpdateChecked {
+            request: req2,
             result: Ok(CheckOutcome::UpToDate),
         });
+        draw(&mut app, vec![]);
         let up_to_date_out = draw(&mut app, vec![]);
         assert_eq!(
             focused_label(&up_to_date_out).as_deref(),
@@ -10829,9 +10895,10 @@ mod tests {
         // transfers cleanly to "Update to v0.2.0" and playback stays Playing.
         draw(&mut app, key_tap(egui::Key::Space));
         assert_eq!(app.update, UpdateStatus::Checking { manual: true });
-        let req2 = app.update_request;
+        draw(&mut app, vec![]);
+        let req3 = app.update_request;
         app.handle(Event::UpdateChecked {
-            request: req2,
+            request: req3,
             result: Ok(CheckOutcome::Available(Release {
                 version: "0.2.0".into(),
                 url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0".into(),
