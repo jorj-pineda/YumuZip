@@ -2702,18 +2702,37 @@ impl App {
         if ctx.options(|o| o.zoom_with_keyboard) {
             ctx.options_mut(|o| o.zoom_with_keyboard = false);
         }
+        // Each press in order, clamped as it goes, so two presses in one
+        // frame count twice and Plus then Minus at 200% ends at 190%.
+        let steps = [
+            (keys::ZOOM_RESET, None),
+            (keys::ZOOM_IN, Some(0.1)),
+            (keys::ZOOM_IN_SECONDARY, Some(0.1)),
+            (keys::ZOOM_OUT, Some(-0.1)),
+        ];
         let mut zoom = self.zoom;
         ctx.input_mut(|i| {
-            if i.consume_shortcut(&keys::ZOOM_RESET) {
-                zoom = 1.0;
-            }
-            while i.consume_shortcut(&keys::ZOOM_IN) || i.consume_shortcut(&keys::ZOOM_IN_SECONDARY)
-            {
-                zoom += 0.1;
-            }
-            while i.consume_shortcut(&keys::ZOOM_OUT) {
-                zoom -= 0.1;
-            }
+            i.events.retain(|event| {
+                let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    return true;
+                };
+                let Some((_, step)) = steps.iter().find(|(shortcut, _)| {
+                    *key == shortcut.logical_key && modifiers.matches_logically(shortcut.modifiers)
+                }) else {
+                    return true;
+                };
+                zoom = match step {
+                    Some(step) => crate::settings::clamp_zoom(zoom + step),
+                    None => 1.0,
+                };
+                false
+            });
         });
         if zoom != self.zoom {
             self.apply(Action::SetZoom(zoom));
@@ -2722,9 +2741,14 @@ impl App {
 
     /// Hands egui a zoom chosen in Settings, with the keyboard, or loaded at
     /// start. Nothing to do on most frames, so idle CPU is unchanged.
+    /// The mini player's window is sized in points, so it is resized again
+    /// on the next frame, once egui draws at the new zoom.
     fn sync_zoom(&mut self, ctx: &egui::Context) {
         if let Some(zoom) = self.zoom_pending.take() {
             ctx.set_zoom_factor(zoom);
+            if self.window_mini {
+                self.mini_resize_pending = Some(Instant::now());
+            }
         }
     }
 
@@ -4769,6 +4793,21 @@ mod tests {
             assert!(drawn >= crate::settings::ZOOM_MIN, "drew at {drawn}");
         }
         assert_eq!(app.zoom, crate::settings::ZOOM_MIN);
+
+        // Presses arriving in one frame each count, in order.
+        frame_with(&mut app, vec![key(egui::Key::Plus), key(egui::Key::Plus)]);
+        assert_eq!(app.zoom, 0.7);
+        app.apply(Action::SetZoom(2.0));
+        frame_with(&mut app, vec![key(egui::Key::Plus), key(egui::Key::Minus)]);
+        assert_eq!(app.zoom, 1.9);
+
+        // In the mini player, a new zoom sizes the window again.
+        app.apply(Action::ToggleMiniPlayer);
+        frame_with(&mut app, vec![]);
+        frame_with(&mut app, vec![]);
+        app.mini_resize_pending = None;
+        frame_with(&mut app, vec![key(egui::Key::Minus)]);
+        assert!(app.mini_resize_pending.is_some(), "mini window resized");
 
         app.apply(Action::SetZoom(0.1));
         assert_eq!(
