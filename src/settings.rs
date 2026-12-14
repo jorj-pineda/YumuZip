@@ -68,6 +68,9 @@ pub struct Settings {
     /// Whether a radio of the last song carries on when the queue ends.
     #[serde(default = "default_autoplay")]
     pub autoplay: bool,
+    /// Whether new queues and up-next tracks play in shuffled order.
+    #[serde(default)]
+    pub shuffle: bool,
     /// How Autoplay and Start radio pick follow-up songs.
     #[serde(default, deserialize_with = "radio_mode_or_default")]
     pub radio_mode: RadioMode,
@@ -92,6 +95,7 @@ impl Default for Settings {
             volume: default_volume(),
             muted: false,
             autoplay: default_autoplay(),
+            shuffle: false,
             radio_mode: RadioMode::default(),
         }
     }
@@ -196,6 +200,7 @@ mod tests {
             volume: 0.75,
             muted: false,
             autoplay: true,
+            shuffle: true,
             radio_mode: RadioMode::YouTubeRadio,
         };
         light.save_to(&path).unwrap();
@@ -210,6 +215,7 @@ mod tests {
             volume: 0.2,
             muted: true,
             autoplay: false,
+            shuffle: false,
             radio_mode: RadioMode::SimilarArtists,
         };
         dark_muted.save_to(&path).unwrap();
@@ -249,6 +255,7 @@ mod tests {
                 volume: 1.0,
                 muted: false,
                 autoplay: true,
+                shuffle: false,
                 radio_mode: RadioMode::SimilarArtists,
             }
         );

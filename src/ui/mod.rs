@@ -256,6 +256,8 @@ pub enum Action {
     RadioFromCurrent,
     /// Turn on or off carrying on with a radio when the queue ends.
     ToggleAutoplay,
+    /// Turn shuffle on or off for the playback queue.
+    ToggleShuffle,
     /// Choose how Autoplay and Start radio pick follow-up songs.
     SetRadioMode(crate::settings::RadioMode),
     /// Insert a track right after the currently playing song.
