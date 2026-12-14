@@ -40,8 +40,12 @@ fn main() {
     for path in entries {
         println!("cargo:rerun-if-changed={}", path.display());
         let data = std::fs::read(&path).expect("readable svg");
-        let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default())
-            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let tree = resvg::usvg::Tree::from_data(
+            &data,
+            &resvg::usvg::Options::default(),
+            &resvg::usvg::Resolvers::default(),
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let mut pixmap = resvg::tiny_skia::Pixmap::new(SIDE, SIDE).expect("non-zero size");
         let size = tree.size();
         let transform = resvg::tiny_skia::Transform::from_scale(
@@ -70,8 +74,12 @@ fn app_icon() {
 fn render_icon(side: u32) -> Vec<u8> {
     let path = Path::new("assets/app-icon.svg");
     let data = std::fs::read(path).expect("readable app icon");
-    let tree = resvg::usvg::Tree::from_data(&data, &resvg::usvg::Options::default())
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let tree = resvg::usvg::Tree::from_data(
+        &data,
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side).expect("non-zero size");
     let size = tree.size();
     let transform = resvg::tiny_skia::Transform::from_scale(
