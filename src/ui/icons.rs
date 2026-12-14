@@ -204,9 +204,10 @@ pub fn circle_button(
         ui.painter()
             .circle_filled(rect.center(), diameter / 2.0 * scale, fill);
         let glyph_size = diameter * 0.42;
-        // Lucide's play triangle sits a little left of centre; nudge it.
+        // Lucide's play triangle centroid sits at x = 10.67/24 (-5.5%); nudge
+        // it onto the circle's optical centre without crowding the right edge.
         let nudge = if icon == Icon::Play {
-            Vec2::new(glyph_size * 0.08, 0.0)
+            Vec2::new(glyph_size * 0.055, 0.0)
         } else {
             Vec2::ZERO
         };
