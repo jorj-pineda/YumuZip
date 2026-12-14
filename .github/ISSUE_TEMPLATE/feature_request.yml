@@ -1,0 +1,46 @@
+name: Feature request
+description: Suggest an improvement or new feature for YumuZip
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! Note that YumuZip is designed to stay light and native (no Electron/WebView, no telemetry) and streams for listening only (no offline audio downloading or exporting).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to be able to do?
+      description: Describe the feature or the frustration it solves.
+      placeholder: I'd like to be able to...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How do you imagine this working in the app?
+    validations:
+      required: false
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Platform (if platform-specific)
+      options:
+        - All platforms
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Screenshots, mockups, or examples from other players.
+    validations:
+      required: false

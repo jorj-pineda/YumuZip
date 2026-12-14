@@ -258,6 +258,8 @@ pub enum Action {
     ToggleAutoplay,
     /// Turn shuffle on or off for the playback queue.
     ToggleShuffle,
+    /// Choose how Autoplay and Start radio pick follow-up songs.
+    SetRadioMode(crate::settings::RadioMode),
     /// Insert a track right after the currently playing song.
     PlayNext(PlayTrack),
     /// Append a track to the end of the playback queue.

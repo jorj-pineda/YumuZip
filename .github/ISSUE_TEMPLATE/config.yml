@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Build from source & prerequisites
+    url: https://github.com/jorj-pineda/YumuZip#run-from-source
+    about: Platform setup notes and build instructions in the README.
+  - name: Contributing guide
+    url: https://github.com/jorj-pineda/YumuZip/blob/main/CONTRIBUTING.md
+    about: Pull request guidelines and local checks.

@@ -11,7 +11,7 @@ use crate::backend::{
 };
 use crate::media_keys::{Command, MediaKeys, Snapshot, State as MediaState};
 use crate::player::{PlayerController, PlayerEvent};
-use crate::settings::Settings;
+use crate::settings::{RadioMode, Settings};
 use crate::theme::{self, Palette, ThemeMode};
 use crate::ui::artwork::ArtworkCache;
 use crate::ui::auth::{Auth, AuthStatus};
@@ -171,6 +171,8 @@ pub struct App {
     theme_dirty: bool,
     /// Whether a radio of the last song carries on when the queue ends.
     autoplay: bool,
+    /// How Autoplay and Start radio pick follow-up songs.
+    radio_mode: RadioMode,
     /// The radio request Autoplay started, cancelled if Autoplay is turned off.
     autoplay_request: Option<u64>,
     /// The queue entry whose radio the user cleared; Autoplay does not
@@ -275,6 +277,7 @@ impl App {
             muted: self.playback.muted,
             autoplay: self.autoplay,
             shuffle: self.playback.shuffle,
+            radio_mode: self.radio_mode,
         }
     }
 
@@ -288,6 +291,7 @@ impl App {
             palette: theme.palette(),
             theme_dirty: false,
             autoplay: settings.autoplay,
+            radio_mode: settings.radio_mode,
             autoplay_request: None,
             radio_declined: None,
             volume_dirty: false,
@@ -723,13 +727,18 @@ impl App {
     /// Fetch songs like the queue entry at `index`, to follow it.
     fn radio_from(&mut self, index: usize) {
         let seed = &self.playback.queue[index];
-        let (video_id, seed) = (seed.track.id.clone(), seed.uid);
+        let (video_id, artist_id, seed) = (
+            seed.track.id.clone(),
+            seed.track.artists.first().and_then(|a| a.id.clone()),
+            seed.uid,
+        );
         self.radio_request += 1;
         self.playback.radio = Radio::Loading {
             request: self.radio_request,
             seed,
         };
-        self.backend.load_radio(video_id, self.radio_request);
+        self.backend
+            .load_radio(video_id, artist_id, self.radio_mode, self.radio_request);
     }
 
     fn load_home(&mut self) {
@@ -1262,6 +1271,7 @@ impl App {
                 // The song plays at once; the songs like it follow when they
                 // arrive.
                 let video_id = track.id.clone();
+                let artist_id = track.artists.first().and_then(|a| a.id.clone());
                 self.playback.replace_queue(vec![track], None);
                 self.start_queue_index(0);
                 self.radio_request += 1;
@@ -1269,7 +1279,8 @@ impl App {
                     request: self.radio_request,
                     seed: self.playback.queue[0].uid,
                 };
-                self.backend.load_radio(video_id, self.radio_request);
+                self.backend
+                    .load_radio(video_id, artist_id, self.radio_mode, self.radio_request);
             }
             Action::RadioFromCurrent => {
                 let Some(cur) = self
@@ -1303,6 +1314,13 @@ impl App {
                 self.sync_player_next();
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
+            }
+            Action::SetRadioMode(mode) => {
+                if self.radio_mode != mode {
+                    self.radio_mode = mode;
+                    self.volume_dirty = false;
+                    self.backend.save_settings(self.current_settings());
+                }
             }
             Action::PlayNext(track) => {
                 if track.id.is_empty() || !self.require_premium() {
@@ -1520,10 +1538,16 @@ impl App {
                             .playback
                             .index
                             .is_some_and(|i| i + 1 == self.playback.queue.len());
+                        const RADIO_ADD_LIMIT: usize = 25;
+                        let mut added = 0;
                         for track in tracks {
+                            if added >= RADIO_ADD_LIMIT {
+                                break;
+                            }
                             if !track.id.is_empty() && seen.insert(track.id.clone()) {
                                 let item = self.playback.alloc_item(track);
                                 self.playback.queue.push(item);
+                                added += 1;
                             }
                         }
                         match self.playback.index {
@@ -2274,6 +2298,7 @@ impl App {
                     ui,
                     &self.playback,
                     self.autoplay,
+                    self.radio_mode,
                     &self.artwork,
                     &self.palette,
                     &mut self.actions,
@@ -7892,6 +7917,7 @@ mod tests {
             muted: false,
             autoplay: true,
             shuffle: false,
+            radio_mode: RadioMode::SimilarArtists,
         };
         let mut app = App::with_settings(
             Backend::offline_with_settings_path("offline", settings_path.clone()),
@@ -10260,6 +10286,16 @@ mod tests {
         let edge = pixel(side * 3 / 20, side / 2);
         assert_eq!(edge[3], 255);
         assert!(edge[0] > 150 && edge[1] < 80 && edge[2] < 80, "{edge:?}");
+        // Non-macOS targets crop out Apple's Dock padding so taskbar icons fill
+        // the full square.
+        if !cfg!(target_os = "macos") {
+            let near_edge = pixel(side / 20, side / 2);
+            assert_eq!(near_edge[3], 255, "full-bleed tile reaches near the edge");
+            assert!(
+                near_edge[0] > 150 && near_edge[1] < 80 && near_edge[2] < 80,
+                "{near_edge:?}"
+            );
+        }
     }
 
     #[test]

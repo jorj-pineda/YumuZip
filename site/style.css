@@ -53,7 +53,26 @@ em { color: var(--red); font-style: normal }
   color: white; background: #d5203b; opacity: 1;
 }
 .primary:hover { color: white; background: #e82c48 }
-.platforms a { text-decoration: underline; text-underline-offset: 3px }
+#install-guide {
+  width: min(92%, 510px); padding: clamp(20px, 4vw, 34px);
+  color: inherit; background: #16161b; border: 1px solid #393941; border-radius: 12px;
+  font-size: 15px;
+}
+#install-guide:not([open]) { display: none }
+#install-guide .primary:hover { background: #dc233e }
+#install-guide::backdrop { background: #050508c9 }
+#install-guide h2 { font-size: 32px; margin-right: 36px }
+#install-guide button {
+  position: absolute; top: 12px; right: 12px; width: 40px; height: 40px;
+  color: var(--muted); background: transparent; border: 0; font-size: 26px; cursor: pointer;
+}
+#install-guide button:hover, #install-guide li::marker { color: var(--red) }
+#install-guide ol { padding-left: 22px; margin-block: 22px }
+#install-guide li { padding-left: 6px; margin-top: 12px }
+#install-guide p { font-size: 14px; color: var(--muted); margin-bottom: 16px }
+#install-guide .aside { padding-top: 16px; border-top: 1px solid var(--line); font-style: italic }
+#install-guide .primary { width: 100%; justify-content: center; text-align: center }
+.platforms a, #install-guide p a { text-decoration: underline; text-underline-offset: 3px }
 .platforms { font-size: 13px; color: #bcbac5 }
 figure { min-width: 0; position: relative; isolation: isolate }
 .record {
@@ -113,7 +132,16 @@ summary { cursor: pointer; list-style: none; display: flex; justify-content: spa
 summary::-webkit-details-marker { display: none }
 summary::after { content: "+"; color: var(--red) }
 details[open] summary::after { content: "−" }
-footer { padding-block: 38px }
+.policy { max-width: 70ch; padding-block: clamp(36px, 6vw, 84px); overflow-wrap: anywhere }
+.policy h1 { font-size: clamp(44px, 6vw, 76px); margin: 0 0 14px }
+.policy h2 { font-size: clamp(28px, 4vw, 38px); margin-top: 1.5em; scroll-margin-top: 28px }
+.policy h3 { margin-top: 28px; color: var(--red); font-size: 21px }
+.policy p { margin-top: 16px; color: #ceccd3 }
+.policy time, .policy strong, .policy a { color: #faf9fc }
+.policy a { text-decoration: underline; text-underline-offset: 3px }
+.policy a:hover { color: var(--red) }
+.policy code { font-size: .95em; color: #ffb2bd }
+footer { padding-block: 38px; flex-wrap: wrap }
 footer p { color: var(--muted); font-size: 13px }
 @media (max-width: 960px) {
   .hero { grid-template-columns: 1fr; gap: 50px; padding-bottom: 108px }
@@ -126,7 +154,6 @@ footer p { color: var(--muted); font-size: 13px }
   .band { grid-template-columns: 1fr 1fr; gap: 28px 12px }
   .band div:nth-child(odd) { padding: 0; border: 0 }
   .split { grid-template-columns: minmax(0,1fr); gap: 36px }
-  footer { flex-wrap: wrap }
 }
 @media (max-width: 700px) {
   nav { display: none }

@@ -113,7 +113,26 @@ cargo run --release --locked</code></pre>
   <footer class="wrap">
     <a class="brand" href="./"><img src="assets/app-icon.svg" width="40" height="40" alt="">YumuZip</a>
     <p>Independent project. Not affiliated with or endorsed by Google or YouTube.</p>
+    <a href="privacy/">Privacy policy</a>
+    <a href="privacy/#uninstall">Uninstall</a>
     <a href="https://github.com/jorj-pineda/YumuZip/blob/main/LICENSE">MIT license ↗</a>
   </footer>
+  <dialog id="install-guide" aria-labelledby="guide-title">
+    <form method="dialog"><button aria-label="Close" autofocus>×</button></form>
+    <h2 id="guide-title"></h2>
+    <ol id="mac-steps" hidden>
+      <li>Download the DMG below and open it. Drag <strong>YumuZip</strong> into <strong>Applications</strong>.</li>
+      <li>Open YumuZip from Applications. If your Mac says it can’t verify the developer, dismiss the alert.</li>
+      <li>If you trust this download, go to <strong>System Settings → Privacy &amp; Security</strong>. Find YumuZip, click <strong>Open Anyway</strong> and confirm.</li>
+    </ol>
+    <ol id="windows-steps" hidden>
+      <li>Download the ZIP below. Right-click it and choose <strong>Extract All</strong>.</li>
+      <li>Open the extracted folder and double-click <strong>yumuzip.exe</strong>.</li>
+      <li>If SmartScreen says “Windows protected your PC,” choose <strong>More info</strong>. Check the filename and choose <strong>Run anyway</strong> only if you trust the download.</li>
+    </ol>
+    <p>If your device reports malware or says the app will damage your computer, stop and <a href="https://github.com/jorj-pineda/YumuZip/issues">report it</a>.</p>
+    <p class="aside">I promise I’m just here to play music. You can <a id="guide-source" href="https://github.com/jorj-pineda/YumuZip">read the source</a> or <a id="guide-release" href="https://github.com/jorj-pineda/YumuZip/releases/latest">check the SHA-256 sums</a> yourself.</p>
+    <a class="primary" id="guide-download" href="https://github.com/jorj-pineda/YumuZip/releases/latest">View downloads on GitHub</a>
+  </dialog>
 </body>
 </html>

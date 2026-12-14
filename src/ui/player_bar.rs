@@ -1027,4 +1027,49 @@ mod tests {
             assert!(center.width() >= 210.0, "{width}");
         }
     }
+
+    #[test]
+    fn the_play_button_is_centered_over_the_seek_bar() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let palette = Palette::dark();
+        let playback = PlaybackState::default();
+        let artwork = ArtworkCache::default();
+        let mut actions = Vec::new();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(1100.0, 72.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            show(
+                ui,
+                &playback,
+                false,
+                Open::default(),
+                None,
+                &artwork,
+                &palette,
+                &mut actions,
+            );
+        });
+        output.textures_delta.clear();
+        let tree = output
+            .platform_output
+            .accesskit_update
+            .expect("accesskit is on");
+        let play_bounds = tree
+            .nodes
+            .iter()
+            .find_map(|(_, node)| (node.label() == Some("Play")).then(|| node.bounds()))
+            .flatten()
+            .expect("Play button should be present");
+        let play_center_x = ((play_bounds.x0 + play_bounds.x1) * 0.5) as f32;
+        assert!(
+            (play_center_x - 550.0).abs() <= 0.5,
+            "Play button center ({play_center_x}) should match bar center (550.0)"
+        );
+    }
 }
