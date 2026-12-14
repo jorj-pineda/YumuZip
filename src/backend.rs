@@ -2054,12 +2054,9 @@ impl Backend {
             if matches!(playlists_res, Err(TvAuthedError::StaleAttempt)) {
                 return;
             }
-            let albums_res =
-                fetch_tv_library_section(&ctx, &client, attempt, "FEmusic_liked_albums").await;
-            if matches!(albums_res, Err(TvAuthedError::StaleAttempt)) {
-                return;
-            }
-            let artists_res = collect_tv_library_continuation_pages(
+            // Albums and artists load side by side, so artists add no wait
+            // beyond the slower of the two.
+            let artists = collect_tv_library_continuation_pages(
                 TV_LIBRARY_ARTISTS_TOKEN.to_string(),
                 std::collections::HashSet::new(),
                 LibraryKind::Artists,
@@ -2078,9 +2075,12 @@ impl Backend {
                         .await
                     }
                 },
-            )
-            .await;
-            if matches!(artists_res, Err(TvAuthedError::StaleAttempt)) {
+            );
+            let albums = fetch_tv_library_section(&ctx, &client, attempt, "FEmusic_liked_albums");
+            let (albums_res, artists_res) = tokio::join!(albums, artists);
+            if matches!(albums_res, Err(TvAuthedError::StaleAttempt))
+                || matches!(artists_res, Err(TvAuthedError::StaleAttempt))
+            {
                 return;
             }
             let playlists = playlists_res.map_err(tv_library_error);
@@ -3484,8 +3484,8 @@ fn parse_tv_library_artist_rows(root: &serde_json::Value) -> Vec<Row> {
                     .get("browseEndpoint")?
                     .get("browseId")?
                     .as_str()
+                    .filter(|id| id.starts_with("UC"))
             })
-            .filter(|id| id.starts_with("UC"))
     })
 }
 
