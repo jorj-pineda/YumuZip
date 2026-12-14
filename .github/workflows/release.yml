@@ -75,7 +75,7 @@ jobs:
             -Version $env:VERSION `
             -Binary target/release/yumuzip.exe `
             -OutDir dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-windows
           path: dist/YumuZip-*-windows-x86_64.zip
@@ -110,7 +110,7 @@ jobs:
             target/aarch64-apple-darwin/release/yumuzip \
             target/x86_64-apple-darwin/release/yumuzip \
             dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-macos
           path: dist/YumuZip-*-macos-universal.dmg
@@ -139,7 +139,7 @@ jobs:
             "$VERSION" \
             target/release/yumuzip \
             dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-linux
           path: dist/YumuZip-*-linux-x86_64.tar.gz
@@ -152,7 +152,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      # v8 enforces artifact digest verification (fails on mismatch rather than
+      # warning as v4 did), which is intentional for release binaries.
+      - uses: actions/download-artifact@v8
         with:
           pattern: dist-*
           path: dist
@@ -162,7 +164,7 @@ jobs:
           cd dist
           sha256sum YumuZip-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-bundle
           path: dist/*
