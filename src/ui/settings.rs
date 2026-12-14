@@ -37,9 +37,6 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
         .id_salt("settings_page")
         .auto_shrink(false)
         .show(ui, |ui| {
-            let max_w = ui.available_width().min(680.0);
-            ui.set_max_width(max_w);
-
             ui.heading(RichText::new("Settings").size(24.0).strong());
             ui.add_space(12.0);
 
