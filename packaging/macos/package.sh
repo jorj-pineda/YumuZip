@@ -13,6 +13,12 @@ arm64_bin="$2"
 x86_64_bin="$3"
 out_dir="$4"
 
+# Keep signing credentials out of the environment of the build tools.
+certificate="${APPLE_CERTIFICATE_P12:-}"
+password="${APPLE_CERTIFICATE_PASSWORD:-}"
+identity="${APPLE_SIGNING_IDENTITY:-}"
+unset APPLE_CERTIFICATE_P12 APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY
+
 if [[ ! "$version" =~ ^[0-9A-Za-z.+-]+$ ]]; then
   echo "invalid version: $version" >&2
   exit 2
@@ -31,7 +37,22 @@ done
 
 mkdir -p "$out_dir"
 stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT
+keychain=""
+cleanup() {
+  if [[ -n "$keychain" ]]; then
+    security delete-keychain "$keychain" || echo "Could not unregister signing keychain" >&2
+  fi
+  rm -rf "$stage"
+}
+trap cleanup EXIT
+
+# Security and codesign diagnostics can include the signing identity.
+run_private() {
+  if ! "$@" >/dev/null 2>&1; then
+    echo "macOS signing failed during $1 $2" >&2
+    exit 1
+  fi
+}
 
 # Render assets/app-icon.svg into an Apple iconset and compile to .icns.
 iconset="$stage/YumuZip.iconset"
@@ -58,8 +79,21 @@ cp "$stage/YumuZip.icns" "$app/Contents/Resources/YumuZip.icns"
 cp "$repo_root/LICENSE" "$app/Contents/Resources/LICENSE"
 cp "$repo_root/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
 
-# Ad-hoc sign so Apple Silicon accepts the combined universal binary.
-codesign --force --deep --sign - "$app"
+if [[ -n "$certificate" && -n "$password" && -n "$identity" ]]; then
+  keychain="$stage/signing.keychain-db"
+  keychain_password="$(openssl rand -hex 32)"
+  printf '%s' "$certificate" | base64 -D > "$stage/signing.p12"
+  run_private security create-keychain -p "$keychain_password" "$keychain"
+  run_private security unlock-keychain -p "$keychain_password" "$keychain"
+  run_private security import "$stage/signing.p12" -k "$keychain" -P "$password" -T /usr/bin/codesign
+  rm -f "$stage/signing.p12"
+  run_private security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
+
+  run_private codesign --force --options runtime --timestamp --sign "$identity" --keychain "$keychain" "$app"
+else
+  # Ad-hoc sign so Apple Silicon accepts the combined universal binary.
+  codesign --force --deep --sign - "$app"
+fi
 
 ln -s /Applications "$dmg_root/Applications"
 
@@ -71,5 +105,12 @@ hdiutil create \
   -ov \
   -format UDZO \
   "$dmg_path"
+
+if [[ -n "$keychain" ]]; then
+  run_private codesign --force --timestamp --sign "$identity" --keychain "$keychain" "$dmg_path"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    echo "signed=true" >> "$GITHUB_OUTPUT"
+  fi
+fi
 
 echo "Created $dmg_path"
