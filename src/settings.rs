@@ -20,6 +20,24 @@ fn default_autoplay() -> bool {
     true
 }
 
+fn default_zoom() -> f32 {
+    1.0
+}
+
+/// The interface zoom Settings and Cmd+Plus/Minus may choose, from half to
+/// double size.
+pub const ZOOM_MIN: f32 = 0.5;
+pub const ZOOM_MAX: f32 = 2.0;
+
+/// `zoom` kept within [`ZOOM_MIN`]..=[`ZOOM_MAX`] in steps of 10%, or 100%
+/// when it is not a number.
+pub fn clamp_zoom(zoom: f32) -> f32 {
+    if !zoom.is_finite() {
+        return default_zoom();
+    }
+    ((zoom * 10.0).round() / 10.0).clamp(ZOOM_MIN, ZOOM_MAX)
+}
+
 /// How YumuZip picks follow-up songs for Autoplay and Start radio.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -133,6 +151,9 @@ pub struct Settings {
     /// Which release channel to check for updates (Stable or Nightly).
     #[serde(default, deserialize_with = "update_channel_or_default")]
     pub update_channel: UpdateChannel,
+    /// How large the interface is drawn, 1.0 being 100%.
+    #[serde(default = "default_zoom")]
+    pub zoom: f32,
 }
 
 fn theme_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<ThemeMode, D::Error> {
@@ -170,6 +191,7 @@ impl Default for Settings {
             repeat: RepeatMode::default(),
             radio_mode: RadioMode::default(),
             update_channel: UpdateChannel::default(),
+            zoom: default_zoom(),
         }
     }
 }
@@ -191,6 +213,7 @@ impl Settings {
         } else {
             parsed.volume = parsed.volume.clamp(0.0, 1.0);
         }
+        parsed.zoom = clamp_zoom(parsed.zoom);
         parsed
     }
 
@@ -277,6 +300,7 @@ mod tests {
             repeat: RepeatMode::One,
             radio_mode: RadioMode::YouTubeRadio,
             update_channel: UpdateChannel::Nightly,
+            zoom: 1.0,
         };
         light.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), light);
@@ -294,6 +318,7 @@ mod tests {
             repeat: RepeatMode::Off,
             radio_mode: RadioMode::SimilarArtists,
             update_channel: UpdateChannel::Stable,
+            zoom: 1.0,
         };
         dark_muted.save_to(&path).unwrap();
         let loaded = Settings::load_from(&path);
@@ -320,6 +345,10 @@ mod tests {
 
         fs::write(&path, r#"{"theme": "dark", "repeat": "forever"}"#).unwrap();
         assert_eq!(Settings::load_from(&path).repeat, RepeatMode::Off);
+        fs::write(&path, r#"{"theme": "dark", "zoom": 9.0}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).zoom, ZOOM_MAX);
+        fs::write(&path, r#"{"theme": "dark", "zoom": 1.26}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).zoom, 1.3, "kept to 10% steps");
     }
 
     #[test]
@@ -339,6 +368,7 @@ mod tests {
                 repeat: RepeatMode::Off,
                 radio_mode: RadioMode::SimilarArtists,
                 update_channel: UpdateChannel::Stable,
+                zoom: 1.0,
             }
         );
 

@@ -169,6 +169,11 @@ pub struct App {
     theme: ThemeMode,
     palette: Palette,
     theme_dirty: bool,
+    /// How large the interface is drawn (1.0 = 100%), as saved.
+    zoom: f32,
+    /// A zoom chosen in Settings or loaded at start, for the next frame to
+    /// give egui.
+    zoom_pending: Option<f32>,
     /// Whether a radio of the last song carries on when the queue ends.
     autoplay: bool,
     /// How Autoplay and Start radio pick follow-up songs.
@@ -282,6 +287,7 @@ impl App {
             repeat: self.playback.repeat,
             radio_mode: self.radio_mode,
             update_channel: self.update_channel,
+            zoom: self.zoom,
         }
     }
 
@@ -294,6 +300,8 @@ impl App {
             theme,
             palette: theme.palette(),
             theme_dirty: false,
+            zoom: settings.zoom,
+            zoom_pending: (settings.zoom != 1.0).then_some(settings.zoom),
             autoplay: settings.autoplay,
             radio_mode: settings.radio_mode,
             autoplay_request: None,
@@ -1432,6 +1440,15 @@ impl App {
                     self.sync_player_next();
                 }
             }
+            Action::SetZoom(zoom) => {
+                let zoom = crate::settings::clamp_zoom(zoom);
+                if zoom != self.zoom {
+                    self.zoom = zoom;
+                    self.zoom_pending = Some(zoom);
+                    self.volume_dirty = false;
+                    self.backend.save_settings(self.current_settings());
+                }
+            }
             Action::SetTheme(theme) => {
                 self.theme = theme;
                 self.palette = self.theme.palette();
@@ -2429,6 +2446,7 @@ impl App {
                             shuffle: self.playback.shuffle,
                             radio_mode: self.radio_mode,
                             update_channel: self.update_channel,
+                            zoom: self.zoom,
                             update: &self.update,
                             auth: &self.auth,
                             palette: &self.palette,
@@ -2596,6 +2614,7 @@ impl App {
         if std::mem::take(&mut self.theme_dirty) {
             theme::apply_mode(ui.ctx(), self.theme);
         }
+        self.sync_zoom(ui.ctx());
         if had_actions {
             ui.ctx().request_repaint();
         }
@@ -2669,6 +2688,29 @@ impl App {
             if std::mem::take(&mut self.full_fullscreen) {
                 ctx.send_viewport_cmd(Cmd::Fullscreen(true));
             }
+        }
+    }
+
+    /// Hands egui a zoom chosen in Settings, and keeps one chosen with
+    /// egui's own Cmd+Plus, Cmd+Minus and Cmd+0 within range and saved.
+    /// Only a comparison on most frames, so idle CPU is unchanged.
+    fn sync_zoom(&mut self, ctx: &egui::Context) {
+        if let Some(zoom) = self.zoom_pending.take() {
+            ctx.set_zoom_factor(zoom);
+            return;
+        }
+        let now = ctx.zoom_factor();
+        if (now - self.zoom).abs() < 0.001 {
+            return;
+        }
+        let kept = crate::settings::clamp_zoom(now);
+        if (kept - now).abs() >= 0.001 {
+            ctx.set_zoom_factor(kept);
+        }
+        if (kept - self.zoom).abs() >= 0.001 {
+            self.zoom = kept;
+            self.volume_dirty = false;
+            self.backend.save_settings(self.current_settings());
         }
     }
 
@@ -4653,6 +4695,46 @@ mod tests {
     }
 
     #[test]
+    fn zoom_from_settings_or_keyboard_stays_in_range_and_is_saved() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(Backend::offline("offline"));
+        let frame = |app: &mut App| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| app.draw_frame(ui))
+                .textures_delta
+                .clear();
+        };
+        app.apply(Action::SetZoom(1.3));
+        assert_eq!(app.zoom, 1.3);
+        assert_eq!(app.current_settings().zoom, 1.3, "saved");
+        frame(&mut app);
+        frame(&mut app);
+        assert_eq!(ctx.zoom_factor(), 1.3, "the window draws at it");
+
+        // Cmd+Plus past the limit (egui's own shortcut) is held at 200%.
+        ctx.set_zoom_factor(3.0);
+        frame(&mut app);
+        frame(&mut app);
+        frame(&mut app);
+        assert_eq!(app.zoom, crate::settings::ZOOM_MAX);
+        assert_eq!(ctx.zoom_factor(), crate::settings::ZOOM_MAX);
+        assert_eq!(app.current_settings().zoom, crate::settings::ZOOM_MAX);
+
+        app.apply(Action::SetZoom(0.1));
+        assert_eq!(
+            app.zoom,
+            crate::settings::ZOOM_MIN,
+            "Settings can't go below"
+        );
+    }
+
+    #[test]
     fn match_system_follows_the_operating_system_as_it_changes() {
         let ctx = egui::Context::default();
         let mut app = App::new(Backend::offline("offline"));
@@ -4717,7 +4799,13 @@ mod tests {
                 let bounds = tree
                     .nodes
                     .iter()
-                    .find(|(_, node)| node.label() == Some(label))
+                    .find(|(_, node)| {
+                        if label == "Theme menu" {
+                            node.role() == egui::accesskit::Role::ComboBox
+                        } else {
+                            node.label() == Some(label)
+                        }
+                    })
                     .and_then(|(_, node)| node.bounds())
                     .unwrap_or_else(|| panic!("{label:?} button is shown"));
                 let at = egui::pos2(
@@ -4741,6 +4829,8 @@ mod tests {
         // Dark -> Light while OS reports Dark.
         // The toggle is in the Settings menu.
         click_button(&mut app, "Settings", egui::Theme::Dark);
+        // Open the theme menu, then choose.
+        click_button(&mut app, "Theme menu", egui::Theme::Dark);
         let clicked_to_light = click_button(&mut app, "Light theme", egui::Theme::Dark);
         assert_eq!(app.theme, ThemeMode::Light);
         assert_eq!(
@@ -4761,6 +4851,7 @@ mod tests {
 
         // Light -> Dark while OS reports Light.
         click_button(&mut app, "Settings", egui::Theme::Light);
+        click_button(&mut app, "Theme menu", egui::Theme::Light);
         let clicked_to_dark = click_button(&mut app, "Dark theme", egui::Theme::Light);
         assert_eq!(app.theme, ThemeMode::Dark);
         assert_eq!(
@@ -4849,9 +4940,38 @@ mod tests {
         draw(&mut app, key_tap(egui::Key::Enter));
         let tree = draw(&mut app, vec![]);
         assert_eq!(app.page, Page::Settings);
-        let (graphite, _) = node(&tree, "Graphite theme").expect("theme choices shown on Settings");
         assert!(node(&tree, "Stable").is_some());
         assert!(node(&tree, "Nightly").is_some());
+
+        // Focus the theme menu and press Enter to open it.
+        let (menu, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::ComboBox)
+            .map(|(id, n)| (*id, n.clone()))
+            .expect("theme menu shown on Settings");
+        assert_eq!(
+            tree.nodes
+                .iter()
+                .find(|(id, _)| *id == menu)
+                .and_then(|(_, n)| n.label()),
+            Some("Theme"),
+            "named for screen readers"
+        );
+        draw(
+            &mut app,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Focus,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: menu,
+                    data: None,
+                },
+            )],
+        );
+        draw(&mut app, key_tap(egui::Key::Enter));
+        let tree = draw(&mut app, vec![]);
+        let (graphite, _) = node(&tree, "Graphite theme").expect("theme choices in the open menu");
 
         // Focus Graphite theme and press Enter: applies the theme.
         draw(
@@ -7928,6 +8048,7 @@ mod tests {
             repeat: RepeatMode::Off,
             radio_mode: RadioMode::SimilarArtists,
             update_channel: UpdateChannel::Stable,
+            zoom: 1.0,
         };
         let mut app = App::with_settings(
             Backend::offline_with_settings_path("offline", settings_path.clone()),
@@ -10597,6 +10718,7 @@ mod tests {
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,
+                        zoom: 1.0,
                         update,
                         auth: &auth,
                         palette: &palette,
@@ -10769,6 +10891,7 @@ mod tests {
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,
+                        zoom: 1.0,
                         update,
                         auth: &auth,
                         palette: &palette,
