@@ -132,7 +132,16 @@ summary { cursor: pointer; list-style: none; display: flex; justify-content: spa
 summary::-webkit-details-marker { display: none }
 summary::after { content: "+"; color: var(--red) }
 details[open] summary::after { content: "−" }
-footer { padding-block: 38px }
+.policy { max-width: 70ch; padding-block: clamp(36px, 6vw, 84px); overflow-wrap: anywhere }
+.policy h1 { font-size: clamp(44px, 6vw, 76px); margin: 0 0 14px }
+.policy h2 { font-size: clamp(28px, 4vw, 38px); margin-top: 1.5em; scroll-margin-top: 28px }
+.policy h3 { margin-top: 28px; color: var(--red); font-size: 21px }
+.policy p { margin-top: 16px; color: #ceccd3 }
+.policy time, .policy strong, .policy a { color: #faf9fc }
+.policy a { text-decoration: underline; text-underline-offset: 3px }
+.policy a:hover { color: var(--red) }
+.policy code { font-size: .95em; color: #ffb2bd }
+footer { padding-block: 38px; flex-wrap: wrap }
 footer p { color: var(--muted); font-size: 13px }
 @media (max-width: 960px) {
   .hero { grid-template-columns: 1fr; gap: 50px; padding-bottom: 108px }
@@ -145,7 +154,6 @@ footer p { color: var(--muted); font-size: 13px }
   .band { grid-template-columns: 1fr 1fr; gap: 28px 12px }
   .band div:nth-child(odd) { padding: 0; border: 0 }
   .split { grid-template-columns: minmax(0,1fr); gap: 36px }
-  footer { flex-wrap: wrap }
 }
 @media (max-width: 700px) {
   nav { display: none }
