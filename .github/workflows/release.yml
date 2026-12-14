@@ -152,6 +152,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      # v8 enforces artifact digest verification (fails on mismatch rather than
+      # warning as v4 did), which is intentional for release binaries.
       - uses: actions/download-artifact@v8
         with:
           pattern: dist-*

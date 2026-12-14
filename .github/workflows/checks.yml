@@ -64,7 +64,9 @@ jobs:
               ;;
           esac
 
-          changed="$(git diff --name-only "$base" HEAD)" \
+          # Disable rename detection so moving a Rust file into a skipped
+          # folder still reports its source path as changed.
+          changed="$(git -c core.quotepath=false diff --no-renames --name-only "$base" HEAD)" \
             || run_all "git diff failed"
           [[ -n "$changed" ]] || run_all "no changed files found"
           echo "Changed files:"
@@ -72,14 +74,19 @@ jobs:
 
           # Paths that cannot affect the Rust build or its tests. Keep this a
           # list of what is safe to skip, so a new kind of file runs the
-          # checks by default.
-          docs_only='^(site/|packaging/|README\.md$|CONTRIBUTING\.md$|THIRD_PARTY_NOTICES\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|\.gitignore$|\.gitattributes$|\.github/pull_request_template\.md$|\.github/workflows/(pages|release)\.yml$)'
-          if grep -qvE "$docs_only" <<< "$changed"; then
+          # checks by default. (.gitattributes is excluded because it can
+          # affect checkout encoding/line endings for build inputs.)
+          docs_only='^(site/|packaging/|README\.md$|CONTRIBUTING\.md$|THIRD_PARTY_NOTICES\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|\.gitignore$|\.github/pull_request_template\.md$|\.github/workflows/(pages|release)\.yml$)'
+          rc=0
+          grep -qvE "$docs_only" <<< "$changed" || rc=$?
+          if [[ "$rc" -eq 1 ]]; then
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+            echo "Only docs, website or packaging changed; skipping the Rust checks."
+          elif [[ "$rc" -eq 0 ]]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "Rust-relevant files changed; running the full checks."
           else
-            echo "rust=false" >> "$GITHUB_OUTPUT"
-            echo "Only docs, website or packaging changed; skipping the Rust checks."
+            run_all "grep exited with status $rc"
           fi
 
   checks:
