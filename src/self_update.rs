@@ -41,6 +41,10 @@ const RESTART_LOCK: &str = "restart.lock";
 /// fails, so no other running copy tidies or updates meanwhile.
 const UPDATE_LOCK: &str = "update.lock";
 
+/// Left in staging when the previous macOS bundle could not be moved out of
+/// it, so neither a retry nor a later start deletes the only working copy.
+const KEPT_MARKER: &str = "previous-version-kept";
+
 /// This process's hold on [`UPDATE_LOCK`], once it has it.
 static UPDATE_LOCK_HELD: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
 
@@ -200,6 +204,13 @@ pub async fn prepare(
         .staging()
         .ok_or("YumuZip could not tell which folder it is in.")?;
     take_update_lock()?;
+    if staging.join(KEPT_MARKER).exists() {
+        release_update_lock();
+        return Err(format!(
+            "The previous version of YumuZip is still in {}. Move it out, then try again.",
+            staging.display()
+        ));
+    }
     let _ = std::fs::remove_dir_all(&staging);
     if std::fs::create_dir_all(&staging).is_err() {
         release_update_lock();
@@ -340,7 +351,12 @@ fn apply_and_relaunch(staged: &Staged) -> Result<(), String> {
                 let kept = (1..100)
                     .filter_map(|n| unused_backup(target, n))
                     .find(|path| std::fs::rename(&staged.new, path).is_ok())
-                    .unwrap_or_else(|| staged.new.clone());
+                    .unwrap_or_else(|| {
+                        if let Some(staging) = target.staging() {
+                            let _ = std::fs::write(staging.join(KEPT_MARKER), "");
+                        }
+                        staged.new.clone()
+                    });
                 return Err(format!(
                     "{why} The previous version is at {}.",
                     kept.display()
@@ -517,7 +533,9 @@ fn tidy_target(target: &Target) {
     if lock.try_lock().is_err() {
         return;
     }
-    if let Some(staging) = target.staging() {
+    if let Some(staging) = target.staging()
+        && !staging.join(KEPT_MARKER).exists()
+    {
         let _ = std::fs::remove_dir_all(staging);
     }
     if let (Target::Program(_), Some(backup)) = (target, target.backup()) {
@@ -638,6 +656,18 @@ mod tests {
             unused_backup(&target, 2),
             Some(dir.join(".YumuZip.app.old-2"))
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn tidying_keeps_a_previous_version_left_in_staging() {
+        let dir = scratch("kept");
+        let target = Target::Bundle(dir.join("YumuZip.app"));
+        let staging = target.staging().unwrap();
+        std::fs::create_dir_all(staging.join("unpacked/YumuZip.app")).unwrap();
+        std::fs::write(staging.join(KEPT_MARKER), "").unwrap();
+        tidy_target(&target);
+        assert!(staging.join("unpacked/YumuZip.app").exists());
     }
 
     #[test]
