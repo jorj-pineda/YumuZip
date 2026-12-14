@@ -65,13 +65,19 @@ fn main() {
 fn app_icon() {
     let path = Path::new("assets/app-icon.svg");
     println!("cargo:rerun-if-changed={}", path.display());
-    let rgba = render_icon(APP_ICON_SIDE);
+    // macOS expects Apple's 824/1024 Dock padding baked into app-icon.svg;
+    // Windows and Linux taskbar/window icons fill the full square.
+    let full_bleed = std::env::var("CARGO_CFG_TARGET_OS").ok().as_deref() != Some("macos");
+    let rgba = render_icon(APP_ICON_SIDE, full_bleed);
     let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
     std::fs::write(Path::new(&out).join("app-icon.rgba"), rgba).expect("write app icon");
 }
 
 /// Draws assets/app-icon.svg at `side` pixels, straight RGBA.
-fn render_icon(side: u32) -> Vec<u8> {
+/// When `full_bleed` is true, zooms onto the 824×824 rounded tile (leaving a
+/// small anti-aliasing margin) so Windows/Linux taskbar icons match native app
+/// icon sizes instead of carrying macOS's extra Dock padding.
+fn render_icon(side: u32, full_bleed: bool) -> Vec<u8> {
     let path = Path::new("assets/app-icon.svg");
     let data = std::fs::read(path).expect("readable app icon");
     let tree = resvg::usvg::Tree::from_data(
@@ -82,10 +88,18 @@ fn render_icon(side: u32) -> Vec<u8> {
     .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side).expect("non-zero size");
     let size = tree.size();
-    let transform = resvg::tiny_skia::Transform::from_scale(
-        side as f32 / size.width(),
-        side as f32 / size.height(),
-    );
+    let transform = if full_bleed {
+        const TILE_INSET: f32 = 92.0;
+        const TILE_SPAN: f32 = 1024.0 - 2.0 * TILE_INSET;
+        let scale = side as f32 / TILE_SPAN;
+        resvg::tiny_skia::Transform::from_scale(scale, scale)
+            .pre_translate(-TILE_INSET, -TILE_INSET)
+    } else {
+        resvg::tiny_skia::Transform::from_scale(
+            side as f32 / size.width(),
+            side as f32 / size.height(),
+        )
+    };
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     pixmap
         .pixels()
@@ -105,7 +119,7 @@ const EXE_ICON_SIDES: [u32; 4] = [16, 32, 48, 256];
 fn embed_windows_icon() {
     let images: Vec<(u32, Vec<u8>)> = EXE_ICON_SIDES
         .into_iter()
-        .map(|side| (side, render_icon(side)))
+        .map(|side| (side, render_icon(side, true)))
         .collect();
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     let ico = out.join("yumu.ico");

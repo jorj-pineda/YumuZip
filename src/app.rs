@@ -10226,6 +10226,16 @@ mod tests {
         let edge = pixel(side * 3 / 20, side / 2);
         assert_eq!(edge[3], 255);
         assert!(edge[0] > 150 && edge[1] < 80 && edge[2] < 80, "{edge:?}");
+        // Non-macOS targets crop out Apple's Dock padding so taskbar icons fill
+        // the full square.
+        if !cfg!(target_os = "macos") {
+            let near_edge = pixel(side / 20, side / 2);
+            assert_eq!(near_edge[3], 255, "full-bleed tile reaches near the edge");
+            assert!(
+                near_edge[0] > 150 && near_edge[1] < 80 && near_edge[2] < 80,
+                "{near_edge:?}"
+            );
+        }
     }
 
     #[test]
