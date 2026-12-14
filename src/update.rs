@@ -156,11 +156,15 @@ pub fn evaluate_releases_json(body: &[u8], current_version: &str) -> Result<Chec
     let Some(releases) = json.as_array() else {
         return Err("Unexpected response from GitHub.".to_string());
     };
-    // A build with a suffix (0.2.1-beta.1) comes before its plain version,
-    // so 0.2.1 itself is newer for it.
-    let (core, suffixed) = match current_version.split_once(['-', '+']) {
+    // A prerelease build (0.2.1-beta.1) comes before its plain version, so
+    // 0.2.1 itself is newer for it. Build metadata (0.2.1+local) changes
+    // nothing.
+    let without_build = current_version
+        .split_once('+')
+        .map_or(current_version, |(version, _)| version);
+    let (core, suffixed) = match without_build.split_once('-') {
         Some((core, _)) => (core, true),
-        None => (current_version, false),
+        None => (without_build, false),
     };
     let Some(current) = parse_stable_version(core) else {
         return Ok(CheckOutcome::UpToDate);
@@ -424,7 +428,12 @@ mod tests {
         );
         assert!(evaluate_releases_json(b"{}", "0.1.3").is_err());
 
-        // A suffixed build is older than its plain version.
+        // Build metadata does not make a build older.
+        assert_eq!(
+            evaluate_releases_json(list.as_bytes(), "0.1.3+local"),
+            Ok(CheckOutcome::UpToDate)
+        );
+        // A prerelease build is older than its plain version.
         assert_eq!(
             evaluate_releases_json(list.as_bytes(), "0.1.3-beta.1"),
             Ok(CheckOutcome::Available(Release {
