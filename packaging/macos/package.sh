@@ -24,6 +24,12 @@ if [[ ! "$version" =~ ^[0-9A-Za-z.+-]+$ ]]; then
   exit 2
 fi
 
+bundle_version="${BUNDLE_VERSION:-$version}"
+if [[ ! "$bundle_version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+  echo "invalid bundle version (must be numeric MAJOR.MINOR.PATCH): $bundle_version" >&2
+  exit 2
+fi
+
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 icon_svg="$repo_root/assets/app-icon.svg"
 plist_template="$repo_root/packaging/macos/Info.plist"
@@ -72,7 +78,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create -output "$app/Contents/MacOS/yumuzip" "$arm64_bin" "$x86_64_bin"
 chmod 755 "$app/Contents/MacOS/yumuzip"
 
-sed "s/__VERSION__/$version/g" "$plist_template" > "$app/Contents/Info.plist"
+sed "s/__VERSION__/$bundle_version/g" "$plist_template" > "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 
 cp "$stage/YumuZip.icns" "$app/Contents/Resources/YumuZip.icns"

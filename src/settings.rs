@@ -34,6 +34,8 @@ pub enum RadioMode {
 }
 
 impl RadioMode {
+    pub const ALL: [Self; 2] = [Self::SimilarArtists, Self::YouTubeRadio];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::SimilarArtists => "Similar artists",
@@ -47,6 +49,35 @@ impl RadioMode {
                 "Blend the artist and similar artists so new releases stay on-vibe."
             }
             Self::YouTubeRadio => "Use YouTube Music's default song radio mix.",
+        }
+    }
+}
+
+/// Which GitHub release channel YumuZip checks for updates.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    /// Tested, versioned releases (recommended).
+    #[default]
+    Stable,
+    /// Daily prerelease builds from `main` with the latest changes.
+    Nightly,
+}
+
+impl UpdateChannel {
+    pub const ALL: [Self; 2] = [Self::Stable, Self::Nightly];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stable => "Stable",
+            Self::Nightly => "Nightly",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Stable => "Tested versioned releases (recommended).",
+            Self::Nightly => "Daily builds from main with the latest fixes and features.",
         }
     }
 }
@@ -74,6 +105,9 @@ pub struct Settings {
     /// How Autoplay and Start radio pick follow-up songs.
     #[serde(default, deserialize_with = "radio_mode_or_default")]
     pub radio_mode: RadioMode,
+    /// Which release channel to check for updates (Stable or Nightly).
+    #[serde(default, deserialize_with = "update_channel_or_default")]
+    pub update_channel: UpdateChannel,
 }
 
 fn theme_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<ThemeMode, D::Error> {
@@ -88,6 +122,13 @@ fn radio_mode_or_default<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
+fn update_channel_or_default<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<UpdateChannel, D::Error> {
+    let value = serde_json::Value::deserialize(value)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -97,6 +138,7 @@ impl Default for Settings {
             autoplay: default_autoplay(),
             shuffle: false,
             radio_mode: RadioMode::default(),
+            update_channel: UpdateChannel::default(),
         }
     }
 }
@@ -202,6 +244,7 @@ mod tests {
             autoplay: true,
             shuffle: true,
             radio_mode: RadioMode::YouTubeRadio,
+            update_channel: UpdateChannel::Nightly,
         };
         light.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), light);
@@ -217,6 +260,7 @@ mod tests {
             autoplay: false,
             shuffle: false,
             radio_mode: RadioMode::SimilarArtists,
+            update_channel: UpdateChannel::Stable,
         };
         dark_muted.save_to(&path).unwrap();
         let loaded = Settings::load_from(&path);
@@ -257,6 +301,7 @@ mod tests {
                 autoplay: true,
                 shuffle: false,
                 radio_mode: RadioMode::SimilarArtists,
+                update_channel: UpdateChannel::Stable,
             }
         );
 

@@ -897,9 +897,9 @@ impl Backend {
         });
     }
 
-    /// Checks GitHub Releases for a newer stable version of YumuZip off the UI
-    /// thread and reports the result as an [`Event::UpdateChecked`].
-    pub fn check_for_updates(&self, request: u64) {
+    /// Checks GitHub Releases for a newer version of YumuZip on `channel` off
+    /// the UI thread and reports the result as an [`Event::UpdateChecked`].
+    pub fn check_for_updates(&self, channel: crate::settings::UpdateChannel, request: u64) {
         if cfg!(test) {
             return;
         }
@@ -908,7 +908,7 @@ impl Backend {
         let runtime = self.runtime.as_ref().expect("runtime lives until drop");
         runtime.spawn(async move {
             let result = match tools_http_client() {
-                Ok(client) => crate::update::check_latest(&client).await,
+                Ok(client) => crate::update::check_latest(&client, channel).await,
                 Err(why) => Err(why),
             };
             let _ = events.send(Event::UpdateChecked { request, result });

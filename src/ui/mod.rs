@@ -18,6 +18,7 @@ pub mod player_bar;
 pub mod queue;
 pub mod save_to;
 pub mod search;
+pub mod settings;
 pub mod sidebar;
 
 use std::time::Duration;
@@ -68,6 +69,7 @@ pub enum Page {
     Home,
     Search,
     Library,
+    Settings,
     Detail {
         kind: DetailKind,
         id: String,
@@ -103,6 +105,7 @@ impl Page {
             Self::Home => "Home",
             Self::Search => "Search",
             Self::Library => "Library",
+            Self::Settings => "Settings",
             Self::Detail { title, .. } => title,
         }
     }
@@ -281,6 +284,8 @@ pub enum Action {
     KeepArtwork(ArtworkKey),
     /// Revoke the saved Google sign-in.
     SignOut,
-    /// Check GitHub Releases for a newer stable version of YumuZip.
+    /// Check GitHub Releases for a newer version of YumuZip on the selected channel.
     CheckForUpdates,
+    /// Switch between Stable and Nightly update channels.
+    SetUpdateChannel(crate::settings::UpdateChannel),
 }
