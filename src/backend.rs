@@ -503,10 +503,19 @@ pub enum Event {
         result: Result<ForYouUpdate, String>,
     },
     /// User's signed-in YouTube Music library (playlists and albums) loaded.
+    /// Its `artists` section is empty here: [`Event::LibraryArtistsLoaded`]
+    /// follows with it, so slow artists never hold the rest back.
     LibraryLoaded {
         attempt: u64,
         request: u64,
         result: Result<LibraryData, String>,
+    },
+    /// The Library's Artists section, loaded after [`Event::LibraryLoaded`]
+    /// for the same request.
+    LibraryArtistsLoaded {
+        attempt: u64,
+        request: u64,
+        result: Result<LibrarySection, String>,
     },
     /// Another batch of saved playlists, albums or artists loaded for a
     /// large Library.
@@ -2005,8 +2014,19 @@ impl Backend {
     pub fn load_library(&self, attempt: u64, request: u64) {
         let events = self.events.clone();
         let window = self.window.clone();
-        let answer = move |result| {
-            let _ = events.send(Event::LibraryLoaded {
+        let answer = {
+            let (events, window) = (events.clone(), window.clone());
+            move |result| {
+                let _ = events.send(Event::LibraryLoaded {
+                    attempt,
+                    request,
+                    result,
+                });
+                window.request_repaint();
+            }
+        };
+        let answer_artists = move |result| {
+            let _ = events.send(Event::LibraryArtistsLoaded {
                 attempt,
                 request,
                 result,
@@ -2054,8 +2074,22 @@ impl Backend {
             if matches!(playlists_res, Err(TvAuthedError::StaleAttempt)) {
                 return;
             }
-            // Albums and artists load side by side, so artists add no wait
-            // beyond the slower of the two.
+            let albums_res =
+                fetch_tv_library_section(&ctx, &client, attempt, "FEmusic_liked_albums").await;
+            if matches!(albums_res, Err(TvAuthedError::StaleAttempt)) {
+                return;
+            }
+            let playlists = playlists_res.map_err(tv_library_error);
+            let albums = albums_res.map_err(tv_library_error);
+            if let (Err(why), Err(_)) = (&playlists, &albums) {
+                return answer(Err(why.clone()));
+            }
+            answer(Ok(LibraryData {
+                playlists,
+                albums,
+                artists: Ok(LibrarySection::default()),
+            }));
+            // Artists come after, so the rest of the library shows at once.
             let artists = collect_tv_library_continuation_pages(
                 TV_LIBRARY_ARTISTS_TOKEN.to_string(),
                 std::collections::HashSet::new(),
@@ -2075,25 +2109,12 @@ impl Backend {
                         .await
                     }
                 },
-            );
-            let albums = fetch_tv_library_section(&ctx, &client, attempt, "FEmusic_liked_albums");
-            let (albums_res, artists_res) = tokio::join!(albums, artists);
-            if matches!(albums_res, Err(TvAuthedError::StaleAttempt))
-                || matches!(artists_res, Err(TvAuthedError::StaleAttempt))
-            {
+            )
+            .await;
+            if matches!(artists, Err(TvAuthedError::StaleAttempt)) {
                 return;
             }
-            let playlists = playlists_res.map_err(tv_library_error);
-            let albums = albums_res.map_err(tv_library_error);
-            let artists = artists_res.map_err(tv_library_error);
-            match (&playlists, &albums, &artists) {
-                (Err(why), Err(_), Err(_)) => answer(Err(why.clone())),
-                _ => answer(Ok(LibraryData {
-                    playlists,
-                    albums,
-                    artists,
-                })),
-            }
+            answer_artists(artists.map_err(tv_library_error));
         });
         gate.library_task = Some(handle);
     }

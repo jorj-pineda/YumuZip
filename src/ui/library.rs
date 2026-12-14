@@ -67,6 +67,8 @@ pub struct LibraryView {
     pub more_playlists_error: Option<String>,
     pub more_albums_error: Option<String>,
     pub more_artists_error: Option<String>,
+    /// The Artists section is still coming, after the rest of the library.
+    pub artists_loading: bool,
     pub tab: LibraryTab,
     pub state: LibraryLoad,
 }
@@ -181,6 +183,9 @@ pub fn show_signed_in(
             if super::clicked(&ui.add(retry)) {
                 actions.push(Action::RefreshLibrary);
             }
+        }
+        LibraryLoad::Loaded(_) if library.tab == LibraryTab::Artists && library.artists_loading => {
+            ui.label(RichText::new("Loading your artists…").weak());
         }
         LibraryLoad::Loaded(data) => {
             let section = match library.tab {
