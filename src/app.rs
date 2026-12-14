@@ -174,6 +174,9 @@ pub struct App {
     /// A zoom chosen in Settings or loaded at start, for the next frame to
     /// give egui.
     zoom_pending: Option<f32>,
+    /// The zoom egui drew the last frame at. The window size eframe reports
+    /// at the start of a frame was measured at it, before a new zoom applies.
+    measured_zoom: f32,
     /// Whether a radio of the last song carries on when the queue ends.
     autoplay: bool,
     /// How Autoplay and Start radio pick follow-up songs.
@@ -303,6 +306,7 @@ impl App {
             theme_dirty: false,
             zoom: settings.zoom,
             zoom_pending: (settings.zoom != 1.0).then_some(settings.zoom),
+            measured_zoom: 1.0,
             autoplay: settings.autoplay,
             radio_mode: settings.radio_mode,
             autoplay_request: None,
@@ -2649,19 +2653,25 @@ impl App {
         // A focused toggle button gives its focus to the one replacing it.
         ui::mini::pass_toggle_focus(ctx, !self.mini);
         if self.mini {
+            let measured_zoom = self.measured_zoom;
+            let zoom_now = ctx.zoom_factor();
             let (size, maximized, fullscreen) = ctx.input(|i| {
                 let v = i.viewport();
                 (
-                    // Wayland gives no inner rect; the drawing area has the
-                    // same size.
-                    Some(v.inner_rect.map_or(i.viewport_rect().size(), |r| r.size())),
+                    // Kept as at 100% zoom, so a zoom changed in the mini
+                    // player restores the same window on screen. Wayland
+                    // gives no inner rect; the drawing area has the same size.
+                    Some(
+                        v.inner_rect
+                            .map_or(i.viewport_rect().size() * zoom_now, |r| {
+                                r.size() * measured_zoom
+                            }),
+                    ),
                     v.maximized.unwrap_or(false),
                     v.fullscreen.unwrap_or(false),
                 )
             });
-            // Kept as at 100% zoom, so a zoom changed in the mini player
-            // restores the same window on screen.
-            self.full_size = size.map(|s| s * ctx.zoom_factor());
+            self.full_size = size;
             self.full_maximized = maximized;
             self.full_fullscreen = fullscreen;
             // A maximized or fullscreen window ignores a new size.
@@ -2754,6 +2764,7 @@ impl App {
                 self.mini_resize_pending = Some(Instant::now());
             }
         }
+        self.measured_zoom = ctx.zoom_factor();
     }
 
     /// Gives the window the mini player's size once it is neither maximized
@@ -4836,6 +4847,34 @@ mod tests {
                 _ => None,
             });
         assert_eq!(asked, Some(egui::vec2(1980.0, 1260.0)));
+
+        // Entering the mini player on the frame a new zoom takes effect keeps
+        // the size eframe measured at the old zoom.
+        let mut app = App::new(Backend::offline("offline"));
+        frame_with(&mut app, vec![key(egui::Key::Plus)]);
+        app.apply(Action::ToggleMiniPlayer);
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 700.0),
+            )),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .inner_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1100.0, 700.0),
+        ));
+        ctx.run_ui(input, |ui| {
+            assert_eq!(ui.ctx().zoom_factor(), 1.1, "the new zoom is in effect");
+            app.draw_frame(ui);
+        })
+        .textures_delta
+        .clear();
+        assert_eq!(app.full_size, Some(egui::vec2(1100.0, 700.0)));
 
         app.apply(Action::SetZoom(0.1));
         assert_eq!(
