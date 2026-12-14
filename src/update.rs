@@ -27,8 +27,9 @@ pub fn short_commit(sha: &str) -> &str {
 const LATEST_RELEASE_API: &str = "https://api.github.com/repos/jorj-pineda/YumuZip/releases/latest";
 
 /// GitHub API endpoint listing the most recent releases, prereleases
-/// included, newest first. Ten is plenty: only the newest few can be ahead of
-/// a running build.
+/// included, newest first. Releases are tagged in rising version order
+/// (v0.1.2, v0.1.3, ..., v0.2.0, v0.2.1), so the highest version is always
+/// among the newest few and one short page is enough.
 const RECENT_RELEASES_API: &str =
     "https://api.github.com/repos/jorj-pineda/YumuZip/releases?per_page=10";
 
@@ -38,8 +39,11 @@ pub const LATEST_RELEASE_PAGE: &str = "https://github.com/jorj-pineda/YumuZip/re
 /// Allowed prefix for release tag URLs opened from the UI.
 const RELEASE_TAG_PREFIX: &str = "https://github.com/jorj-pineda/YumuZip/releases/tag/";
 
-/// Maximum API response body size read into memory (512 KiB).
+/// Maximum API response body size read into memory: 512 KiB for one
+/// release, 2 MiB for the list, whose ten entries each carry their notes and
+/// file list.
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
+const MAX_LIST_BYTES: usize = 2 * 1024 * 1024;
 
 /// A newer release found on GitHub.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,8 +147,9 @@ pub fn evaluate_release_json(body: &[u8], current_version: &str) -> Result<Check
 
 /// Evaluates a GitHub `/releases` list for the Nightly channel: the newest
 /// published release, prerelease or not, whose version is above
-/// `current_version`. Drafts and tags that are not `vMAJOR.MINOR.PATCH`
-/// (such as the old rolling `nightly` tag) are skipped.
+/// `current_version`. Drafts and tags that are not exactly
+/// `vMAJOR.MINOR.PATCH` (such as the old rolling `nightly` tag, or `V1.0.0`)
+/// are skipped.
 pub fn evaluate_releases_json(body: &[u8], current_version: &str) -> Result<CheckOutcome, String> {
     let json: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| "Unexpected response from GitHub.".to_string())?;
@@ -159,14 +164,17 @@ pub fn evaluate_releases_json(body: &[u8], current_version: &str) -> Result<Chec
         .filter(|release| release["draft"].as_bool() != Some(true))
         .filter_map(|release| {
             let tag = release["tag_name"].as_str()?;
-            Some((parse_stable_version(tag)?, tag, release))
+            let version @ (major, minor, patch) = parse_stable_version(tag)?;
+            (tag == format!("v{major}.{minor}.{patch}")).then_some(version)
         })
-        .filter(|(version, _, _)| *version > current)
-        .max_by_key(|(version, _, _)| *version);
+        .filter(|version| *version > current)
+        .max();
     Ok(match newest {
-        Some(((major, minor, patch), tag, release)) => CheckOutcome::Available(Release {
+        // The page is built from the checked tag, never taken from the
+        // response, so the button opens the release it names.
+        Some((major, minor, patch)) => CheckOutcome::Available(Release {
             version: format!("{major}.{minor}.{patch}"),
-            url: safe_release_url(release["html_url"].as_str(), tag),
+            url: format!("{RELEASE_TAG_PREFIX}v{major}.{minor}.{patch}"),
         }),
         None => CheckOutcome::UpToDate,
     })
@@ -191,7 +199,10 @@ pub async fn check_latest(
         .map_err(|_| "Could not reach GitHub to check for updates.".to_string())?;
 
     let status = response.status();
-    if status == reqwest::StatusCode::NOT_FOUND {
+    // No stable release yet answers 404 on Stable. The list never does (it
+    // is empty instead), so a 404 there means GitHub could not find the
+    // project at all.
+    if status == reqwest::StatusCode::NOT_FOUND && channel == UpdateChannel::Stable {
         return Ok(CheckOutcome::UpToDate);
     }
     if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS
@@ -208,7 +219,11 @@ pub async fn check_latest(
         .await
         .map_err(|_| "Could not read update information from GitHub.".to_string())?
     {
-        if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+        let cap = match channel {
+            UpdateChannel::Stable => MAX_RESPONSE_BYTES,
+            UpdateChannel::Nightly => MAX_LIST_BYTES,
+        };
+        if body.len().saturating_add(chunk.len()) > cap {
             return Err("Unexpected response from GitHub.".to_string());
         }
         body.extend_from_slice(&chunk);
@@ -366,9 +381,11 @@ mod tests {
             )
         };
         let list = format!(
-            "[{}, {}, {}, {}, {}]",
+            "[{}, {}, {}, {}, {}, {}, {}]",
             release("v0.1.4", true, true),
             release("nightly", false, true),
+            release("V0.1.9", false, true),
+            release("0.1.8", false, true),
             release("v0.1.3", false, true),
             release("v0.1.2", false, true),
             release("v0.1.1", false, false),
@@ -399,5 +416,16 @@ mod tests {
             }))
         );
         assert!(evaluate_releases_json(b"{}", "0.1.3").is_err());
+
+        // The page comes from the tag, whatever html_url says.
+        let odd_url =
+            r#"[{"tag_name": "v0.1.5", "html_url": "https://example.com/", "draft": false}]"#;
+        assert_eq!(
+            evaluate_releases_json(odd_url.as_bytes(), "0.1.3"),
+            Ok(CheckOutcome::Available(Release {
+                version: "0.1.5".into(),
+                url: page("v0.1.5"),
+            }))
+        );
     }
 }
