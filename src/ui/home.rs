@@ -68,11 +68,10 @@ pub fn show(
 ) {
     ui.horizontal(|ui| {
         ui.heading(Page::Home.title());
-        if !matches!(home.state, HomeLoad::Loading) {
-            ui.add_space(8.0);
-            if super::clicked(&ui.button("Refresh")) {
-                actions.push(Action::RefreshHome);
-            }
+        ui.add_space(4.0);
+        let loading = matches!(home.state, HomeLoad::Loading);
+        if super::icons::refresh_button(ui, loading, palette.secondary, palette.text) {
+            actions.push(Action::RefreshHome);
         }
     });
     ui.add_space(8.0);
