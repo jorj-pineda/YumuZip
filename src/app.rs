@@ -187,7 +187,8 @@ pub struct App {
     close_requested: bool,
     /// Whether the window is the mini player.
     mini: bool,
-    /// The full window's size when it became the mini player, to go back to.
+    /// The full window's size when it became the mini player, to go back to,
+    /// in points at 100% zoom.
     full_size: Option<egui::Vec2>,
     /// Whether the full window was maximized or fullscreen, to go back to.
     full_maximized: bool,
@@ -2658,7 +2659,9 @@ impl App {
                     v.fullscreen.unwrap_or(false),
                 )
             });
-            self.full_size = size;
+            // Kept as at 100% zoom, so a zoom changed in the mini player
+            // restores the same window on screen.
+            self.full_size = size.map(|s| s * ctx.zoom_factor());
             self.full_maximized = maximized;
             self.full_fullscreen = fullscreen;
             // A maximized or fullscreen window ignores a new size.
@@ -2676,6 +2679,7 @@ impl App {
             let size = self
                 .full_size
                 .take()
+                .map(|s| s / ctx.zoom_factor())
                 .unwrap_or(egui::vec2(FULL_SIZE[0], FULL_SIZE[1]))
                 .max(egui::vec2(FULL_MIN_SIZE[0], FULL_MIN_SIZE[1]));
             ctx.send_viewport_cmd(Cmd::InnerSize(size));
@@ -4808,6 +4812,30 @@ mod tests {
         app.mini_resize_pending = None;
         frame_with(&mut app, vec![key(egui::Key::Minus)]);
         assert!(app.mini_resize_pending.is_some(), "mini window resized");
+
+        // Leaving the mini player after a zoom change restores the window
+        // that was left, not one scaled by the new zoom.
+        app.full_size = Some(egui::vec2(1100.0, 700.0) * 1.8);
+        app.apply(Action::SetZoom(1.0));
+        frame_with(&mut app, vec![]);
+        app.apply(Action::ToggleMiniPlayer);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 600.0),
+            )),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+        output.textures_delta.clear();
+        let asked = output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                egui::ViewportCommand::InnerSize(size) => Some(*size),
+                _ => None,
+            });
+        assert_eq!(asked, Some(egui::vec2(1980.0, 1260.0)));
 
         app.apply(Action::SetZoom(0.1));
         assert_eq!(
