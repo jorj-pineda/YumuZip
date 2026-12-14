@@ -156,9 +156,16 @@ pub fn evaluate_releases_json(body: &[u8], current_version: &str) -> Result<Chec
     let Some(releases) = json.as_array() else {
         return Err("Unexpected response from GitHub.".to_string());
     };
-    let Some(current) = parse_stable_version(current_version) else {
+    // A build with a suffix (0.2.1-beta.1) comes before its plain version,
+    // so 0.2.1 itself is newer for it.
+    let (core, suffixed) = match current_version.split_once(['-', '+']) {
+        Some((core, _)) => (core, true),
+        None => (current_version, false),
+    };
+    let Some(current) = parse_stable_version(core) else {
         return Ok(CheckOutcome::UpToDate);
     };
+    let newer = |version: &(u64, u64, u64)| *version > current || (suffixed && *version == current);
     let newest = releases
         .iter()
         .filter(|release| release["draft"].as_bool() != Some(true))
@@ -167,7 +174,7 @@ pub fn evaluate_releases_json(body: &[u8], current_version: &str) -> Result<Chec
             let version @ (major, minor, patch) = parse_stable_version(tag)?;
             (tag == format!("v{major}.{minor}.{patch}")).then_some(version)
         })
-        .filter(|version| *version > current)
+        .filter(newer)
         .max();
     Ok(match newest {
         // The page is built from the checked tag, never taken from the
@@ -416,6 +423,15 @@ mod tests {
             }))
         );
         assert!(evaluate_releases_json(b"{}", "0.1.3").is_err());
+
+        // A suffixed build is older than its plain version.
+        assert_eq!(
+            evaluate_releases_json(list.as_bytes(), "0.1.3-beta.1"),
+            Ok(CheckOutcome::Available(Release {
+                version: "0.1.3".into(),
+                url: page("v0.1.3"),
+            }))
+        );
 
         // The page comes from the tag, whatever html_url says.
         let odd_url =
