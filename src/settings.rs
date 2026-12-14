@@ -117,7 +117,7 @@ impl UpdateChannel {
     pub fn description(self) -> &'static str {
         match self {
             Self::Stable => "Tested versioned releases (recommended).",
-            Self::Nightly => "Daily builds from main with the latest fixes and features.",
+            Self::Nightly => "Builds between stable releases, with the latest fixes and features.",
         }
     }
 }
