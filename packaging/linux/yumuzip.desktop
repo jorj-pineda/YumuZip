@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=YumuZip
+Comment=A lightweight, native desktop client for YouTube Music
+Exec=yumuzip
+Icon=yumuzip
+Terminal=false
+Categories=AudioVideo;Audio;Music;Player;
+StartupWMClass=yumuzip
