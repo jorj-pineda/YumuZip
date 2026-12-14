@@ -571,6 +571,13 @@ pub enum Event {
         request: u64,
         result: Result<crate::update::CheckOutcome, String>,
     },
+    /// How far an update's download has come.
+    UpdateProgress(crate::tools::Progress),
+    /// An update finished downloading and unpacking, or failed to.
+    UpdateStaged(Result<crate::self_update::Staged, String>),
+    /// An update was put in place and the new app started (the window
+    /// closes next), or it could not be.
+    UpdateApplied(Result<(), String>),
 }
 
 /// Fast in-memory coordination for auth operations. Never held across disk or
@@ -947,11 +954,74 @@ impl Backend {
         let window = self.window.clone();
         let runtime = self.runtime.as_ref().expect("runtime lives until drop");
         runtime.spawn(async move {
+            let installable = crate::self_update::target().is_some();
             let result = match tools_http_client() {
-                Ok(client) => crate::update::check_latest(&client, channel).await,
+                Ok(client) => crate::update::check_latest(&client, channel, installable).await,
                 Err(why) => Err(why),
             };
             let _ = events.send(Event::UpdateChecked { request, result });
+            window.request_repaint();
+        });
+    }
+
+    /// Removes what an earlier update left behind, off the UI thread.
+    pub fn tidy_update(&self) {
+        if cfg!(test) {
+            return;
+        }
+        let runtime = self.runtime.as_ref().expect("runtime lives until drop");
+        runtime.spawn_blocking(crate::self_update::tidy);
+    }
+
+    /// Downloads, checks and unpacks YumuZip `version` beside the installed
+    /// app, reporting progress and then an [`Event::UpdateStaged`].
+    pub fn download_update(&self, version: String) {
+        if cfg!(test) {
+            return;
+        }
+        let events = self.events.clone();
+        let window = self.window.clone();
+        let runtime = self.runtime.as_ref().expect("runtime lives until drop");
+        runtime.spawn(async move {
+            let send = |event| {
+                let _ = events.send(event);
+                window.request_repaint();
+            };
+            let Some(target) = crate::self_update::target() else {
+                return send(Event::UpdateStaged(Err(
+                    "This copy of YumuZip cannot update itself.".into(),
+                )));
+            };
+            let client = match tools_http_client() {
+                Ok(client) => client,
+                Err(why) => return send(Event::UpdateStaged(Err(why))),
+            };
+            // A repaint per half megabyte is plenty for a percentage.
+            let last = AtomicU64::new(0);
+            let progress = |p: crate::tools::Progress| {
+                let since = p.done.saturating_sub(last.load(Ordering::Relaxed));
+                if p.done == 0 || since >= 512 * 1024 || Some(p.done) == p.total {
+                    last.store(p.done, Ordering::Relaxed);
+                    send(Event::UpdateProgress(p));
+                }
+            };
+            let staged = crate::self_update::prepare(&client, &version, target, progress).await;
+            send(Event::UpdateStaged(staged));
+        });
+    }
+
+    /// Puts a staged update in place and starts it, off the UI thread, then
+    /// reports an [`Event::UpdateApplied`].
+    pub fn apply_update(&self, staged: crate::self_update::Staged) {
+        if cfg!(test) {
+            return;
+        }
+        let events = self.events.clone();
+        let window = self.window.clone();
+        let runtime = self.runtime.as_ref().expect("runtime lives until drop");
+        runtime.spawn_blocking(move || {
+            let result = crate::self_update::apply(&staged);
+            let _ = events.send(Event::UpdateApplied(result));
             window.request_repaint();
         });
     }

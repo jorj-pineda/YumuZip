@@ -156,6 +156,7 @@ pub fn run() -> eframe::Result {
             app.check_auth();
             app.load_home();
             app.prepare_playback();
+            app.backend.tidy_update();
             app.check_for_updates(false);
             Ok(Box::new(app))
         }),
@@ -516,6 +517,10 @@ impl App {
     /// Quiet startup checks (`manual = false`) keep errors silent; manual
     /// checks (`manual = true`) show busy feedback and any error in Settings.
     fn check_for_updates(&mut self, manual: bool) {
+        // A download or install in progress is not interrupted.
+        if self.update.installing() {
+            return;
+        }
         match self.update {
             crate::update::UpdateStatus::Checking { manual: true } => return,
             crate::update::UpdateStatus::Checking { manual: false } if manual => {
@@ -1499,9 +1504,34 @@ impl App {
                     self.update_channel = channel;
                     self.volume_dirty = false;
                     self.backend.save_settings(self.current_settings());
-                    // Trigger a fresh check on the newly selected channel.
-                    self.update = crate::update::UpdateStatus::Idle;
-                    self.check_for_updates(true);
+                    // Trigger a fresh check on the newly selected channel,
+                    // unless an update is already on its way in.
+                    if !self.update.installing() {
+                        self.update = crate::update::UpdateStatus::Idle;
+                        self.check_for_updates(true);
+                    }
+                }
+            }
+            Action::InstallUpdate => {
+                use crate::update::UpdateStatus;
+                let release = match &self.update {
+                    UpdateStatus::Available(release)
+                    | UpdateStatus::InstallFailed { release, .. } => release.clone(),
+                    _ => return,
+                };
+                if release.installable {
+                    self.backend.download_update(release.version.clone());
+                    self.update = UpdateStatus::Downloading {
+                        release,
+                        progress: None,
+                    };
+                }
+            }
+            Action::RestartToUpdate => {
+                use crate::update::UpdateStatus;
+                if let UpdateStatus::Ready { release, staged } = &self.update {
+                    self.backend.apply_update(staged.clone());
+                    self.update = UpdateStatus::Restarting(release.clone());
                 }
             }
         }
@@ -1518,7 +1548,7 @@ impl App {
         match event {
             Event::Setup(update) => self.handle_setup(update),
             Event::UpdateChecked { request, result } => {
-                if request != self.update_request {
+                if request != self.update_request || self.update.installing() {
                     return;
                 }
                 let manual = matches!(
@@ -1535,6 +1565,37 @@ impl App {
                     Err(why) if manual => crate::update::UpdateStatus::Failed(why),
                     Err(_) => crate::update::UpdateStatus::Idle,
                 };
+            }
+            Event::UpdateProgress(progress) => {
+                if let crate::update::UpdateStatus::Downloading {
+                    progress: shown, ..
+                } = &mut self.update
+                {
+                    *shown = Some(progress);
+                }
+            }
+            Event::UpdateStaged(result) => {
+                use crate::update::UpdateStatus;
+                if let UpdateStatus::Downloading { release, .. } = &self.update {
+                    let release = release.clone();
+                    self.update = match result {
+                        Ok(staged) => UpdateStatus::Ready { release, staged },
+                        Err(why) => UpdateStatus::InstallFailed { release, why },
+                    };
+                }
+            }
+            Event::UpdateApplied(result) => {
+                use crate::update::UpdateStatus;
+                if let UpdateStatus::Restarting(release) = &self.update {
+                    match result {
+                        // The new app is starting and waits for this one.
+                        Ok(()) => self.close_requested = true,
+                        Err(why) => {
+                            let release = release.clone();
+                            self.update = UpdateStatus::InstallFailed { release, why };
+                        }
+                    }
+                }
             }
             Event::Suggested { request, terms } => {
                 let suggestions = &mut self.search.suggestions;
@@ -10809,6 +10870,102 @@ mod tests {
     }
 
     #[test]
+    fn an_update_downloads_installs_on_restart_and_is_never_interrupted() {
+        use crate::self_update::Staged;
+        use crate::tools::Progress;
+        use crate::update::{CheckOutcome, Release, UpdateStatus};
+        let mut app = App::new(Backend::offline("offline"));
+        let release = Release {
+            version: "0.1.3".into(),
+            url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.1.3".into(),
+            installable: true,
+        };
+        app.update = UpdateStatus::Available(release.clone());
+
+        app.apply(Action::InstallUpdate);
+        assert_eq!(
+            app.update,
+            UpdateStatus::Downloading {
+                release: release.clone(),
+                progress: None
+            }
+        );
+        let half = Progress {
+            done: 5,
+            total: Some(10),
+        };
+        app.handle(Event::UpdateProgress(half));
+        assert!(matches!(
+            app.update,
+            UpdateStatus::Downloading { progress: Some(p), .. } if p == half
+        ));
+
+        // Neither a check nor a channel switch interrupts the download.
+        app.apply(Action::CheckForUpdates);
+        app.apply(Action::SetUpdateChannel(UpdateChannel::Nightly));
+        app.handle(Event::UpdateChecked {
+            request: app.update_request,
+            result: Ok(CheckOutcome::UpToDate),
+        });
+        assert!(
+            app.update.installing(),
+            "still downloading: {:?}",
+            app.update
+        );
+
+        // A failed download keeps the release, and Try again starts over.
+        app.handle(Event::UpdateStaged(Err(
+            "The download was interrupted.".into()
+        )));
+        assert_eq!(
+            app.update,
+            UpdateStatus::InstallFailed {
+                release: release.clone(),
+                why: "The download was interrupted.".into()
+            }
+        );
+        app.apply(Action::InstallUpdate);
+        assert!(matches!(app.update, UpdateStatus::Downloading { .. }));
+
+        let staged = Staged::for_tests("0.1.3");
+        app.handle(Event::UpdateStaged(Ok(staged.clone())));
+        assert_eq!(
+            app.update,
+            UpdateStatus::Ready {
+                release: release.clone(),
+                staged
+            }
+        );
+        app.apply(Action::RestartToUpdate);
+        assert_eq!(app.update, UpdateStatus::Restarting(release.clone()));
+        assert!(!app.close_requested);
+
+        // If the swap fails the app stays open and says why.
+        app.handle(Event::UpdateApplied(Err("No room on the disk.".into())));
+        assert!(matches!(app.update, UpdateStatus::InstallFailed { .. }));
+        assert!(!app.close_requested);
+
+        // Once the new app is started, this one closes.
+        app.update = UpdateStatus::Restarting(release);
+        app.handle(Event::UpdateApplied(Ok(())));
+        assert!(app.close_requested);
+    }
+
+    #[test]
+    fn an_update_this_copy_cannot_install_is_not_downloaded() {
+        use crate::update::{Release, UpdateStatus};
+        let mut app = App::new(Backend::offline("offline"));
+        let release = Release {
+            version: "0.1.3".into(),
+            url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.1.3".into(),
+            installable: false,
+        };
+        app.update = UpdateStatus::Available(release.clone());
+        app.apply(Action::InstallUpdate);
+        assert_eq!(app.update, UpdateStatus::Available(release));
+    }
+
+    #[test]
     fn a_refused_stream_looks_for_a_newer_yt_dlp_once_an_hour() {
         let mut app = App::new(Backend::offline("offline"));
         app.update_yt_dlp_if_refused("This song is unavailable.");
@@ -10868,6 +11025,7 @@ mod tests {
         let release = Release {
             version: "0.2.0".into(),
             url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0".into(),
+            installable: false,
         };
         app.handle(Event::UpdateChecked {
             request: req3,
@@ -10983,6 +11141,7 @@ mod tests {
         let release = Release {
             version: "0.2.0".into(),
             url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0".into(),
+            installable: false,
         };
         let available = UpdateStatus::Available(release.clone());
         let drawn = draw_sidebar(&available, vec![], &mut actions);
@@ -11108,6 +11267,7 @@ mod tests {
         let release = Release {
             version: "0.2.0".into(),
             url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0".into(),
+            installable: false,
         };
         let available = UpdateStatus::Available(release);
 
@@ -11384,6 +11544,7 @@ mod tests {
             result: Ok(CheckOutcome::Available(Release {
                 version: "0.2.0".into(),
                 url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0".into(),
+                installable: false,
             })),
         });
         draw(&mut app, vec![]);

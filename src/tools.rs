@@ -395,7 +395,7 @@ pub async fn install(
     }
 }
 
-async fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
+pub(crate) async fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, String> {
     let response = client
         .get(url)
         .send()
@@ -409,7 +409,7 @@ async fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::Response, S
 
 /// Streams `url` to `path`, hashing as it goes, and fails unless the bytes
 /// match `expected`.
-async fn download_checked(
+pub(crate) async fn download_checked(
     client: &reqwest::Client,
     url: &str,
     path: &Path,
@@ -607,7 +607,7 @@ impl InstallLock {
 
 /// Unpacks a zip into `into`, refusing entries that would land outside it
 /// and keeping Unix permission bits so programs stay runnable.
-fn unpack(reader: impl Read + std::io::Seek, into: &Path) -> Result<(), String> {
+pub(crate) fn unpack(reader: impl Read + std::io::Seek, into: &Path) -> Result<(), String> {
     let bad = |e: zip::result::ZipError| format!("The download is not a valid zip: {e}");
     let mut archive = zip::ZipArchive::new(reader).map_err(bad)?;
     std::fs::create_dir_all(into).map_err(|e| format!("Could not unpack: {e}"))?;

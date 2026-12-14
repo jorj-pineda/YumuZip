@@ -3,9 +3,9 @@
 //! prereleases (v0.1.X) included, on the Nightly channel.
 //!
 //! Runs off the UI thread on startup (quietly) and whenever the user asks from
-//! Settings. Never downloads or replaces the app binary itself: when a newer
-//! stable release exists, the UI offers a button that opens its GitHub Release
-//! page in the browser.
+//! Settings. Installing what it finds is [`crate::self_update`]'s job; a copy
+//! that cannot update itself (see [`crate::self_update::target`]) offers the
+//! release page in the browser instead.
 
 use std::time::Duration;
 
@@ -52,6 +52,10 @@ pub struct Release {
     pub version: String,
     /// Validated GitHub release page URL.
     pub url: String,
+    /// Whether this copy of YumuZip can download and install it itself
+    /// (see [`crate::self_update::target`]); otherwise the button opens
+    /// `url` in the browser.
+    pub installable: bool,
 }
 
 impl Release {
@@ -82,6 +86,30 @@ pub enum UpdateStatus {
     Available(Release),
     /// A manual check failed with a user-facing message.
     Failed(String),
+    /// The update is downloading, with how far it has come.
+    Downloading {
+        release: Release,
+        progress: Option<crate::tools::Progress>,
+    },
+    /// The update is downloaded, checked and unpacked; restarting installs it.
+    Ready {
+        release: Release,
+        staged: crate::self_update::Staged,
+    },
+    /// The update is being put in place; the app quits and starts again.
+    Restarting(Release),
+    /// Installing failed; the release page still offers it.
+    InstallFailed { release: Release, why: String },
+}
+
+impl UpdateStatus {
+    /// Downloading or installing an update, which a check must not interrupt.
+    pub fn installing(&self) -> bool {
+        matches!(
+            self,
+            Self::Downloading { .. } | Self::Ready { .. } | Self::Restarting(_)
+        )
+    }
 }
 
 /// Parses a strict stable `MAJOR.MINOR.PATCH` version (with an optional leading
@@ -139,6 +167,7 @@ pub fn evaluate_release_json(body: &[u8], current_version: &str) -> Result<Check
         Ok(CheckOutcome::Available(Release {
             version: format!("{major}.{minor}.{patch}"),
             url: safe_release_url(json["html_url"].as_str(), tag),
+            installable: false,
         }))
     } else {
         Ok(CheckOutcome::UpToDate)
@@ -186,6 +215,7 @@ pub fn evaluate_releases_json(body: &[u8], current_version: &str) -> Result<Chec
         Some((major, minor, patch)) => CheckOutcome::Available(Release {
             version: format!("{major}.{minor}.{patch}"),
             url: format!("{RELEASE_TAG_PREFIX}v{major}.{minor}.{patch}"),
+            installable: false,
         }),
         None => CheckOutcome::UpToDate,
     })
@@ -195,6 +225,7 @@ pub fn evaluate_releases_json(body: &[u8], current_version: &str) -> Result<Chec
 pub async fn check_latest(
     client: &reqwest::Client,
     channel: UpdateChannel,
+    installable: bool,
 ) -> Result<CheckOutcome, String> {
     let endpoint = match channel {
         UpdateChannel::Stable => LATEST_RELEASE_API,
@@ -240,10 +271,17 @@ pub async fn check_latest(
         body.extend_from_slice(&chunk);
     }
 
-    match channel {
+    let outcome = match channel {
         UpdateChannel::Stable => evaluate_release_json(&body, CURRENT_VERSION),
         UpdateChannel::Nightly => evaluate_releases_json(&body, CURRENT_VERSION),
-    }
+    };
+    outcome.map(|outcome| match outcome {
+        CheckOutcome::Available(release) => CheckOutcome::Available(Release {
+            installable,
+            ..release
+        }),
+        up_to_date => up_to_date,
+    })
 }
 
 #[cfg(test)]
@@ -277,6 +315,7 @@ mod tests {
             Ok(CheckOutcome::Available(Release {
                 version: "0.2.0".into(),
                 url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0".into(),
+                installable: false,
             }))
         );
     }
@@ -294,6 +333,7 @@ mod tests {
             Ok(CheckOutcome::Available(Release {
                 version: "0.10.0".into(),
                 url: "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.10.0".into(),
+                installable: false,
             }))
         );
     }
@@ -371,6 +411,7 @@ mod tests {
                 Ok(CheckOutcome::Available(Release {
                     version: "0.2.0".into(),
                     url: LATEST_RELEASE_PAGE.into(),
+                    installable: false,
                 })),
                 "url {bad_url:?} must fall back to LATEST_RELEASE_PAGE"
             );
@@ -406,6 +447,7 @@ mod tests {
             Ok(CheckOutcome::Available(Release {
                 version: "0.1.3".into(),
                 url: page("v0.1.3"),
+                installable: false,
             })),
             "prereleases count, drafts and the rolling tag do not"
         );
@@ -424,6 +466,7 @@ mod tests {
             Ok(CheckOutcome::Available(Release {
                 version: "0.2.0".into(),
                 url: page("v0.2.0"),
+                installable: false,
             }))
         );
         assert!(evaluate_releases_json(b"{}", "0.1.3").is_err());
@@ -439,6 +482,7 @@ mod tests {
             Ok(CheckOutcome::Available(Release {
                 version: "0.1.3".into(),
                 url: page("v0.1.3"),
+                installable: false,
             }))
         );
 
@@ -450,6 +494,7 @@ mod tests {
             Ok(CheckOutcome::Available(Release {
                 version: "0.1.5".into(),
                 url: page("v0.1.5"),
+                installable: false,
             }))
         );
     }

@@ -78,15 +78,49 @@ pub fn show(
         // Distinct, stable ID subtrees ensure an update arriving mid-click
         // never collides with or shifts the IDs of Sign in / account controls.
         ui.push_id("sidebar_update_available", |ui| {
-            if let UpdateStatus::Available(release) = update {
-                let button = egui::Button::new(
-                    RichText::new(release.button_label()).color(palette.on_accent),
-                )
-                .fill(palette.accent)
-                .min_size(egui::vec2(width, 28.0));
-                if update_button_clicked(&ui.add(button)) {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
+            let accent = |label: String| {
+                egui::Button::new(RichText::new(label).color(palette.on_accent))
+                    .fill(palette.accent)
+                    .min_size(egui::vec2(width, 28.0))
+            };
+            let busy = |label: String| {
+                egui::Button::new(RichText::new(label).weak()).min_size(egui::vec2(width, 28.0))
+            };
+            match update {
+                UpdateStatus::Available(release) => {
+                    if update_button_clicked(&ui.add(accent(release.button_label()))) {
+                        if release.installable {
+                            actions.push(Action::InstallUpdate);
+                        } else {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
+                        }
+                    }
                 }
+                UpdateStatus::Downloading { progress, .. } => {
+                    let label = match progress.and_then(|p| Some((p.done, p.total?))) {
+                        Some((done, total)) if total > 0 => {
+                            format!("Downloading update… {}%", done.saturating_mul(100) / total)
+                        }
+                        _ => "Downloading update…".to_string(),
+                    };
+                    ui.add(busy(label));
+                }
+                UpdateStatus::Ready { .. } => {
+                    if update_button_clicked(&ui.add(accent("Restart to update".into()))) {
+                        actions.push(Action::RestartToUpdate);
+                    }
+                }
+                UpdateStatus::Restarting(_) => {
+                    ui.add(busy("Restarting…".into()));
+                }
+                // The reason and the ways forward are on the Settings page.
+                UpdateStatus::InstallFailed { release, .. } => {
+                    let button = ui.add(accent(release.button_label()));
+                    if update_button_clicked(&button) {
+                        actions.push(Action::Open(Page::Settings));
+                    }
+                }
+                _ => {}
             }
         });
         // Only what needs the user's attention stays out of the menu.

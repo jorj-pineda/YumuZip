@@ -290,6 +290,10 @@ pub enum Action {
     SignOut,
     /// Check GitHub Releases for a newer version of YumuZip on the selected channel.
     CheckForUpdates,
+    /// Download the update that was found, to install on restart.
+    InstallUpdate,
+    /// Put the downloaded update in place and start it.
+    RestartToUpdate,
     /// Switch between Stable and Nightly update channels.
     SetUpdateChannel(crate::settings::UpdateChannel),
 }
