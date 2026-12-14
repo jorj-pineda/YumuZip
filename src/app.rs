@@ -5022,6 +5022,42 @@ mod tests {
     }
 
     #[test]
+    fn the_theme_menu_keeps_its_id_when_its_row_stacks() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(Backend::offline("offline"));
+        app.apply(Action::Open(Page::Settings));
+        let menu_at = |app: &mut App, width: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 600.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.expect("accesskit");
+            let (id, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == egui::accesskit::Role::ComboBox)
+                .expect("theme menu shown");
+            (
+                *id,
+                node.bounds().expect("placed").x1 - node.bounds().unwrap().x0,
+            )
+        };
+        menu_at(&mut app, 1300.0);
+        let (wide, _) = menu_at(&mut app, 1300.0);
+        app.apply(Action::ToggleQueue);
+        menu_at(&mut app, 760.0);
+        let (narrow, width) = menu_at(&mut app, 760.0);
+        assert!(width <= 200.5, "stacked at its own width, got {width}");
+        assert_eq!(wide, narrow, "focus follows the menu across layouts");
+    }
+
+    #[test]
     fn the_settings_page_opens_from_the_keyboard_and_applies_theme() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();

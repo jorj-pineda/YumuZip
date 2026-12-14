@@ -452,6 +452,12 @@ fn setting_row(
         ui.add(egui::Label::new(RichText::new(title).strong()).wrap());
         ui.add(egui::Label::new(RichText::new(description).weak().small()).wrap());
     };
+    // The same id in both layouts, so a focused control keeps its focus
+    // when the window is resized across the threshold.
+    let control_id = ui.id().with(("setting_control", title));
+    let control = |ui: &mut egui::Ui| {
+        ui.scope_builder(egui::UiBuilder::new().id(control_id), control);
+    };
     let gap = ui.spacing().item_spacing.x * 2.0;
     let text_width = ui.available_width() - control_width - gap;
     if text_width < MIN_TEXT {
