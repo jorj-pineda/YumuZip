@@ -1,7 +1,8 @@
 # Release signing
 
 The Release workflow builds a portable Windows zip, universal macOS DMG and
-Linux tarball. A manual run on a branch builds unsigned artifacts in the
+Linux tarball, plus the same macOS app as a zip
+(`YumuZip-<version>-macos-universal.app.zip`) for the in-app updater. A manual run on a branch builds unsigned artifacts in the
 `dry-run` environment without creating a release. A matching `v*` version tag
 runs in the `release` environment and creates a draft release.
 

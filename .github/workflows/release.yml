@@ -156,7 +156,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-macos
-          path: dist/YumuZip-*-macos-universal.dmg
+          path: |
+            dist/YumuZip-*-macos-universal.dmg
+            dist/YumuZip-*-macos-universal.app.zip
           if-no-files-found: error
 
   build-linux:
@@ -246,6 +248,7 @@ jobs:
 
           - **Windows (x86_64):** \`YumuZip-${VERSION}-windows-x86_64.zip\` — extract and run \`yumuzip.exe\`.
           - **macOS (Apple Silicon & Intel):** \`YumuZip-${VERSION}-macos-universal.dmg\` — drag \`YumuZip.app\` to Applications.
+          - **macOS, for in-app updates:** \`YumuZip-${VERSION}-macos-universal.app.zip\` — the same app, which YumuZip downloads itself when you click Update.
           - **Linux (x86_64):** \`YumuZip-${VERSION}-linux-x86_64.tar.gz\` — includes \`yumuzip\`, \`yumuzip.desktop\`, and \`yumuzip.svg\`.
           - **Checksums:** \`SHA256SUMS.txt\`.
 
