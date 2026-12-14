@@ -57,6 +57,9 @@ jobs:
   build-windows:
     name: Build Windows (x86_64)
     needs: prepare
+    # Only tag releases enter the protected `release` environment where signing
+    # secrets live; branch dry runs use `dry-run` and stay unsigned.
+    environment: ${{ needs.prepare.outputs.is_tag == 'true' && 'release' || 'dry-run' }}
     runs-on: windows-latest
     outputs:
       signed: ${{ steps.package.outputs.signed }}
@@ -73,8 +76,8 @@ jobs:
         shell: pwsh
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_CERT_PFX: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.WINDOWS_CERT_PFX || '' }}
+          WINDOWS_CERT_PASSWORD: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.WINDOWS_CERT_PASSWORD || '' }}
         run: |
           ./packaging/windows/package.ps1 `
             -Version $env:VERSION `
@@ -89,6 +92,7 @@ jobs:
   build-macos:
     name: Build macOS (universal)
     needs: prepare
+    environment: ${{ needs.prepare.outputs.is_tag == 'true' && 'release' || 'dry-run' }}
     runs-on: macos-latest
     outputs:
       signed: ${{ steps.package.outputs.signed }}
@@ -113,9 +117,9 @@ jobs:
         id: package
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_CERTIFICATE_P12: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_CERTIFICATE_P12 || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
         run: |
           bash packaging/macos/package.sh \
             "$VERSION" \
@@ -124,12 +128,12 @@ jobs:
             dist
       - name: Notarize and staple signed DMG when credentials are available
         id: notary
-        if: steps.package.outputs.signed == 'true'
+        if: needs.prepare.outputs.is_tag == 'true' && steps.package.outputs.signed == 'true'
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_ID: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_ID || '' }}
+          APPLE_TEAM_ID: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_APP_PASSWORD: ${{ needs.prepare.outputs.is_tag == 'true' && secrets.APPLE_APP_PASSWORD || '' }}
         run: |
           if [[ -z "$APPLE_ID" || -z "$APPLE_TEAM_ID" || -z "$APPLE_APP_PASSWORD" ]]; then
             exit 0
@@ -236,7 +240,7 @@ jobs:
             if [[ "$MACOS_NOTARIZED" == true ]]; then
               echo '- **macOS:** Signed with Developer ID and notarized by Apple.'
             elif [[ "$MACOS_SIGNED" == true ]]; then
-              echo '- **macOS:** Signed with Developer ID without notarization. Gatekeeper may show a warning.'
+              echo '- **macOS:** Signed with Developer ID without notarization. If Gatekeeper blocks the app, open **System Settings → Privacy & Security** and click **Open Anyway**.'
             else
               echo '- **macOS:** Ad-hoc signed. If Gatekeeper warns, open **System Settings → Privacy & Security** and click **Open Anyway**.'
             fi

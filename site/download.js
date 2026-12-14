@@ -22,7 +22,9 @@ async function showPlatform(name, icon, suffix) {
 
     const filename = `YumuZip-${tag.slice(1)}-${suffix}`;
     const expected = `https://github.com/jorj-pineda/YumuZip/releases/download/${tag}/${filename}`;
-    const asset = assets.find(item => item.browser_download_url === expected);
+    const asset = assets.find(
+      item => item.state === "uploaded" && item.browser_download_url === expected
+    );
     if (asset) link.href = asset.browser_download_url;
     document.getElementById("release")?.prepend(`${tag} · `);
   } catch {
