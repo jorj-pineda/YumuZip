@@ -24,6 +24,7 @@ pub fn panel(
     ui: &mut egui::Ui,
     playback: &PlaybackState,
     autoplay: bool,
+    radio_mode: crate::settings::RadioMode,
     artwork: &ArtworkCache,
     palette: &Palette,
     actions: &mut Vec<Action>,
@@ -58,7 +59,9 @@ pub fn panel(
                 });
             });
             ui.add_space(8.0);
-            contents(ui, playback, autoplay, artwork, palette, actions);
+            contents(
+                ui, playback, autoplay, radio_mode, artwork, palette, actions,
+            );
         });
 }
 
@@ -66,6 +69,7 @@ fn contents(
     ui: &mut egui::Ui,
     playback: &PlaybackState,
     autoplay: bool,
+    radio_mode: crate::settings::RadioMode,
     artwork: &ArtworkCache,
     palette: &Palette,
     actions: &mut Vec<Action>,
@@ -83,6 +87,18 @@ fn contents(
             .on_hover_text("When the queue ends, keep playing songs like the last one");
         if super::clicked(&toggle) {
             actions.push(Action::ToggleAutoplay);
+        }
+        let next_mode = match radio_mode {
+            crate::settings::RadioMode::SimilarArtists => crate::settings::RadioMode::YouTubeRadio,
+            crate::settings::RadioMode::YouTubeRadio => crate::settings::RadioMode::SimilarArtists,
+        };
+        let mode_btn = ui.button(radio_mode.label()).on_hover_text(format!(
+            "{} Click to switch to {}.",
+            radio_mode.description(),
+            next_mode.label()
+        ));
+        if super::clicked(&mode_btn) {
+            actions.push(Action::SetRadioMode(next_mode));
         }
         // Also stops a radio that is still finding songs to add.
         let radio_loading = matches!(playback.radio, Radio::Loading { .. });
