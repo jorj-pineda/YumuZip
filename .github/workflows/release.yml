@@ -223,8 +223,19 @@ jobs:
           MACOS_NOTARIZED: ${{ needs.build-macos.outputs.notarized }}
           WINDOWS_SIGNED: ${{ needs.build-windows.outputs.signed }}
         run: |
+          # Stable releases are v0.X.0; every other version (v0.1.2, or a
+          # tag with a suffix) is a Nightly build. Those are prereleases and
+          # never "Latest", so the app's Stable channel keeps pointing at the
+          # last stable release.
+          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.0$ ]]; then
+            channel=()
+            kind=''
+          else
+            channel=(--prerelease --latest=false)
+            kind=' (Nightly)'
+          fi
           cat <<EOF > release-notes.md
-          ## YumuZip ${VERSION}
+          ## YumuZip ${VERSION}${kind}
 
           Lightweight, native desktop client for YouTube Music built in Rust and egui.
           Search and browse work without signing in; playback requires **YouTube Music Premium**.
@@ -260,5 +271,6 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --draft \
-            --title "YumuZip ${VERSION}" \
+            "${channel[@]}" \
+            --title "YumuZip ${VERSION}${kind}" \
             --notes-file release-notes.md
