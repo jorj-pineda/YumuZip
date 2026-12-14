@@ -20,6 +20,37 @@ fn default_autoplay() -> bool {
     true
 }
 
+/// How YumuZip picks follow-up songs for Autoplay and Start radio.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RadioMode {
+    /// Blend the seed artist's tracks with tracks from "Fans might also like"
+    /// similar artists (and matching YouTube radio hits) so brand-new releases
+    /// stay on-vibe instead of drifting into unrelated filler.
+    #[default]
+    SimilarArtists,
+    /// Use YouTube Music's default song radio mix directly.
+    YouTubeRadio,
+}
+
+impl RadioMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SimilarArtists => "Similar artists",
+            Self::YouTubeRadio => "YouTube radio",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::SimilarArtists => {
+                "Blend the artist and similar artists so new releases stay on-vibe."
+            }
+            Self::YouTubeRadio => "Use YouTube Music's default song radio mix.",
+        }
+    }
+}
+
 /// Saved user preferences for the app window.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -37,9 +68,19 @@ pub struct Settings {
     /// Whether a radio of the last song carries on when the queue ends.
     #[serde(default = "default_autoplay")]
     pub autoplay: bool,
+    /// How Autoplay and Start radio pick follow-up songs.
+    #[serde(default, deserialize_with = "radio_mode_or_default")]
+    pub radio_mode: RadioMode,
 }
 
 fn theme_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<ThemeMode, D::Error> {
+    let value = serde_json::Value::deserialize(value)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+fn radio_mode_or_default<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<RadioMode, D::Error> {
     let value = serde_json::Value::deserialize(value)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
 }
@@ -51,6 +92,7 @@ impl Default for Settings {
             volume: default_volume(),
             muted: false,
             autoplay: default_autoplay(),
+            radio_mode: RadioMode::default(),
         }
     }
 }
@@ -154,6 +196,7 @@ mod tests {
             volume: 0.75,
             muted: false,
             autoplay: true,
+            radio_mode: RadioMode::YouTubeRadio,
         };
         light.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), light);
@@ -167,6 +210,7 @@ mod tests {
             volume: 0.2,
             muted: true,
             autoplay: false,
+            radio_mode: RadioMode::SimilarArtists,
         };
         dark_muted.save_to(&path).unwrap();
         let loaded = Settings::load_from(&path);
@@ -205,6 +249,7 @@ mod tests {
                 volume: 1.0,
                 muted: false,
                 autoplay: true,
+                radio_mode: RadioMode::SimilarArtists,
             }
         );
 

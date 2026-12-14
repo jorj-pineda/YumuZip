@@ -917,7 +917,17 @@ impl Backend {
     }
 
     /// Fetch songs like the one with this video id, off the UI thread.
-    pub fn load_radio(&self, video_id: String, request: u64) {
+    /// In [`crate::settings::RadioMode::SimilarArtists`], blends tracks from
+    /// the seed artist and their similar artists with YouTube Music's song
+    /// radio so brand-new releases stay on-vibe instead of drifting into
+    /// unrelated filler.
+    pub fn load_radio(
+        &self,
+        video_id: String,
+        artist_id: Option<String>,
+        mode: crate::settings::RadioMode,
+        request: u64,
+    ) {
         let events = self.events.clone();
         let window = self.window.clone();
         let answer = move |result| {
@@ -936,14 +946,11 @@ impl Backend {
             };
             // In its own task, so an offline panic in rustypipe becomes a
             // plain error instead of crashing the window.
-            let task =
-                tokio::spawn(async move { client.query().music_radio_track(&video_id).await });
+            let task = tokio::spawn(async move {
+                fetch_radio_tracks(&client, &video_id, artist_id.as_deref(), mode).await
+            });
             answer(match task.await {
-                Ok(Ok(page)) => Ok(page
-                    .items
-                    .into_iter()
-                    .map(|t| PlayTrack::from_song_row(&song(t)))
-                    .collect()),
+                Ok(Ok(tracks)) => Ok(tracks),
                 Ok(Err(rustypipe::error::Error::Http(_))) | Err(_) => {
                     Err("Could not start the radio. Check your internet connection.".to_string())
                 }
@@ -4197,6 +4204,206 @@ fn artist_detail(a: MusicArtist) -> ArtistDetail {
     }
 }
 
+/// Maximum number of tracks returned for a radio / autoplay queue.
+const RADIO_MAX_TRACKS: usize = 25;
+/// Maximum number of similar artists queried when building an artist-based radio.
+const RADIO_SIMILAR_ARTISTS: usize = 4;
+/// Maximum tracks pulled from each similar artist's top songs.
+const RADIO_PER_RELATED_ARTIST: usize = 4;
+/// Maximum other top songs pulled from the seed artist itself.
+const RADIO_SEED_ARTIST_TRACKS: usize = 3;
+
+async fn fetch_radio_tracks(
+    client: &RustyPipe,
+    video_id: &str,
+    artist_id: Option<&str>,
+    mode: crate::settings::RadioMode,
+) -> Result<Vec<PlayTrack>, rustypipe::error::Error> {
+    let query = client.query();
+    if mode == crate::settings::RadioMode::YouTubeRadio || artist_id.is_none() {
+        let page = query.music_radio_track(video_id).await?;
+        return Ok(page
+            .items
+            .into_iter()
+            .map(|t| PlayTrack::from_song_row(&song(t)))
+            .collect());
+    }
+
+    let seed_artist_id = artist_id.expect("checked is_some above");
+    let (radio_res, artist_res) = tokio::join!(
+        query.music_radio_track(video_id),
+        query.music_artist(seed_artist_id, false),
+    );
+    let yt_tracks: Option<Vec<PlayTrack>> = radio_res.as_ref().ok().map(|page| {
+        page.items
+            .iter()
+            .cloned()
+            .map(|t| PlayTrack::from_song_row(&song(t)))
+            .collect()
+    });
+
+    let Ok(seed_artist) = artist_res else {
+        // Fall back to YouTube's default song radio if the artist page failed.
+        return match radio_res {
+            Ok(page) => Ok(page
+                .items
+                .into_iter()
+                .map(|t| PlayTrack::from_song_row(&song(t)))
+                .collect()),
+            Err(e) => Err(e),
+        };
+    };
+
+    let seed_artist_tracks: Vec<PlayTrack> = seed_artist
+        .tracks
+        .into_iter()
+        .map(|t| PlayTrack::from_song_row(&song(t)))
+        .collect();
+    let similar_ids: Vec<String> = seed_artist
+        .similar_artists
+        .into_iter()
+        .map(|a| a.id)
+        .filter(|id| !id.is_empty() && id != seed_artist_id)
+        .take(RADIO_SIMILAR_ARTISTS)
+        .collect();
+
+    // Fetch top songs from up to 4 similar artists concurrently, bounded by a
+    // short timeout so one slow artist page never stalls radio startup.
+    let mut set = tokio::task::JoinSet::new();
+    for (idx, rel_id) in similar_ids.iter().cloned().enumerate() {
+        let client = client.clone();
+        set.spawn(async move {
+            let tracks = client
+                .query()
+                .music_artist(&rel_id, false)
+                .await
+                .ok()
+                .map(|a| {
+                    a.tracks
+                        .into_iter()
+                        .map(|t| PlayTrack::from_song_row(&song(t)))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (idx, tracks)
+        });
+    }
+    let mut related_buckets: Vec<Vec<PlayTrack>> = vec![Vec::new(); similar_ids.len()];
+    let _ = tokio::time::timeout(Duration::from_secs(6), async {
+        while let Some(res) = set.join_next().await {
+            if let Ok((idx, tracks)) = res
+                && idx < related_buckets.len()
+            {
+                related_buckets[idx] = tracks;
+            }
+        }
+    })
+    .await;
+    set.abort_all();
+
+    let blended = blend_similar_radio(
+        video_id,
+        seed_artist_id,
+        &similar_ids,
+        seed_artist_tracks,
+        related_buckets,
+        yt_tracks.unwrap_or_default(),
+    );
+    if blended.is_empty() {
+        radio_res?;
+    }
+    Ok(blended)
+}
+
+/// Blends tracks from similar artists, the seed artist, and YouTube's song
+/// radio into a cohesive queue without duplicates or the seed track itself.
+fn blend_similar_radio(
+    seed_video_id: &str,
+    seed_artist_id: &str,
+    similar_artist_ids: &[String],
+    seed_artist_tracks: Vec<PlayTrack>,
+    related_buckets: Vec<Vec<PlayTrack>>,
+    youtube_radio: Vec<PlayTrack>,
+) -> Vec<PlayTrack> {
+    let mut seen = std::collections::HashSet::new();
+    seen.insert(seed_video_id.to_string());
+    let mut out = Vec::with_capacity(RADIO_MAX_TRACKS);
+
+    let mut push_unique = |track: PlayTrack, out: &mut Vec<PlayTrack>| -> bool {
+        if out.len() >= RADIO_MAX_TRACKS || track.id.is_empty() || !seen.insert(track.id.clone()) {
+            return false;
+        }
+        out.push(track);
+        true
+    };
+
+    let mut related_iters: Vec<std::vec::IntoIter<PlayTrack>> = related_buckets
+        .into_iter()
+        .map(|bucket| {
+            bucket
+                .into_iter()
+                .take(RADIO_PER_RELATED_ARTIST)
+                .collect::<Vec<_>>()
+                .into_iter()
+        })
+        .collect();
+    let mut seed_iter = seed_artist_tracks
+        .into_iter()
+        .filter(|t| t.id != seed_video_id)
+        .take(RADIO_SEED_ARTIST_TRACKS);
+
+    // Round-robin across similar artists, weaving in a seed-artist track each
+    // round so the queue stays anchored without repeating one artist in a row.
+    loop {
+        if out.len() >= RADIO_MAX_TRACKS {
+            break;
+        }
+        let mut progressed = false;
+        for iter in &mut related_iters {
+            for track in iter.by_ref() {
+                if push_unique(track, &mut out) {
+                    progressed = true;
+                    break;
+                }
+            }
+        }
+        for track in seed_iter.by_ref() {
+            if push_unique(track, &mut out) {
+                progressed = true;
+                break;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    // Next, prioritize YouTube radio tracks whose artists match the seed or
+    // similar artists, then append remaining YouTube radio tracks as tail.
+    let mut related_yt = Vec::new();
+    let mut other_yt = Vec::new();
+    for track in youtube_radio {
+        let matches_family = track.artists.iter().any(|a| {
+            a.id.as_deref().is_some_and(|id| {
+                id == seed_artist_id || similar_artist_ids.iter().any(|s| s == id)
+            })
+        });
+        if matches_family {
+            related_yt.push(track);
+        } else {
+            other_yt.push(track);
+        }
+    }
+    for track in related_yt.into_iter().chain(other_yt) {
+        if out.len() >= RADIO_MAX_TRACKS {
+            break;
+        }
+        push_unique(track, &mut out);
+    }
+
+    out
+}
+
 async fn find(
     client: &RustyPipe,
     query: &str,
@@ -6087,5 +6294,51 @@ mod tests {
                 result: Err(_),
             }) if id == "VLLM"
         ));
+    }
+
+    #[test]
+    fn blend_similar_radio_interleaves_related_artists_and_deprioritizes_unrelated_filler() {
+        let mk = |id: &str, artist_id: &str| PlayTrack {
+            id: id.into(),
+            title: id.into(),
+            subtitle: artist_id.into(),
+            artists: vec![ArtistRef {
+                id: Some(artist_id.into()),
+                name: artist_id.into(),
+            }],
+            album: None,
+            duration_secs: Some(180),
+            artwork: None,
+        };
+
+        let seed_tracks = vec![mk("seed", "A0"), mk("a0_1", "A0"), mk("a0_2", "A0")];
+        let related = vec![
+            vec![mk("r1_1", "R1"), mk("r1_2", "R1")],
+            vec![mk("r2_1", "R2"), mk("a0_1", "A0")], // duplicate of a0_1
+        ];
+        let yt = vec![
+            mk("seed", "A0"),
+            mk("random_1", "Z9"),
+            mk("r1_yt", "R1"),
+            mk("random_2", "Z8"),
+        ];
+
+        let blended = blend_similar_radio(
+            "seed",
+            "A0",
+            &["R1".into(), "R2".into()],
+            seed_tracks,
+            related,
+            yt,
+        );
+        let ids: Vec<&str> = blended.iter().map(|t| t.id.as_str()).collect();
+        // Seed excluded, duplicates removed, related artists + seed artist
+        // interleaved first, matching YouTube radio track before unrelated filler.
+        assert_eq!(
+            ids,
+            vec![
+                "r1_1", "r2_1", "a0_1", "r1_2", "a0_2", "r1_yt", "random_1", "random_2"
+            ]
+        );
     }
 }
