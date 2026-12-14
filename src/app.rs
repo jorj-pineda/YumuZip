@@ -274,6 +274,7 @@ impl App {
             },
             muted: self.playback.muted,
             autoplay: self.autoplay,
+            shuffle: self.playback.shuffle,
         }
     }
 
@@ -313,7 +314,11 @@ impl App {
             detail: DetailView::default(),
             artwork: ArtworkCache::default(),
             auth: Auth::default(),
-            playback: PlaybackState::from_settings(settings.volume, settings.muted),
+            playback: PlaybackState::from_settings(
+                settings.volume,
+                settings.muted,
+                settings.shuffle,
+            ),
             backend,
             player,
             radio_request: 0,
@@ -361,6 +366,7 @@ impl App {
         self.playback.queue.clear();
         self.playback.index = None;
         self.playback.from = None;
+        self.playback.unshuffled_order = None;
         self.library.request += 1;
         self.library.more_request += 1;
         self.library.loading_more = None;
@@ -1021,6 +1027,11 @@ impl App {
                 }
                 if start_index < tracks.len() {
                     self.playback.replace_queue(tracks, from);
+                    let start_index = if self.playback.shuffle {
+                        self.playback.shuffle_from(start_index)
+                    } else {
+                        start_index
+                    };
                     self.start_queue_index(start_index);
                 }
             }
@@ -1286,6 +1297,12 @@ impl App {
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
             }
+            Action::ToggleShuffle => {
+                self.playback.set_shuffle(!self.playback.shuffle);
+                self.sync_player_next();
+                self.volume_dirty = false;
+                self.backend.save_settings(self.current_settings());
+            }
             Action::PlayNext(track) => {
                 if track.id.is_empty() || !self.require_premium() {
                     return;
@@ -1336,6 +1353,9 @@ impl App {
                     return;
                 }
                 self.playback.queue.remove(remove_idx);
+                if let Some(order) = &mut self.playback.unshuffled_order {
+                    order.retain(|&id| id != uid);
+                }
                 if let Some(cur) = &mut self.playback.index
                     && remove_idx < *cur
                 {
@@ -1353,7 +1373,14 @@ impl App {
                 if let Some(cur) = self.playback.index
                     && cur + 1 < self.playback.queue.len()
                 {
+                    let removed: HashSet<u64> = self.playback.queue[cur + 1..]
+                        .iter()
+                        .map(|item| item.uid)
+                        .collect();
                     self.playback.queue.truncate(cur + 1);
+                    if let Some(order) = &mut self.playback.unshuffled_order {
+                        order.retain(|id| !removed.contains(id));
+                    }
                     self.sync_player_next();
                 }
             }
@@ -7858,6 +7885,7 @@ mod tests {
             volume: 0.75,
             muted: false,
             autoplay: true,
+            shuffle: false,
         };
         let mut app = App::with_settings(
             Backend::offline_with_settings_path("offline", settings_path.clone()),
@@ -10961,5 +10989,79 @@ mod tests {
             )),
             "a fresh Enter press should open the release URL"
         );
+    }
+
+    #[test]
+    fn shuffle_preserves_current_track_and_restores_original_order_when_disabled() {
+        use crate::backend::PlayTrack;
+        let track = |id: &str| PlayTrack {
+            id: id.into(),
+            title: id.into(),
+            subtitle: String::new(),
+            artists: vec![],
+            album: None,
+            duration_secs: None,
+            artwork: None,
+        };
+        let tracks: Vec<PlayTrack> = (0..12).map(|i| track(&format!("v{i}"))).collect();
+
+        let mut app = App::new(Backend::offline("offline"));
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+
+        // Start a queue at index 2 with shuffle off.
+        app.apply(Action::PlayQueue {
+            tracks: tracks.clone(),
+            start_index: 2,
+            from: None,
+        });
+        assert!(!app.playback.shuffle);
+        assert_eq!(app.playback.index, Some(2));
+        assert_eq!(app.playback.current_id(), Some("v2"));
+
+        // Toggle shuffle ON: keeps 0..=2 in place and retains all 12 tracks.
+        app.apply(Action::ToggleShuffle);
+        assert!(app.playback.shuffle);
+        assert_eq!(app.playback.index, Some(2));
+        assert_eq!(app.playback.current_id(), Some("v2"));
+        assert_eq!(app.playback.queue.len(), 12);
+        assert_eq!(app.playback.queue[0].track.id, "v0");
+        assert_eq!(app.playback.queue[1].track.id, "v1");
+        assert_eq!(app.playback.queue[2].track.id, "v2");
+
+        // Toggle shuffle OFF: restores exact original order and keeps v2 active.
+        app.apply(Action::ToggleShuffle);
+        assert!(!app.playback.shuffle);
+        assert_eq!(app.playback.index, Some(2));
+        assert_eq!(app.playback.current_id(), Some("v2"));
+        let ids: Vec<&str> = app
+            .playback
+            .queue
+            .iter()
+            .map(|i| i.track.id.as_str())
+            .collect();
+        let expected: Vec<String> = (0..12).map(|i| format!("v{i}")).collect();
+        let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+        assert_eq!(ids, expected_refs);
+
+        // Starting a new queue with shuffle ON puts the clicked track first
+        // at index 0, keeps all tracks, and unshuffling restores index 4.
+        app.apply(Action::ToggleShuffle);
+        assert!(app.playback.shuffle);
+        app.apply(Action::PlayQueue {
+            tracks,
+            start_index: 4,
+            from: None,
+        });
+        assert_eq!(app.playback.index, Some(0));
+        assert_eq!(app.playback.current_id(), Some("v4"));
+        assert_eq!(app.playback.queue.len(), 12);
+
+        app.apply(Action::ToggleShuffle);
+        assert!(!app.playback.shuffle);
+        assert_eq!(app.playback.index, Some(4));
+        assert_eq!(app.playback.current_id(), Some("v4"));
     }
 }

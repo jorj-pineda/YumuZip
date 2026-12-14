@@ -37,6 +37,9 @@ pub struct Settings {
     /// Whether a radio of the last song carries on when the queue ends.
     #[serde(default = "default_autoplay")]
     pub autoplay: bool,
+    /// Whether new queues and up-next tracks play in shuffled order.
+    #[serde(default)]
+    pub shuffle: bool,
 }
 
 fn theme_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<ThemeMode, D::Error> {
@@ -51,6 +54,7 @@ impl Default for Settings {
             volume: default_volume(),
             muted: false,
             autoplay: default_autoplay(),
+            shuffle: false,
         }
     }
 }
@@ -154,6 +158,7 @@ mod tests {
             volume: 0.75,
             muted: false,
             autoplay: true,
+            shuffle: true,
         };
         light.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), light);
@@ -167,6 +172,7 @@ mod tests {
             volume: 0.2,
             muted: true,
             autoplay: false,
+            shuffle: false,
         };
         dark_muted.save_to(&path).unwrap();
         let loaded = Settings::load_from(&path);
@@ -205,6 +211,7 @@ mod tests {
                 volume: 1.0,
                 muted: false,
                 autoplay: true,
+                shuffle: false,
             }
         );
 

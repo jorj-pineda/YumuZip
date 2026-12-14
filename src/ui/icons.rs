@@ -29,6 +29,7 @@ pub enum Icon {
     MiniPlayer,
     Heart,
     HeartFilled,
+    Shuffle,
 }
 
 /// Pixels per side of the masks build.rs makes from the SVG files.
@@ -62,6 +63,7 @@ impl Icon {
             Self::MiniPlayer => mask!("picture-in-picture-2"),
             Self::Heart => mask!("heart"),
             Self::HeartFilled => mask!("heart-filled"),
+            Self::Shuffle => mask!("shuffle"),
         }
     }
 
@@ -246,6 +248,7 @@ mod tests {
             Icon::Settings,
             Icon::Lyrics,
             Icon::Close,
+            Icon::Shuffle,
         ] {
             let mask = icon.mask();
             assert_eq!(mask.len(), SIDE * SIDE, "{icon:?}");

@@ -256,6 +256,8 @@ pub enum Action {
     RadioFromCurrent,
     /// Turn on or off carrying on with a radio when the queue ends.
     ToggleAutoplay,
+    /// Turn shuffle on or off for the playback queue.
+    ToggleShuffle,
     /// Insert a track right after the currently playing song.
     PlayNext(PlayTrack),
     /// Append a track to the end of the playback queue.
