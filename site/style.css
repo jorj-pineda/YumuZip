@@ -53,7 +53,26 @@ em { color: var(--red); font-style: normal }
   color: white; background: #d5203b; opacity: 1;
 }
 .primary:hover { color: white; background: #e82c48 }
-.platforms a { text-decoration: underline; text-underline-offset: 3px }
+#install-guide {
+  width: min(92%, 510px); padding: clamp(20px, 4vw, 34px);
+  color: inherit; background: #16161b; border: 1px solid #393941; border-radius: 12px;
+  font-size: 15px;
+}
+#install-guide:not([open]) { display: none }
+#install-guide .primary:hover { background: #dc233e }
+#install-guide::backdrop { background: #050508c9 }
+#install-guide h2 { font-size: 32px; margin-right: 36px }
+#install-guide button {
+  position: absolute; top: 12px; right: 12px; width: 40px; height: 40px;
+  color: var(--muted); background: transparent; border: 0; font-size: 26px; cursor: pointer;
+}
+#install-guide button:hover, #install-guide li::marker { color: var(--red) }
+#install-guide ol { padding-left: 22px; margin-block: 22px }
+#install-guide li { padding-left: 6px; margin-top: 12px }
+#install-guide p { font-size: 14px; color: var(--muted); margin-bottom: 16px }
+#install-guide .aside { padding-top: 16px; border-top: 1px solid var(--line); font-style: italic }
+#install-guide .primary { width: 100%; justify-content: center; text-align: center }
+.platforms a, #install-guide p a { text-decoration: underline; text-underline-offset: 3px }
 .platforms { font-size: 13px; color: #bcbac5 }
 figure { min-width: 0; position: relative; isolation: isolate }
 .record {

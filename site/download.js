@@ -13,6 +13,19 @@ async function showPlatform(name, icon, suffix) {
   logo.src = `platforms/${icon}.svg`;
   label.before(logo);
 
+  const guide = document.getElementById("install-guide");
+  const steps = document.getElementById(`${name.toLowerCase()}-steps`);
+  if (steps && guide?.showModal) {
+    steps.hidden = false;
+    document.getElementById("guide-title").textContent = `Install on ${name}`;
+    link.setAttribute("aria-haspopup", "dialog");
+    link.addEventListener("click", event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      guide.showModal();
+    });
+  }
+
   // Keep the HTML link to the latest release until GitHub confirms the asset.
   try {
     const response = await fetch("https://api.github.com/repos/jorj-pineda/YumuZip/releases/latest");
@@ -25,7 +38,16 @@ async function showPlatform(name, icon, suffix) {
     const asset = assets.find(
       item => item.state === "uploaded" && item.browser_download_url === expected
     );
-    if (asset) link.href = asset.browser_download_url;
+    if (asset) {
+      link.href = expected;
+      if (steps) {
+        const download = document.getElementById("guide-download");
+        download.href = expected;
+        download.textContent = `Download ${name === "Mac" ? "DMG" : "ZIP"} · ${tag}`;
+        document.getElementById("guide-source").href = `https://github.com/jorj-pineda/YumuZip/tree/${tag}`;
+        document.getElementById("guide-release").href = `https://github.com/jorj-pineda/YumuZip/releases/tag/${tag}`;
+      }
+    }
     document.getElementById("release")?.prepend(`${tag} · `);
   } catch {
     // Offline, blocked or invalid API responses leave the release page available.
