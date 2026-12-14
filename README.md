@@ -12,6 +12,10 @@
   Experience YouTube Music at native speed with a lightweight desktop client built in Rust.
 </p>
 
+<p align="center">
+  <a href="https://yumuzip.app"><strong>Download at yumuzip.app</strong></a>
+</p>
+
 YumuZip runs on Windows, macOS and Linux. It draws its own interface with
 [egui](https://github.com/emilk/egui) and preloads the next song when
 possible to shorten the wait when you skip ahead. There's no embedded
@@ -35,6 +39,18 @@ browser, Electron or telemetry.
 
 You can search and browse without signing in. **Playback in the app requires
 YouTube Music Premium.**
+
+## Install
+
+Download YumuZip for Windows, macOS or Linux from
+[yumuzip.app](https://yumuzip.app). The site also shows the first-launch steps
+for each platform. Every build and its SHA-256 checksum is listed on
+[GitHub Releases](https://github.com/jorj-pineda/YumuZip/releases/latest).
+The app checks for new versions and links to the download when one is out.
+
+Releases are not signed yet, so macOS and Windows ask you to confirm on
+the first launch. See the [code signing policy](https://yumuzip.app/code-signing/)
+for the current status.
 
 ## Run from source
 
@@ -116,8 +132,6 @@ or share the steps to reproduce it. The [contributor guide](CONTRIBUTING.md)
 covers setup, testing and how to propose a change.
 
 ## Credits and license
-
-See the [code signing policy](https://yumuzip.app/code-signing/) for the status of signed releases.
 
 YumuZip builds on [Spotifast](https://github.com/crmne/spotifast) and takes
 inspiration from [Kaset](https://github.com/sozercan/kaset).
