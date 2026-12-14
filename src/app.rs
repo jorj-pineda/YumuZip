@@ -10863,12 +10863,13 @@ mod tests {
             focused_label(&failed_out).as_deref(),
             Some("Check for updates")
         );
-        draw(&mut app, key_tap(egui::Key::Space));
+        // Retry via Enter and keep Enter held down until UpToDate arrives.
+        draw(&mut app, vec![key_event(egui::Key::Enter, true)]);
         assert_eq!(app.update, UpdateStatus::Checking { manual: true });
         assert_eq!(
             app.playback.status,
             PlayStatus::Playing,
-            "Space after failed update check must retry rather than pause playback"
+            "Enter after failed update check must retry rather than pause playback"
         );
         // Retry hides the error label again; focus stays on "Checking for updates…".
         draw(&mut app, vec![]);
@@ -10878,7 +10879,9 @@ mod tests {
             Some("Checking for updates…")
         );
 
-        // When the check finishes UpToDate, focus transfers to "Check for updates".
+        // When the check finishes UpToDate while Enter is still held, focus
+        // transfers to "Check for updates" and Enter auto-repeat must NOT
+        // start another check.
         let req2 = app.update_request;
         app.handle(Event::UpdateChecked {
             request: req2,
@@ -10890,10 +10893,28 @@ mod tests {
             focused_label(&up_to_date_out).as_deref(),
             Some("Check for updates")
         );
+        draw(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(
+            app.update,
+            UpdateStatus::UpToDate,
+            "held Enter auto-repeat must not start a second check"
+        );
+        // Release Enter before starting the next check.
+        draw(&mut app, vec![key_event(egui::Key::Enter, false)]);
 
-        // Start another check via Space, then finish with Available: focus
-        // transfers cleanly to "Update to v0.2.0" and playback stays Playing.
-        draw(&mut app, key_tap(egui::Key::Space));
+        // Start another check by pressing and holding Enter, then finish with
+        // Available: focus transfers cleanly to "Update to v0.2.0" and held
+        // Enter auto-repeat must NOT open the browser.
+        draw(&mut app, vec![key_event(egui::Key::Enter, true)]);
         assert_eq!(app.update, UpdateStatus::Checking { manual: true });
         draw(&mut app, vec![]);
         let req3 = app.update_request;
@@ -10911,5 +10932,34 @@ mod tests {
             Some("Update to v0.2.0")
         );
         assert_eq!(app.playback.status, PlayStatus::Playing);
+
+        let repeat_out = draw(
+            &mut app,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            !repeat_out
+                .platform_output
+                .commands
+                .iter()
+                .any(|c| matches!(c, egui::OutputCommand::OpenUrl(_))),
+            "held Enter auto-repeat must not open the release URL"
+        );
+        draw(&mut app, vec![key_event(egui::Key::Enter, false)]);
+        let fresh_out = draw(&mut app, key_tap(egui::Key::Enter));
+        assert!(
+            fresh_out.platform_output.commands.iter().any(|c| matches!(
+                c,
+                egui::OutputCommand::OpenUrl(open)
+                    if open.url == "https://github.com/jorj-pineda/YumuZip/releases/tag/v0.2.0"
+            )),
+            "a fresh Enter press should open the release URL"
+        );
     }
 }

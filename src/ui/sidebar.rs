@@ -70,7 +70,7 @@ pub fn show(
                 )
                 .fill(palette.accent)
                 .min_size(egui::vec2(width, 28.0));
-                if super::clicked(&ui.add(button)) {
+                if update_button_clicked(&ui.add(button)) {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
                 }
             }
@@ -351,6 +351,35 @@ fn same_playlist(a: &str, b: &str) -> bool {
     bare(a) == bare(b)
 }
 
+/// Like [`super::clicked`], but ignores keyboard auto-repeat presses (such as
+/// holding Enter across an update check finishing) so a held key cannot start
+/// a second check or open the browser without a fresh press.
+fn update_button_clicked(response: &egui::Response) -> bool {
+    if !super::clicked(response) {
+        return false;
+    }
+    let from_pointer = response.clicked_by(egui::PointerButton::Primary);
+    let from_accesskit = response
+        .ctx
+        .input(|i| i.has_accesskit_action_request(response.id, egui::accesskit::Action::Click));
+    if from_pointer || from_accesskit {
+        return true;
+    }
+    response.ctx.input(|i| {
+        i.events.iter().any(|ev| {
+            matches!(
+                ev,
+                egui::Event::Key {
+                    key: egui::Key::Enter | egui::Key::Space,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        })
+    })
+}
+
 /// The id of the Settings menu's popup, fixed so tests can hold it open.
 pub fn settings_menu_id() -> egui::Id {
     egui::Id::new("yumu-settings-menu")
@@ -468,7 +497,7 @@ fn draw_settings_menu(
                         update_btn.request_focus();
                     }
                     items.push(update_btn.id);
-                    if super::clicked(&update_btn) {
+                    if update_button_clicked(&update_btn) {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(&release.url));
                         egui::Popup::close_id(ui.ctx(), menu_id);
                     }
@@ -522,7 +551,7 @@ fn draw_settings_menu(
                         check.request_focus();
                     }
                     items.push(check.id);
-                    if super::clicked(&check) {
+                    if update_button_clicked(&check) {
                         actions.push(Action::CheckForUpdates);
                     }
                     check.id
