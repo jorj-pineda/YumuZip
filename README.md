@@ -65,24 +65,24 @@ to search and play the top results in the terminal.
 
 ## Performance on Windows 11
 
-With Home open and playback stopped, YumuZip used **82–83 MiB** of private
-memory in three runs and **137 MiB** in a fourth. Idle CPU stayed below
-**0.1% of one logical processor** in all four runs.
+With Home open and playback stopped, YumuZip used **54–56 MiB** of private
+memory across four runs (two dark, two light) with **0 ms** of process CPU time
+over ~31 seconds idle in every run.
 
 | What we measured | Result |
 | --- | ---: |
-| Private working set across 24 samples | 82–137 MiB |
-| Process CPU time per ~32 seconds idle | 16–31 ms |
-| Release executable, excluding yt-dlp and Deno | 21.4 MiB |
+| Private working set across 24 samples | 54–56 MiB |
+| Process CPU time per ~31 seconds idle | 0 ms (0.0%) |
+| Release executable, excluding yt-dlp and Deno | 19.7 MiB |
 
 <details>
 <summary>How we measured</summary>
 
-On December 13, 2026, we ran the [release build](https://github.com/jorj-pineda/YumuZip/commit/d88884e)
-on a Ryzen 7 5700, twice per theme. The app ran signed out on a separate
-Windows desktop with a 1100 × 700 Home view and playback tools already
-installed. We waited 18 seconds after launch, then sampled the Windows
-private working set every five seconds for six samples per run. We divided
+On December 13, 2026, we ran the [release build](https://github.com/jorj-pineda/YumuZip/commit/e7026fa)
+on an AMD Ryzen 7 5700, twice per theme (dark and light). The app ran signed out
+with a 1100 × 700 Home view and playback tools already installed. We waited 18
+seconds after launch, then sampled the Windows private working set every five
+seconds for six samples per run (24 samples total: 54.2–55.8 MiB). We divided
 the change in process CPU time by elapsed time to get single-core usage.
 
 These figures cover the idle app process only. Artwork, fonts and playback
