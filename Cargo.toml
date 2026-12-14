@@ -1,6 +1,6 @@
 [package]
 name = "yumuzip"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 # egui 0.36 needs Rust 1.95.
 rust-version = "1.95"
