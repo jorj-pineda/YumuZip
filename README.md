@@ -63,20 +63,39 @@ The command-line prototype skips tool setup. Let the desktop app finish
 setup first, or install yt-dlp and Deno on your PATH. Then run `cargo run --release --locked -- "artist song"`
 to search and play the top results in the terminal.
 
-## Performance on Windows 11
+## Performance
 
-With Home open and playback stopped, YumuZip used **54–56 MiB** of private
-memory across four runs (two dark, two light) with **0 ms** of process CPU time
-over ~31 seconds idle in every run.
+These numbers come from YumuZip sitting idle on Home with playback stopped.
 
-| What we measured | Result |
-| --- | ---: |
-| Private working set across 24 samples | 54–56 MiB |
-| Process CPU time per ~31 seconds idle | 0 ms (0.0%) |
-| Release executable, excluding yt-dlp and Deno | 19.7 MiB |
+| What we measured | macOS 26 (M1 Pro) | Windows 11 (Ryzen 7 5700) |
+| --- | ---: | ---: |
+| Memory | 110–123 MB footprint | 54–56 MiB private working set |
+| CPU at idle | 0.0% | 0.0% |
+| Release executable, excluding yt-dlp and Deno | 16.0 MiB (Apple silicon) | 19.7 MiB |
+
+macOS and Windows measure memory in different ways, so compare each column
+with other apps on the same system, not with the other column. On a Mac, the
+footprint (the Memory column in Activity Monitor) includes the window's Retina
+drawing buffers. Those buffers took about 47 MB of the total and grow with the
+window size.
 
 <details>
-<summary>How we measured</summary>
+<summary>How we measured on macOS</summary>
+
+On December 14, 2026, we ran the [release build](https://github.com/jorj-pineda/YumuZip/commit/94a0b5f)
+on a MacBook Pro with an M1 Pro chip and its built-in Retina display, running
+macOS 26.7. We ran it twice in each theme (dark and light). The app ran signed
+out with a 1100 × 700 Home view and playback tools already installed. We
+waited 18 seconds after launch, then read the physical footprint with
+`footprint` every five seconds, six times per run. That gave 24 samples
+between 110 and 123 MB, and the value never changed within a run. We read
+CPU time with `ps` before and after each run, about 25 seconds apart. It
+went up by 10 ms at most, and `top` showed 0.0% every time.
+
+</details>
+
+<details>
+<summary>How we measured on Windows 11</summary>
 
 On December 13, 2026, we ran the [release build](https://github.com/jorj-pineda/YumuZip/commit/e7026fa)
 on an AMD Ryzen 7 5700, twice per theme (dark and light). The app ran signed out
