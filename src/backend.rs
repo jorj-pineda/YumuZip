@@ -4204,57 +4204,31 @@ fn artist_detail(a: MusicArtist) -> ArtistDetail {
     }
 }
 
-/// Maximum number of tracks returned for a radio / autoplay queue.
-const RADIO_MAX_TRACKS: usize = 25;
 /// Maximum number of similar artists queried when building an artist-based radio.
 const RADIO_SIMILAR_ARTISTS: usize = 4;
 /// Maximum tracks pulled from each similar artist's top songs.
 const RADIO_PER_RELATED_ARTIST: usize = 4;
 /// Maximum other top songs pulled from the seed artist itself.
 const RADIO_SEED_ARTIST_TRACKS: usize = 3;
+/// Shared deadline across the seed artist and similar-artist lookups so a slow
+/// artist page never stalls autoplay when YouTube's song radio is ready.
+const RADIO_ARTIST_TIMEOUT: Duration = Duration::from_secs(6);
 
-async fn fetch_radio_tracks(
-    client: &RustyPipe,
-    video_id: &str,
-    artist_id: Option<&str>,
-    mode: crate::settings::RadioMode,
-) -> Result<Vec<PlayTrack>, rustypipe::error::Error> {
-    let query = client.query();
-    if mode == crate::settings::RadioMode::YouTubeRadio || artist_id.is_none() {
-        let page = query.music_radio_track(video_id).await?;
-        return Ok(page
-            .items
-            .into_iter()
-            .map(|t| PlayTrack::from_song_row(&song(t)))
-            .collect());
-    }
+struct ArtistFamily {
+    seed_tracks: Vec<PlayTrack>,
+    similar_ids: Vec<String>,
+    related_buckets: Vec<Vec<PlayTrack>>,
+}
 
-    let seed_artist_id = artist_id.expect("checked is_some above");
-    let (radio_res, artist_res) = tokio::join!(
-        query.music_radio_track(video_id),
-        query.music_artist(seed_artist_id, false),
-    );
-    let yt_tracks: Option<Vec<PlayTrack>> = radio_res.as_ref().ok().map(|page| {
-        page.items
-            .iter()
-            .cloned()
-            .map(|t| PlayTrack::from_song_row(&song(t)))
-            .collect()
-    });
+async fn fetch_artist_family(client: &RustyPipe, seed_artist_id: &str) -> Option<ArtistFamily> {
+    let deadline = tokio::time::Instant::now() + RADIO_ARTIST_TIMEOUT;
+    let seed_artist =
+        tokio::time::timeout_at(deadline, client.query().music_artist(seed_artist_id, false))
+            .await
+            .ok()?
+            .ok()?;
 
-    let Ok(seed_artist) = artist_res else {
-        // Fall back to YouTube's default song radio if the artist page failed.
-        return match radio_res {
-            Ok(page) => Ok(page
-                .items
-                .into_iter()
-                .map(|t| PlayTrack::from_song_row(&song(t)))
-                .collect()),
-            Err(e) => Err(e),
-        };
-    };
-
-    let seed_artist_tracks: Vec<PlayTrack> = seed_artist
+    let seed_tracks: Vec<PlayTrack> = seed_artist
         .tracks
         .into_iter()
         .map(|t| PlayTrack::from_song_row(&song(t)))
@@ -4267,8 +4241,6 @@ async fn fetch_radio_tracks(
         .take(RADIO_SIMILAR_ARTISTS)
         .collect();
 
-    // Fetch top songs from up to 4 similar artists concurrently, bounded by a
-    // short timeout so one slow artist page never stalls radio startup.
     let mut set = tokio::task::JoinSet::new();
     for (idx, rel_id) in similar_ids.iter().cloned().enumerate() {
         let client = client.clone();
@@ -4289,7 +4261,7 @@ async fn fetch_radio_tracks(
         });
     }
     let mut related_buckets: Vec<Vec<PlayTrack>> = vec![Vec::new(); similar_ids.len()];
-    let _ = tokio::time::timeout(Duration::from_secs(6), async {
+    let _ = tokio::time::timeout_at(deadline, async {
         while let Some(res) = set.join_next().await {
             if let Ok((idx, tracks)) = res
                 && idx < related_buckets.len()
@@ -4301,12 +4273,62 @@ async fn fetch_radio_tracks(
     .await;
     set.abort_all();
 
+    Some(ArtistFamily {
+        seed_tracks,
+        similar_ids,
+        related_buckets,
+    })
+}
+
+async fn fetch_radio_tracks(
+    client: &RustyPipe,
+    video_id: &str,
+    artist_id: Option<&str>,
+    mode: crate::settings::RadioMode,
+) -> Result<Vec<PlayTrack>, rustypipe::error::Error> {
+    let query = client.query();
+    if mode == crate::settings::RadioMode::YouTubeRadio || artist_id.is_none() {
+        let page = query.music_radio_track(video_id).await?;
+        return Ok(page
+            .items
+            .into_iter()
+            .map(|t| PlayTrack::from_song_row(&song(t)))
+            .collect());
+    }
+
+    let seed_artist_id = artist_id.expect("checked is_some above");
+    // Run the bounded artist+related pipeline concurrently with YouTube's song
+    // radio so related lookups launch immediately when the seed artist arrives
+    // and a stalled artist page never blocks a ready YouTube radio response.
+    let (radio_res, family) = tokio::join!(
+        query.music_radio_track(video_id),
+        fetch_artist_family(client, seed_artist_id),
+    );
+    let yt_tracks: Option<Vec<PlayTrack>> = radio_res.as_ref().ok().map(|page| {
+        page.items
+            .iter()
+            .cloned()
+            .map(|t| PlayTrack::from_song_row(&song(t)))
+            .collect()
+    });
+
+    let Some(family) = family else {
+        return match radio_res {
+            Ok(page) => Ok(page
+                .items
+                .into_iter()
+                .map(|t| PlayTrack::from_song_row(&song(t)))
+                .collect()),
+            Err(e) => Err(e),
+        };
+    };
+
     let blended = blend_similar_radio(
         video_id,
         seed_artist_id,
-        &similar_ids,
-        seed_artist_tracks,
-        related_buckets,
+        &family.similar_ids,
+        family.seed_tracks,
+        family.related_buckets,
         yt_tracks.unwrap_or_default(),
     );
     if blended.is_empty() {
@@ -4316,7 +4338,9 @@ async fn fetch_radio_tracks(
 }
 
 /// Blends tracks from similar artists, the seed artist, and YouTube's song
-/// radio into a cohesive queue without duplicates or the seed track itself.
+/// radio into a cohesive list without duplicates or the seed track itself.
+/// Queue capping happens in `App` after filtering out tracks already in queue
+/// history so previously played songs never crowd out fresh recommendations.
 fn blend_similar_radio(
     seed_video_id: &str,
     seed_artist_id: &str,
@@ -4327,10 +4351,10 @@ fn blend_similar_radio(
 ) -> Vec<PlayTrack> {
     let mut seen = std::collections::HashSet::new();
     seen.insert(seed_video_id.to_string());
-    let mut out = Vec::with_capacity(RADIO_MAX_TRACKS);
+    let mut out = Vec::new();
 
     let mut push_unique = |track: PlayTrack, out: &mut Vec<PlayTrack>| -> bool {
-        if out.len() >= RADIO_MAX_TRACKS || track.id.is_empty() || !seen.insert(track.id.clone()) {
+        if track.id.is_empty() || !seen.insert(track.id.clone()) {
             return false;
         }
         out.push(track);
@@ -4355,9 +4379,6 @@ fn blend_similar_radio(
     // Round-robin across similar artists, weaving in a seed-artist track each
     // round so the queue stays anchored without repeating one artist in a row.
     loop {
-        if out.len() >= RADIO_MAX_TRACKS {
-            break;
-        }
         let mut progressed = false;
         for iter in &mut related_iters {
             for track in iter.by_ref() {
@@ -4395,9 +4416,6 @@ fn blend_similar_radio(
         }
     }
     for track in related_yt.into_iter().chain(other_yt) {
-        if out.len() >= RADIO_MAX_TRACKS {
-            break;
-        }
         push_unique(track, &mut out);
     }
 

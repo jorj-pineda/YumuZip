@@ -1505,10 +1505,16 @@ impl App {
                             .playback
                             .index
                             .is_some_and(|i| i + 1 == self.playback.queue.len());
+                        const RADIO_ADD_LIMIT: usize = 25;
+                        let mut added = 0;
                         for track in tracks {
+                            if added >= RADIO_ADD_LIMIT {
+                                break;
+                            }
                             if !track.id.is_empty() && seen.insert(track.id.clone()) {
                                 let item = self.playback.alloc_item(track);
                                 self.playback.queue.push(item);
+                                added += 1;
                             }
                         }
                         match self.playback.index {
