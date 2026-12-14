@@ -1153,6 +1153,40 @@ pub fn track_context_menu(
     play_now
 }
 
+/// Paints a translucent dark scrim and centered Play triangle over a song
+/// row's thumbnail while the row is hovered, and returns `true` when the
+/// thumbnail is single-clicked. Uses `Sense::CLICK` (non-focusable) so Tab
+/// navigation skips long song lists just like the row itself.
+pub fn thumb_play_overlay(
+    ui: &mut egui::Ui,
+    art_rect: egui::Rect,
+    id: egui::Id,
+    row_hovered: bool,
+) -> bool {
+    let thumb = ui
+        .interact(art_rect, id, egui::Sense::CLICK)
+        .on_hover_cursor(CursorIcon::PointingHand);
+    if row_hovered || thumb.hovered() {
+        ui.painter().rect_filled(
+            art_rect,
+            CornerRadius::same(4),
+            egui::Color32::from_black_alpha(150),
+        );
+        let glyph_size = 18.0;
+        let nudge = egui::vec2(glyph_size * 0.055, 0.0);
+        super::icons::Icon::Play
+            .image(ui.ctx(), glyph_size, egui::Color32::WHITE)
+            .paint_at(
+                ui,
+                egui::Rect::from_center_size(
+                    art_rect.center() + nudge,
+                    egui::Vec2::splat(glyph_size),
+                ),
+            );
+    }
+    thumb.clicked()
+}
+
 fn draw_track_row(
     ui: &mut egui::Ui,
     track: &TrackRow,
@@ -1191,7 +1225,9 @@ fn draw_track_row(
         let play_now = !track.id.is_empty() && track_context_menu(&response, make_track, actions);
         return response.double_clicked() || play_now;
     }
-    if response.hovered() {
+    let visible_rect = rect.intersect(ui.clip_rect());
+    let row_hovered = response.hovered() || ui.rect_contains_pointer(visible_rect);
+    if row_hovered {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
     }
@@ -1203,6 +1239,7 @@ fn draw_track_row(
     if let Some(length) = &track.length {
         ui.add(Label::new(RichText::new(length).weak()).selectable(false));
     }
+    let mut thumb_clicked = false;
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
         if let Some(url) = &track.artwork {
             let (_, art_rect) = ui.allocate_space(egui::vec2(40.0, 40.0));
@@ -1215,6 +1252,11 @@ fn draw_track_row(
                 artwork,
                 actions,
             );
+            if !track.id.is_empty()
+                && thumb_play_overlay(ui, art_rect, response.id.with("thumb_play"), row_hovered)
+            {
+                thumb_clicked = true;
+            }
             ui.add_space(2.0);
         }
         let title = if is_playing {
@@ -1262,7 +1304,7 @@ fn draw_track_row(
         });
     });
     let play_now = !track.id.is_empty() && track_context_menu(&response, make_track, actions);
-    response.double_clicked() || play_now
+    response.double_clicked() || thumb_clicked || play_now
 }
 
 #[cfg(test)]

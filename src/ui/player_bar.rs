@@ -558,7 +558,7 @@ pub(super) fn draw_center_controls(
         .into_iter()
         .max_by_key(|text| text.chars().count())
         .unwrap_or_default();
-    let clock_text_width = egui::WidgetText::from(RichText::new(longest).small().monospace())
+    let clock_text_width = egui::WidgetText::from(RichText::new(longest).small())
         .into_galley(
             ui,
             Some(egui::TextWrapMode::Extend),
@@ -630,7 +630,7 @@ pub(super) fn draw_center_controls(
             .max_rect(elapsed_rect)
             .layout(Layout::right_to_left(Align::Center)),
     );
-    elapsed_ui.label(RichText::new(elapsed_text).small().weak().monospace());
+    elapsed_ui.label(RichText::new(elapsed_text).small().weak());
 
     let frac = if total_secs > 0 {
         (render_secs / total_secs as f32).clamp(0.0, 1.0)
@@ -674,7 +674,7 @@ pub(super) fn draw_center_controls(
             .max_rect(total_rect)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    total_ui.label(RichText::new(total_text).small().weak().monospace());
+    total_ui.label(RichText::new(total_text).small().weak());
 }
 
 /// Paints the volume slider like the seek bar. The track spans the range the
@@ -710,7 +710,7 @@ fn draw_volume_controls(
     actions: &mut Vec<Action>,
 ) {
     let pct_num = (playback.volume * 100.0).round().clamp(0.0, 100.0);
-    let pct_rich = |text: &str| RichText::new(text).small().weak().monospace();
+    let pct_rich = |text: &str| RichText::new(text).small().weak();
     // The percentage keeps the width of "100%" whatever it reads. egui drops
     // a label's leading spaces, so padding the text did not hold it, and the
     // slider and buttons beside it moved with every digit.
