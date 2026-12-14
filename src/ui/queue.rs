@@ -297,7 +297,9 @@ fn draw_queue_row(
         );
         return row_action;
     }
-    if response.hovered() {
+    let visible_rect = rect.intersect(ui.clip_rect());
+    let row_hovered = response.hovered() || ui.rect_contains_pointer(visible_rect);
+    if row_hovered {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
     }
@@ -329,9 +331,7 @@ fn draw_queue_row(
         ui.add_space(6.0);
     }
     if let Some(secs) = track.duration_secs {
-        ui.add(
-            Label::new(RichText::new(backend::length(secs)).weak().monospace()).selectable(false),
-        );
+        ui.add(Label::new(RichText::new(backend::length(secs)).weak()).selectable(false));
     }
     if let Some(hint) = opts.status_hint {
         ui.add_space(8.0);
@@ -352,6 +352,11 @@ fn draw_queue_row(
         } else {
             ui.painter()
                 .rect_filled(art_rect, CornerRadius::same(4), palette.surface_hover);
+        }
+        if !opts.is_current
+            && super::detail::thumb_play_overlay(ui, art_rect, &response, row_hovered)
+        {
+            row_action = RowAction::Jump;
         }
         ui.add_space(4.0);
         ui.with_layout(Layout::top_down(Align::Min), |ui| {

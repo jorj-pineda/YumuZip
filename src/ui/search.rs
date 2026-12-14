@@ -485,7 +485,9 @@ fn draw_song_row(
             && track_context_menu(&response, &|| PlayTrack::from_song_row(row), actions);
         return response.double_clicked() || play_now;
     }
-    if response.hovered() {
+    let visible_rect = rect.intersect(ui.clip_rect());
+    let row_hovered = response.hovered() || ui.rect_contains_pointer(visible_rect);
+    if row_hovered {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
     }
@@ -498,6 +500,7 @@ fn draw_song_row(
     if let Some(length) = &row.length {
         ui.add(Label::new(RichText::new(length).weak()).selectable(false));
     }
+    let mut thumb_clicked = false;
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
         if let Some(url) = &row.artwork {
             let (_, art_rect) = ui.allocate_space(egui::vec2(40.0, 40.0));
@@ -510,6 +513,11 @@ fn draw_song_row(
                 artwork,
                 actions,
             );
+            if !row.id.is_empty()
+                && super::detail::thumb_play_overlay(ui, art_rect, &response, row_hovered)
+            {
+                thumb_clicked = true;
+            }
             ui.add_space(2.0);
         }
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -533,5 +541,5 @@ fn draw_song_row(
     });
     let play_now = !row.id.is_empty()
         && track_context_menu(&response, &|| PlayTrack::from_song_row(row), actions);
-    response.double_clicked() || play_now
+    response.double_clicked() || thumb_clicked || play_now
 }
