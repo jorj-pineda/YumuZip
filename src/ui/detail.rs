@@ -1155,18 +1155,20 @@ pub fn track_context_menu(
 
 /// Paints a translucent dark scrim and centered Play triangle over a song
 /// row's thumbnail while the row is hovered, and returns `true` when the
-/// thumbnail is single-clicked. Uses `Sense::CLICK` (non-focusable) so Tab
-/// navigation skips long song lists just like the row itself.
+/// thumbnail is primary-clicked. Inspects the parent row's `response` directly
+/// rather than registering a child widget so secondary right-clicks over the
+/// thumbnail still open the track context menu.
 pub fn thumb_play_overlay(
     ui: &mut egui::Ui,
     art_rect: egui::Rect,
-    id: egui::Id,
+    row_response: &egui::Response,
     row_hovered: bool,
 ) -> bool {
-    let thumb = ui
-        .interact(art_rect, id, egui::Sense::CLICK)
-        .on_hover_cursor(CursorIcon::PointingHand);
-    if row_hovered || thumb.hovered() {
+    let over_thumb = ui.rect_contains_pointer(art_rect.intersect(ui.clip_rect()));
+    if over_thumb {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if row_hovered || over_thumb {
         ui.painter().rect_filled(
             art_rect,
             CornerRadius::same(4),
@@ -1184,7 +1186,10 @@ pub fn thumb_play_overlay(
                 ),
             );
     }
-    thumb.clicked()
+    row_response.clicked_by(egui::PointerButton::Primary)
+        && row_response
+            .interact_pointer_pos()
+            .is_some_and(|pos| art_rect.contains(pos))
 }
 
 fn draw_track_row(
@@ -1252,9 +1257,7 @@ fn draw_track_row(
                 artwork,
                 actions,
             );
-            if !track.id.is_empty()
-                && thumb_play_overlay(ui, art_rect, response.id.with("thumb_play"), row_hovered)
-            {
+            if !track.id.is_empty() && thumb_play_overlay(ui, art_rect, &response, row_hovered) {
                 thumb_clicked = true;
             }
             ui.add_space(2.0);

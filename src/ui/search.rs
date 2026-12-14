@@ -514,12 +514,7 @@ fn draw_song_row(
                 actions,
             );
             if !row.id.is_empty()
-                && super::detail::thumb_play_overlay(
-                    ui,
-                    art_rect,
-                    response.id.with("thumb_play"),
-                    row_hovered,
-                )
+                && super::detail::thumb_play_overlay(ui, art_rect, &response, row_hovered)
             {
                 thumb_clicked = true;
             }

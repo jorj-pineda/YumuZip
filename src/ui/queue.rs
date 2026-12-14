@@ -338,12 +338,7 @@ fn draw_queue_row(
                 .rect_filled(art_rect, CornerRadius::same(4), palette.surface_hover);
         }
         if !opts.is_current
-            && super::detail::thumb_play_overlay(
-                ui,
-                art_rect,
-                egui::Id::new(("queue_thumb_play", uid)),
-                row_hovered,
-            )
+            && super::detail::thumb_play_overlay(ui, art_rect, &response, row_hovered)
         {
             row_action = RowAction::Jump;
         }
