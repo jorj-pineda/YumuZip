@@ -214,6 +214,12 @@ pub async fn prepare(
         ));
     }
     take_update_lock()?;
+    // A window started before another one updated the app runs the old
+    // copy, which may be the one in staging: it must not clear it.
+    if !runs_installed_copy() {
+        release_update_lock();
+        return Err("YumuZip was updated in another window. Restart YumuZip to use it.".into());
+    }
     let _ = std::fs::remove_dir_all(&staging);
     if std::fs::create_dir_all(&staging).is_err() {
         release_update_lock();
