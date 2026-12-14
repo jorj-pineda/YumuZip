@@ -112,6 +112,14 @@ hdiutil create \
   -format UDZO \
   "$dmg_path"
 
+# The same signed app as a zip, for YumuZip's in-app updater, which unpacks
+# zips itself (src/update.rs). Plain files only: no resource forks, extended
+# attributes, quarantine flags or ACLs. People downloading by hand use the DMG.
+app_zip="$out_dir/YumuZip-${version}-macos-universal.app.zip"
+rm -f "$app_zip"
+ditto -c -k --keepParent --norsrc --noextattr --noqtn --noacl "$app" "$app_zip"
+echo "Created $app_zip"
+
 if [[ -n "$keychain" ]]; then
   run_private codesign --force --timestamp --sign "$identity" --keychain "$keychain" "$dmg_path"
   if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
