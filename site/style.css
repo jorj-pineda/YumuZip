@@ -111,7 +111,8 @@ label:has(:checked) { color: white; border-bottom-color: var(--red) }
 .band div + div { border-left: 1px solid var(--line); padding-left: 3vw }
 .band h2 { font-size: 19px; letter-spacing: -.03em; margin-bottom: 10px; color: white }
 .band fieldset { margin: 0 0 8px -10px; font: 13px monospace }
-.band .mac, .band:has(#mac:checked) .win { display: none }
+.band .mac { display: none }
+.band:has(#mac:checked) .win { display: none }
 .band:has(#mac:checked) .mac { display: inline }
 .band a, .link, details a { color: #ff7180 }
 .band a:hover, .link:hover, details a:hover { text-decoration: underline }
