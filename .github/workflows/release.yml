@@ -196,6 +196,7 @@ jobs:
           - **Windows:** If SmartScreen appears, click **More info → Run anyway**.
           EOF
           gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
             --draft \
             --title "YumuZip ${VERSION}" \
             --notes-file release-notes.md
