@@ -6,7 +6,8 @@
 //! licence to carry. If none is installed, text looks as it did before.
 //!
 //! egui keeps each font's whole file in memory (Yu Gothic is 14 MB, Hiragino
-//! ~15 MB, Malgun Gothic 13 MB, Microsoft YaHei 19 MB, Segoe UI 1 MB), so
+//! ~15 MB, Malgun Gothic 13 MB, Microsoft YaHei 19 MB, Segoe UI 1 MB, macOS's
+//! Geneva 0.7 MB), so
 //! every system fallback loads only once a title, name, lyric or search query
 //! actually needs it (see [`notice`]). For CJK ideographs the Japanese font is
 //! tried first because its kanji cover much of Chinese too, and on Linux
@@ -284,7 +285,9 @@ impl Extra {
                 Extra::Chinese => {
                     vec![Candidate::new("/System/Library/Fonts/Hiragino Sans GB.ttc")]
                 }
-                Extra::Other => Vec::new(),
+                // Geneva (0.7 MB, on every Mac) has the saltillo and other
+                // Latin letters Inter lacks, like Segoe UI on Windows.
+                Extra::Other => vec![Candidate::new("/System/Library/Fonts/Geneva.ttf")],
             }
         } else if cfg!(target_os = "windows") {
             let windows = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
@@ -607,9 +610,10 @@ mod tests {
     }
 
     /// A title noticed before egui's first pass must not stop the fonts
-    /// thread: it waits for the pass, then loads Segoe UI for the saltillo
-    /// and Yu Gothic on demand for Japanese.
-    #[cfg(windows)]
+    /// thread: it waits for the pass, then loads the system's small Latin
+    /// font for the saltillo (Segoe UI, or Geneva on macOS) and the Japanese
+    /// font on demand.
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn text_noticed_before_the_first_pass_still_gets_its_font() {
         let ctx = egui::Context::default();
