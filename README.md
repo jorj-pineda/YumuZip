@@ -48,6 +48,17 @@ on macOS and Windows. Every build is listed with its SHA-256 checksum on
 [GitHub Releases](https://github.com/jorj-pineda/YumuZip/releases).
 The app checks for new versions and links to the download when one is out.
 
+On macOS you can also install it with Homebrew:
+
+```sh
+brew tap jorj-pineda/tap
+brew trust jorj-pineda/tap   # Homebrew 7 asks before loading a third-party tap
+brew install --cask jorj-pineda/tap/yumuzip
+```
+
+For Nightly builds, install `jorj-pineda/tap/yumuzip@nightly` instead. The
+two casks conflict, so pick one.
+
 Releases are not signed yet, so macOS and Windows ask you to confirm on
 the first launch. See the [code signing policy](https://yumuzip.app/code-signing/)
 for the current status.

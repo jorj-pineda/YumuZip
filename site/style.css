@@ -70,6 +70,7 @@ em { color: var(--red); font-style: normal }
 #install-guide ol { padding-left: 22px; margin-block: 22px }
 #install-guide li { padding-left: 6px; margin-top: 12px }
 #install-guide p { font-size: 14px; color: var(--muted); margin-bottom: 16px }
+#install-guide code { font-size: .9em; overflow-wrap: anywhere }
 #install-guide .aside { padding-top: 16px; border-top: 1px solid var(--line); font-style: italic }
 #install-guide .primary { width: 100%; justify-content: center; text-align: center }
 .platforms a, #install-guide p a { text-decoration: underline; text-underline-offset: 3px }
