@@ -389,6 +389,9 @@ pub struct ArtworkKey {
 pub struct DecodedImage {
     pub size: [usize; 2],
     pub rgba: Vec<u8>,
+    /// The cover's color for Color from album art, picked here on the decode
+    /// thread so the UI never scans pixels.
+    pub color: Option<[u8; 3]>,
 }
 
 /// Whether the signed-in Google account has YouTube Music Premium entitlement.
@@ -4194,10 +4197,10 @@ fn decode_square_artwork(bytes: &[u8], target_px: u32) -> Option<DecodedImage> {
         decoded = decoded.resize_exact(target_px, target_px, image::imageops::FilterType::Triangle);
     }
     let rgba = decoded.into_rgba8();
-    Some(DecodedImage {
-        size: [rgba.width() as usize, rgba.height() as usize],
-        rgba: rgba.into_raw(),
-    })
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let rgba = rgba.into_raw();
+    let color = crate::art_color::cover_color(&rgba);
+    Some(DecodedImage { size, rgba, color })
 }
 
 /// Pick the smallest HTTPS thumbnail whose shorter edge is at least

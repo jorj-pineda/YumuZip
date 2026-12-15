@@ -9,6 +9,7 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
 mod app;
+mod art_color;
 mod backend;
 mod fonts;
 mod media_keys;

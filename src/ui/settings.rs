@@ -23,6 +23,7 @@ const FEATURE_REQUEST_URL: &str =
 pub struct SettingsView<'a> {
     pub theme: ThemeMode,
     pub autoplay: bool,
+    pub color_from_art: bool,
     pub shuffle: bool,
     pub radio_mode: RadioMode,
     pub update_channel: UpdateChannel,
@@ -81,9 +82,23 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                     ui,
                     "Color from album art",
                     "Use the current cover's color on pages and the player bar.",
-                    90.0,
+                    COLOR_FROM_ART_WIDTH,
                     |ui| {
-                        ui.label(RichText::new("Coming soon").weak());
+                        let mut on = view.color_from_art;
+                        let toggle = scroll_if_focused(ui.checkbox(&mut on, "")).on_hover_text(
+                            "Color pages and the player bar from the playing song's cover",
+                        );
+                        toggle.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::Checkbox,
+                                true,
+                                view.color_from_art,
+                                "Color from album art",
+                            )
+                        });
+                        if super::clicked(&toggle) {
+                            actions.push(Action::ToggleColorFromArt);
+                        }
                     },
                 );
                 ui.add_space(8.0);
@@ -535,6 +550,8 @@ fn scroll_if_focused(response: egui::Response) -> egui::Response {
 
 /// The theme menu's width, and the room set aside for it.
 const THEME_MENU_WIDTH: f32 = 200.0;
+/// Room for the Color from album art checkbox.
+const COLOR_FROM_ART_WIDTH: f32 = 24.0;
 /// Room for the zoom row's -, percentage and + controls.
 const ZOOM_CONTROLS_WIDTH: f32 = 120.0;
 

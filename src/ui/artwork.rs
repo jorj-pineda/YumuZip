@@ -39,6 +39,13 @@ const MAX_TEXTURE_BYTES: usize = 10 * 1024 * 1024;
 /// Maximum failed URLs remembered so broken thumbnails are not retried every frame.
 const MAX_FAILED: usize = 256;
 
+/// One uploaded cover.
+struct CachedArt {
+    handle: egui::TextureHandle,
+    bytes: usize,
+    color: Option<[u8; 3]>,
+}
+
 /// Bounded cache of decoded artwork textures owned by [`crate::app::App`].
 #[derive(Default)]
 pub struct ArtworkCache {
@@ -46,7 +53,7 @@ pub struct ArtworkCache {
     /// (such as sign-out) cannot consume or poison a newer request for the same
     /// key.
     generation: u64,
-    textures: HashMap<ArtworkKey, (egui::TextureHandle, usize)>,
+    textures: HashMap<ArtworkKey, CachedArt>,
     order: VecDeque<ArtworkKey>,
     total_bytes: usize,
     in_flight: HashSet<ArtworkKey>,
@@ -67,7 +74,7 @@ impl ArtworkCache {
     }
 
     pub fn get(&self, key: &ArtworkKey) -> Option<&egui::TextureHandle> {
-        self.textures.get(key).map(|(handle, _)| handle)
+        self.textures.get(key).map(|art| &art.handle)
     }
 
     /// Any cached texture for `url` (preferring the largest decoded size), so
@@ -78,7 +85,15 @@ impl ArtworkCache {
             .iter()
             .filter(|(k, _)| k.url == url)
             .max_by_key(|(k, _)| k.target_px)
-            .map(|(k, (handle, _))| (k, handle))
+            .map(|(k, art)| (k, &art.handle))
+    }
+
+    /// The color picked from `url`'s cover, once any size of it is uploaded.
+    pub fn color(&self, url: &str) -> Option<[u8; 3]> {
+        self.textures
+            .iter()
+            .find(|(k, art)| k.url == url && art.color.is_some())
+            .and_then(|(_, art)| art.color)
     }
 
     /// Whether the draw pass should report visible cached covers this frame
@@ -106,9 +121,9 @@ impl ArtworkCache {
                 break;
             };
             if let Some(oldest) = self.order.remove(evict_pos)
-                && let Some((_, old_bytes)) = self.textures.remove(&oldest)
+                && let Some(old) = self.textures.remove(&oldest)
             {
-                self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+                self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
                 evicted = true;
             }
         }
@@ -167,7 +182,7 @@ impl ArtworkCache {
             return false;
         };
         if let Some(color_image) = to_color_image(&decoded) {
-            self.insert_texture(ctx, key.clone(), color_image, visible)
+            self.insert_texture(ctx, key.clone(), color_image, decoded.color, visible)
         } else {
             self.mark_failed(key.clone());
             false
@@ -212,6 +227,7 @@ impl ArtworkCache {
         ctx: &egui::Context,
         key: ArtworkKey,
         color_image: egui::ColorImage,
+        color: Option<[u8; 3]>,
         visible: &HashSet<ArtworkKey>,
     ) -> bool {
         if self.textures.contains_key(&key) {
@@ -229,16 +245,23 @@ impl ArtworkCache {
                 break;
             };
             if let Some(oldest) = self.order.remove(evict_pos)
-                && let Some((_, old_bytes)) = self.textures.remove(&oldest)
+                && let Some(old) = self.textures.remove(&oldest)
             {
-                self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
+                self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
                 self.overflow.clear();
             }
         }
         let name = format!("yumu-art:{}:{}", key.target_px, key.url);
         let handle = ctx.load_texture(name, color_image, egui::TextureOptions::LINEAR);
         self.order.push_back(key.clone());
-        self.textures.insert(key, (handle, bytes));
+        self.textures.insert(
+            key,
+            CachedArt {
+                handle,
+                bytes,
+                color,
+            },
+        );
         self.total_bytes = self.total_bytes.saturating_add(bytes);
         true
     }
@@ -371,6 +394,7 @@ mod tests {
         DecodedImage {
             size: [2, 2],
             rgba: vec![200; 16],
+            color: None,
         }
     }
 
@@ -410,6 +434,7 @@ mod tests {
                 Some(DecodedImage {
                     size: [side, side],
                     rgba: vec![128; each_bytes],
+                    color: None,
                 }),
             );
             assert!(cache.upload_staged(&ctx, &k, &none_visible));
@@ -463,6 +488,7 @@ mod tests {
                 Some(DecodedImage {
                     size: [side, side],
                     rgba: vec![128; each_bytes],
+                    color: None,
                 }),
             );
             assert!(cache.upload_staged(&ctx, &k, &visible));
@@ -492,6 +518,7 @@ mod tests {
             Some(DecodedImage {
                 size: [112, 112],
                 rgba: vec![64; 112 * 112 * 4],
+                color: None,
             }),
         );
         assert!(cache.upload_staged(&ctx, &next, &HashSet::new()));
@@ -566,6 +593,30 @@ mod tests {
         assert_eq!(cache.textures.len(), MAX_TEXTURES);
         assert!(cache.get(&first).is_none(), "oldest texture evicted");
         assert!(cache.get(&key(MAX_TEXTURES)).is_some());
+    }
+
+    #[test]
+    fn a_cover_color_is_known_once_any_size_uploads_and_forgotten_on_clear() {
+        let ctx = egui::Context::default();
+        let mut cache = ArtworkCache::default();
+        let k = key(3);
+        assert_eq!(cache.color(&k.url), None);
+
+        cache.mark_in_flight(k.clone());
+        cache.receive(
+            cache.generation(),
+            k.clone(),
+            Some(DecodedImage {
+                color: Some([30, 90, 220]),
+                ..pixel_image()
+            }),
+        );
+        assert_eq!(cache.color(&k.url), None, "not before it uploads");
+        assert!(cache.upload_staged(&ctx, &k, &HashSet::new()));
+        assert_eq!(cache.color(&k.url), Some([30, 90, 220]));
+
+        cache.clear();
+        assert_eq!(cache.color(&k.url), None);
     }
 
     #[test]

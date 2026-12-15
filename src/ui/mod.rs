@@ -277,6 +277,8 @@ pub enum Action {
     SetTheme(crate::theme::ThemeMode),
     /// Draw the interface at this zoom (1.0 = 100%).
     SetZoom(f32),
+    /// Turn Color from album art on or off.
+    ToggleColorFromArt,
     /// Close the app window (Cmd/Ctrl+W or Cmd/Ctrl+Q).
     CloseWindow,
     /// Fetch and decode a visible cover thumbnail off the UI thread.
