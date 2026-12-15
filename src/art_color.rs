@@ -24,7 +24,7 @@ pub fn cover_color(rgba: &[u8]) -> Option<[u8; 3]> {
     let mut buckets = [[0.0_f32; 4]; HUE_BUCKETS];
     let mut total = [0.0_f32; 3];
     let mut count = 0_usize;
-    for px in rgba.chunks_exact(4).step_by(step) {
+    for px in rgba.as_chunks::<4>().0.iter().step_by(step) {
         if px[3] < 128 {
             continue;
         }
