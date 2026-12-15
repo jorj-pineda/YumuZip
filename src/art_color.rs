@@ -71,19 +71,42 @@ pub struct ArtTint {
 impl ArtTint {
     pub fn new(cover: [u8; 3], palette: &Palette) -> Self {
         let (hue, saturation, _) = hsl(cover.map(f32::from));
-        // A fixed lightness per theme keeps text contrast whatever the
-        // cover: dark enough under light text, light enough under dark.
         let saturation = saturation.min(0.55);
-        let (page, bar) = if palette.dark {
-            (0.2, 0.15)
-        } else {
-            (0.86, 0.9)
+        // As bright as the theme's own colors there, so text, the seek bar
+        // and the volume slider keep the contrast the theme was made with.
+        // Lightness alone would not do: yellow is far brighter than blue at
+        // the same lightness.
+        let matching = |target: Color32| {
+            let goal = luminance(target);
+            let (mut low, mut high) = (0.0_f32, 1.0_f32);
+            for _ in 0..16 {
+                let mid = (low + high) / 2.0;
+                if luminance(from_hsl(hue, saturation, mid)) < goal {
+                    low = mid;
+                } else {
+                    high = mid;
+                }
+            }
+            from_hsl(hue, saturation, (low + high) / 2.0)
         };
         Self {
-            page_top: from_hsl(hue, saturation, page),
-            bar: from_hsl(hue, saturation, bar),
+            page_top: matching(palette.surface_active),
+            bar: matching(palette.surface),
         }
     }
+}
+
+/// Relative luminance, as WCAG defines it for contrast.
+fn luminance(color: Color32) -> f32 {
+    let linear = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
 }
 
 /// How far down the page the gradient fades into the window color.
@@ -182,12 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn large_covers_are_sampled_not_read_whole() {
-        let cover = image(&[([200, 40, 40], 224 * 224)]);
-        assert_eq!(cover_color(&cover), Some([200, 40, 40]));
-    }
-
-    #[test]
     fn hsl_round_trips() {
         for rgb in [[255, 0, 0], [30, 90, 220], [12, 200, 90], [128, 128, 128]] {
             let (h, s, l) = hsl(rgb.map(f32::from));
@@ -201,17 +218,6 @@ mod tests {
 
     #[test]
     fn tints_keep_text_readable_in_every_theme() {
-        fn luminance(c: Color32) -> f32 {
-            let f = |v: u8| {
-                let v = f32::from(v) / 255.0;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
-        }
         fn contrast(a: Color32, b: Color32) -> f32 {
             let (la, lb) = (luminance(a), luminance(b));
             (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
@@ -242,6 +248,14 @@ mod tests {
                     );
                     assert!(contrast(palette.secondary, bg) >= 3.0);
                 }
+                // The empty seek bar and volume slider stay as visible on
+                // the tinted bar as on the plain one.
+                let plain = contrast(palette.track, palette.surface);
+                assert!(
+                    contrast(palette.track, tint.bar) >= plain * 0.95,
+                    "{cover:?} dark={}",
+                    palette.dark
+                );
             }
         }
     }

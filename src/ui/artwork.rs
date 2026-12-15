@@ -89,10 +89,13 @@ impl ArtworkCache {
     }
 
     /// The color picked from `url`'s cover, once any size of it is uploaded.
+    /// The largest size decides, so opening a page that shows the same
+    /// cover at another size never changes it.
     pub fn color(&self, url: &str) -> Option<[u8; 3]> {
         self.textures
             .iter()
-            .find(|(k, art)| k.url == url && art.color.is_some())
+            .filter(|(k, art)| k.url == url && art.color.is_some())
+            .max_by_key(|(k, _)| k.target_px)
             .and_then(|(_, art)| art.color)
     }
 
