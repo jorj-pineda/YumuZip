@@ -2442,6 +2442,7 @@ impl App {
                     ui,
                     &self.lyrics,
                     self.playback.current(),
+                    self.playback.position,
                     &self.palette,
                     &mut self.actions,
                 );
@@ -3197,6 +3198,7 @@ mod tests {
             result: Ok(Some(crate::backend::Lyrics {
                 body: "First line".into(),
                 source: "Source: Test".into(),
+                lines: Vec::new(),
             })),
         });
         let drawn = labels(&mut app);

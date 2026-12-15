@@ -1,13 +1,15 @@
 //! The words of the playing song, in a panel on the right.
 //
-// The side panel follows Spotifast (MIT), src/ui/lyrics.rs. YouTube Music's
-// lyrics are plain text without timings, so there is no line to follow.
+// The side panel follows Spotifast (MIT), src/ui/lyrics.rs. Timed lyrics
+// light up the line being sung; songs without timings show plain text.
+
+use std::time::Duration;
 
 use eframe::egui::{self, Align, Layout, RichText};
 
 use super::Action;
 use super::icons::{Icon, icon_button};
-use crate::backend::{Lyrics, PlayTrack};
+use crate::backend::{LyricLine, Lyrics, PlayTrack};
 use crate::theme::Palette;
 
 /// What the panel holds for the song it was opened on.
@@ -68,6 +70,7 @@ pub fn panel(
     ui: &mut egui::Ui,
     view: &LyricsView,
     playing: Option<&PlayTrack>,
+    position: Duration,
     palette: &Palette,
     actions: &mut Vec<Action>,
 ) {
@@ -100,7 +103,7 @@ pub fn panel(
                 });
             });
             ui.add_space(8.0);
-            contents(ui, view, playing, palette, actions);
+            contents(ui, view, playing, position, palette, actions);
         });
 }
 
@@ -108,6 +111,7 @@ fn contents(
     ui: &mut egui::Ui,
     view: &LyricsView,
     playing: Option<&PlayTrack>,
+    position: Duration,
     palette: &Palette,
     actions: &mut Vec<Action>,
 ) {
@@ -146,11 +150,15 @@ fn contents(
                 .id_salt(("lyrics", view.video_id.as_deref()))
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    let body = RichText::new(&lyrics.body)
-                        .size(16.0)
-                        .line_height(Some(24.0))
-                        .color(palette.text);
-                    ui.add(egui::Label::new(body).selectable(true).wrap());
+                    if lyrics.lines.is_empty() {
+                        let body = RichText::new(&lyrics.body)
+                            .size(16.0)
+                            .line_height(Some(24.0))
+                            .color(palette.text);
+                        ui.add(egui::Label::new(body).selectable(true).wrap());
+                    } else {
+                        timed_lines(ui, &lyrics.lines, position, palette);
+                    }
                     if !lyrics.source.is_empty() {
                         ui.add_space(16.0);
                         ui.label(RichText::new(&lyrics.source).small().weak());
@@ -161,9 +169,63 @@ fn contents(
     }
 }
 
+/// The line being sung at `position`: the last one started, lit until the
+/// next starts. Instrumental breaks come as their own lines ("♪"), so only
+/// the outro after the last line goes dark.
+fn current_line(lines: &[LyricLine], position: Duration) -> Option<usize> {
+    let current = lines
+        .partition_point(|line| line.start <= position)
+        .checked_sub(1)?;
+    (current + 1 < lines.len() || position < lines[current].end).then_some(current)
+}
+
+/// Every line, the one being sung bright and the rest dimmed. When the sung
+/// line changes, the panel scrolls it to the middle.
+fn timed_lines(ui: &mut egui::Ui, lines: &[LyricLine], position: Duration, palette: &Palette) {
+    let current = current_line(lines, position);
+    let shown_id = ui.id().with("lyrics_scrolled_to");
+    let scrolled_to = ui.data(|d| d.get_temp::<Option<usize>>(shown_id)).flatten();
+    for (i, line) in lines.iter().enumerate() {
+        let sung = Some(i) == current;
+        let text = RichText::new(&line.text)
+            .size(16.0)
+            .line_height(Some(24.0))
+            .color(if sung {
+                palette.text
+            } else {
+                palette.secondary
+            });
+        let text = if sung { text.strong() } else { text };
+        let label = ui.add(egui::Label::new(text).wrap());
+        if sung && scrolled_to != current {
+            label.scroll_to_me(Some(Align::Center));
+        }
+        ui.add_space(6.0);
+    }
+    ui.data_mut(|d| d.insert_temp(shown_id, current));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sung_line_is_the_last_one_started() {
+        let line = |s: u64, e: u64| LyricLine {
+            start: Duration::from_secs(s),
+            end: Duration::from_secs(e),
+            text: format!("at {s}"),
+        };
+        let lines = [line(5, 8), line(10, 18), line(20, 25)];
+        let at = |s: f32| current_line(&lines, Duration::from_secs_f32(s));
+        assert_eq!(at(0.0), None, "before the first line");
+        assert_eq!(at(5.0), Some(0));
+        assert_eq!(at(9.9), Some(0), "lit until the next line starts");
+        assert_eq!(at(10.0), Some(1));
+        assert_eq!(at(24.9), Some(2));
+        assert_eq!(at(25.0), None, "the outro after the last line is dark");
+        assert_eq!(current_line(&[], Duration::ZERO), None);
+    }
 
     #[test]
     fn fetches_only_while_open_and_once_per_song() {
