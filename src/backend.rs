@@ -2749,10 +2749,11 @@ pub struct Lyrics {
     pub lines: Vec<LyricLine>,
 }
 
-/// One line of timed lyrics, sung from `start` until the next line starts.
+/// One line of timed lyrics, sung from `start` to `end`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LyricLine {
     pub start: Duration,
+    pub end: Duration,
     pub text: String,
 }
 
@@ -2827,6 +2828,7 @@ fn parse_timed_lyrics(bytes: &[u8]) -> Option<Lyrics> {
     #[serde(rename_all = "camelCase")]
     struct CueRange {
         start_time_milliseconds: String,
+        end_time_milliseconds: String,
     }
     fn find<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
         match value {
@@ -2855,9 +2857,10 @@ fn parse_timed_lyrics(bytes: &[u8]) -> Option<Lyrics> {
         .timed_lyrics_data
         .into_iter()
         .map(|line| {
-            let ms = line.cue_range?.start_time_milliseconds.parse().ok()?;
+            let cue = line.cue_range?;
             Some(LyricLine {
-                start: Duration::from_millis(ms),
+                start: Duration::from_millis(cue.start_time_milliseconds.parse().ok()?),
+                end: Duration::from_millis(cue.end_time_milliseconds.parse().ok()?),
                 text: line.lyric_line,
             })
         })
@@ -5018,10 +5021,12 @@ mod tests {
             vec![
                 LyricLine {
                     start: Duration::from_millis(9050),
+                    end: Duration::from_millis(11780),
                     text: "one".into()
                 },
                 LyricLine {
                     start: Duration::from_millis(11780),
+                    end: Duration::from_millis(14000),
                     text: "two".into()
                 },
             ]

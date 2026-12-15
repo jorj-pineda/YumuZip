@@ -169,11 +169,14 @@ fn contents(
     }
 }
 
-/// The line being sung at `position`: the last one started, if any.
+/// The line being sung at `position`: the last one started, lit until the
+/// next starts. Instrumental breaks come as their own lines ("♪"), so only
+/// the outro after the last line goes dark.
 fn current_line(lines: &[LyricLine], position: Duration) -> Option<usize> {
-    lines
+    let current = lines
         .partition_point(|line| line.start <= position)
-        .checked_sub(1)
+        .checked_sub(1)?;
+    (current + 1 < lines.len() || position < lines[current].end).then_some(current)
 }
 
 /// Every line, the one being sung bright and the rest dimmed. When the sung
@@ -208,17 +211,19 @@ mod tests {
 
     #[test]
     fn the_sung_line_is_the_last_one_started() {
-        let line = |s: u64| LyricLine {
+        let line = |s: u64, e: u64| LyricLine {
             start: Duration::from_secs(s),
+            end: Duration::from_secs(e),
             text: format!("at {s}"),
         };
-        let lines = [line(5), line(10), line(20)];
+        let lines = [line(5, 8), line(10, 18), line(20, 25)];
         let at = |s: f32| current_line(&lines, Duration::from_secs_f32(s));
         assert_eq!(at(0.0), None, "before the first line");
         assert_eq!(at(5.0), Some(0));
-        assert_eq!(at(9.9), Some(0));
+        assert_eq!(at(9.9), Some(0), "lit until the next line starts");
         assert_eq!(at(10.0), Some(1));
-        assert_eq!(at(300.0), Some(2), "the last line stays lit");
+        assert_eq!(at(24.9), Some(2));
+        assert_eq!(at(25.0), None, "the outro after the last line is dark");
         assert_eq!(current_line(&[], Duration::ZERO), None);
     }
 
