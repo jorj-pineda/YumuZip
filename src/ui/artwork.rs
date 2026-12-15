@@ -89,8 +89,8 @@ impl ArtworkCache {
     }
 
     /// The color picked from `url`'s cover, once any size of it is uploaded.
-    /// The largest size decides, so opening a page that shows the same
-    /// cover at another size never changes it.
+    /// The largest cached size that has a color decides, so a smaller copy
+    /// loading for another page never changes it.
     pub fn color(&self, url: &str) -> Option<[u8; 3]> {
         self.textures
             .iter()
