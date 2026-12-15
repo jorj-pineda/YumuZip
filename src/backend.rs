@@ -1276,6 +1276,9 @@ impl Backend {
             return answer(Err(why.clone()));
         }
         let client = self.client.clone();
+        // A plain HTTPS client; the artwork one is shared rather than
+        // starting another connection pool.
+        let http = self.artwork_http.clone();
         let runtime = self.runtime.as_ref().expect("runtime lives until drop");
         runtime.spawn(async move {
             let client = match client.get_or_init(make_search_client) {
@@ -1290,17 +1293,24 @@ impl Backend {
                 let Some(id) = details.lyrics_id else {
                     return Ok(None);
                 };
+                // rustypipe gives plain text only; YouTube Music's Android
+                // app is sent the same words with timings.
+                if let Ok(http) = http.get_or_init(build_artwork_http_client)
+                    && let Some(lyrics) = fetch_timed_lyrics(http, &id).await
+                {
+                    return Ok(Some(lyrics));
+                }
                 let lyrics = query.music_lyrics(&id).await?;
-                Ok::<_, rustypipe::error::Error>(Some(lyrics))
+                Ok::<_, rustypipe::error::Error>(Some(Lyrics {
+                    body: lyrics.body.replace("\r\n", "\n"),
+                    source: lyrics.footer,
+                    lines: Vec::new(),
+                }))
             });
             answer(match task.await {
-                Ok(Ok(lyrics)) => Ok(lyrics.map(|l| {
+                Ok(Ok(lyrics)) => Ok(lyrics.inspect(|l| {
                     crate::fonts::notice(&l.body);
-                    crate::fonts::notice(&l.footer);
-                    Lyrics {
-                        body: l.body.replace("\r\n", "\n"),
-                        source: l.footer,
-                    }
+                    crate::fonts::notice(&l.source);
                 })),
                 // A song without lyrics can also come back as "not found".
                 Ok(Err(rustypipe::error::Error::Extraction(
@@ -2728,12 +2738,138 @@ fn lyrics_failure(e: &rustypipe::error::Error) -> String {
     }
 }
 
-/// The words of a song as YouTube Music gives them: plain text, not timed.
+/// The words of a song as YouTube Music gives them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lyrics {
     pub body: String,
     /// Where they come from, such as "Source: Musixmatch".
     pub source: String,
+    /// The same words line by line with the time each starts, in order.
+    /// Empty when YouTube Music has no timing for the song.
+    pub lines: Vec<LyricLine>,
+}
+
+/// One line of timed lyrics, sung from `start` until the next line starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LyricLine {
+    pub start: Duration,
+    pub text: String,
+}
+
+const MUSIC_BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
+const ANDROID_MUSIC_VERSION: &str = "7.21.50";
+/// An answer is ~630 KB, nearly all of it unrelated `frameworkUpdates`.
+const MAX_LYRICS_BYTES: usize = 4 * 1024 * 1024;
+
+/// The lyrics behind `browse_id` (an `MPLY` id) as YouTube Music's Android
+/// app gets them, timed where Musixmatch has timings. `None` when the
+/// request fails or the answer holds no lyrics, so the caller can fall back
+/// to rustypipe's plain text.
+async fn fetch_timed_lyrics(client: &reqwest::Client, browse_id: &str) -> Option<Lyrics> {
+    let body = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "ANDROID_MUSIC",
+                "clientVersion": ANDROID_MUSIC_VERSION,
+                "androidSdkVersion": 34,
+                "hl": "en",
+                "gl": "US",
+            }
+        },
+        "browseId": browse_id,
+    });
+    let mut response = client
+        .post(MUSIC_BROWSE_URL)
+        .header(
+            reqwest::header::USER_AGENT,
+            format!(
+                "com.google.android.apps.youtube.music/{ANDROID_MUSIC_VERSION} (Linux; U; Android 14) gzip"
+            ),
+        )
+        .json(&body)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_LYRICS_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    parse_timed_lyrics(&bytes)
+}
+
+fn parse_timed_lyrics(bytes: &[u8]) -> Option<Lyrics> {
+    use serde::Deserialize;
+    // Only `contents` is kept; serde skips the rest without building it.
+    #[derive(Deserialize)]
+    struct Answer {
+        contents: serde_json::Value,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct LyricsData {
+        timed_lyrics_data: Vec<Line>,
+        #[serde(default)]
+        source_message: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Line {
+        lyric_line: String,
+        cue_range: Option<CueRange>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CueRange {
+        start_time_milliseconds: String,
+    }
+    fn find<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+        match value {
+            serde_json::Value::Object(map) => map
+                .get(key)
+                .or_else(|| map.values().find_map(|v| find(v, key))),
+            serde_json::Value::Array(items) => items.iter().find_map(|v| find(v, key)),
+            _ => None,
+        }
+    }
+
+    let answer: Answer = serde_json::from_slice(bytes).ok()?;
+    let data = find(&answer.contents, "timedLyricsModel")?.get("lyricsData")?;
+    let data = LyricsData::deserialize(data).ok()?;
+    if data.timed_lyrics_data.is_empty() {
+        return None;
+    }
+    let body = data
+        .timed_lyrics_data
+        .iter()
+        .map(|line| line.lyric_line.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Timed only when every line is, in order; otherwise shown as text.
+    let lines: Option<Vec<LyricLine>> = data
+        .timed_lyrics_data
+        .into_iter()
+        .map(|line| {
+            let ms = line.cue_range?.start_time_milliseconds.parse().ok()?;
+            Some(LyricLine {
+                start: Duration::from_millis(ms),
+                text: line.lyric_line,
+            })
+        })
+        .collect();
+    let lines = lines
+        .filter(|lines| lines.is_sorted_by_key(|line| line.start))
+        .unwrap_or_default();
+    Some(Lyrics {
+        body,
+        source: data.source_message,
+        lines,
+    })
 }
 
 const HOME_NO_CONNECTION: &str = "Could not load Home. Check your internet connection.";
@@ -4861,6 +4997,46 @@ pub fn search_failure(e: &rustypipe::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timed_lyrics_come_from_the_android_music_answer() {
+        // The shape of a live ANDROID_MUSIC browse answer (2026-12-15),
+        // trimmed; `frameworkUpdates` is ~600 KB in the real one.
+        let answer = |lines: &str| {
+            format!(
+                r#"{{"responseContext":{{}},"contents":{{"elementRenderer":{{"newElement":{{"type":{{"componentType":{{"model":{{"timedLyricsModel":{{"lyricsData":{{"timedLyricsData":[{lines}],"sourceMessage":"Source: Musixmatch"}}}}}}}}}}}}}}}},"frameworkUpdates":{{"entityBatchUpdate":{{"mutations":[]}}}}}}"#
+            )
+        };
+        let timed = answer(
+            r#"{"lyricLine":"one","cueRange":{"startTimeMilliseconds":"9050","endTimeMilliseconds":"11780","metadata":{"id":"3"}}},{"lyricLine":"two","cueRange":{"startTimeMilliseconds":"11780","endTimeMilliseconds":"14000"}}"#,
+        );
+        let lyrics = parse_timed_lyrics(timed.as_bytes()).expect("lyrics");
+        assert_eq!(lyrics.body, "one\ntwo");
+        assert_eq!(lyrics.source, "Source: Musixmatch");
+        assert_eq!(
+            lyrics.lines,
+            vec![
+                LyricLine {
+                    start: Duration::from_millis(9050),
+                    text: "one".into()
+                },
+                LyricLine {
+                    start: Duration::from_millis(11780),
+                    text: "two".into()
+                },
+            ]
+        );
+
+        // Lines without timings are shown as plain text.
+        let plain = answer(r#"{"lyricLine":"one"},{"lyricLine":"two"}"#);
+        let lyrics = parse_timed_lyrics(plain.as_bytes()).expect("lyrics");
+        assert_eq!(lyrics.body, "one\ntwo");
+        assert!(lyrics.lines.is_empty());
+
+        // No lyrics model: the caller falls back to rustypipe.
+        assert_eq!(parse_timed_lyrics(br#"{"contents":{}}"#), None);
+        assert_eq!(parse_timed_lyrics(b"not json"), None);
+    }
 
     fn parse_tv_library_continuation_rows(
         json: &serde_json::Value,
