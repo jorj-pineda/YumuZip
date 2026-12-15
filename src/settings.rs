@@ -154,6 +154,10 @@ pub struct Settings {
     /// How large the interface is drawn, 1.0 being 100%.
     #[serde(default = "default_zoom")]
     pub zoom: f32,
+    /// Whether pages and the player bar take their color from the playing
+    /// song's cover.
+    #[serde(default)]
+    pub color_from_art: bool,
 }
 
 fn theme_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<ThemeMode, D::Error> {
@@ -192,6 +196,7 @@ impl Default for Settings {
             radio_mode: RadioMode::default(),
             update_channel: UpdateChannel::default(),
             zoom: default_zoom(),
+            color_from_art: false,
         }
     }
 }
@@ -301,6 +306,7 @@ mod tests {
             radio_mode: RadioMode::YouTubeRadio,
             update_channel: UpdateChannel::Nightly,
             zoom: 1.0,
+            color_from_art: false,
         };
         light.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), light);
@@ -319,6 +325,7 @@ mod tests {
             radio_mode: RadioMode::SimilarArtists,
             update_channel: UpdateChannel::Stable,
             zoom: 1.0,
+            color_from_art: false,
         };
         dark_muted.save_to(&path).unwrap();
         let loaded = Settings::load_from(&path);
@@ -369,6 +376,7 @@ mod tests {
                 radio_mode: RadioMode::SimilarArtists,
                 update_channel: UpdateChannel::Stable,
                 zoom: 1.0,
+                color_from_art: false,
             }
         );
 

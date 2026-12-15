@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::art_color::ArtTint;
 use crate::backend::{
     Backend, Detail, DetailKind, Event, Kind, PremiumStatus, SetupUpdate, SignOutOutcome,
 };
@@ -179,6 +180,8 @@ pub struct App {
     measured_zoom: f32,
     /// Whether a radio of the last song carries on when the queue ends.
     autoplay: bool,
+    /// Whether pages and the player bar take the playing cover's color.
+    color_from_art: bool,
     /// How Autoplay and Start radio pick follow-up songs.
     radio_mode: RadioMode,
     /// The radio request Autoplay started, cancelled if Autoplay is turned off.
@@ -295,6 +298,7 @@ impl App {
             radio_mode: self.radio_mode,
             update_channel: self.update_channel,
             zoom: self.zoom,
+            color_from_art: self.color_from_art,
         }
     }
 
@@ -311,6 +315,7 @@ impl App {
             zoom_pending: (settings.zoom != 1.0).then_some(settings.zoom),
             measured_zoom: 1.0,
             autoplay: settings.autoplay,
+            color_from_art: settings.color_from_art,
             radio_mode: settings.radio_mode,
             autoplay_request: None,
             radio_declined: None,
@@ -1340,6 +1345,11 @@ impl App {
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
             }
+            Action::ToggleColorFromArt => {
+                self.color_from_art = !self.color_from_art;
+                self.volume_dirty = false;
+                self.backend.save_settings(self.current_settings());
+            }
             Action::ToggleShuffle => {
                 self.playback.set_shuffle(!self.playback.shuffle);
                 self.sync_player_next();
@@ -2358,8 +2368,14 @@ impl App {
                 &mut self.actions,
             );
         } else {
+            let art_tint = self
+                .color_from_art
+                .then(|| self.playback.current()?.artwork.as_deref())
+                .flatten()
+                .and_then(|url| self.artwork.color(url))
+                .map(|color| ArtTint::new(color, &self.palette));
             let bar_frame = egui::Frame::side_top_panel(ui.style())
-                .fill(self.palette.surface)
+                .fill(art_tint.map_or(self.palette.surface, |tint| tint.bar))
                 .inner_margin(egui::Margin::symmetric(14, 10));
             egui::Panel::bottom("player_bar")
                 .exact_size(76.0)
@@ -2442,6 +2458,9 @@ impl App {
             }
             let main = egui::Frame::central_panel(ui.style()).fill(self.palette.window);
             egui::CentralPanel::default().frame(main).show(ui, |ui| {
+                if let Some(tint) = art_tint {
+                    crate::art_color::paint_page_gradient(ui, tint.page_top, self.palette.window);
+                }
                 ui.horizontal(|ui| {
                     use ui::icons::{Icon, icon_button};
                     let (rest, hover) = (self.palette.secondary, self.palette.text);
@@ -2516,6 +2535,7 @@ impl App {
                         ui::settings::SettingsView {
                             theme: self.theme,
                             autoplay: self.autoplay,
+                            color_from_art: self.color_from_art,
                             shuffle: self.playback.shuffle,
                             radio_mode: self.radio_mode,
                             update_channel: self.update_channel,
@@ -7430,6 +7450,7 @@ mod tests {
                     Some(DecodedImage {
                         size: [4, 4],
                         rgba: vec![255; 64],
+                        color: None,
                     })
                 } else {
                     image
@@ -7515,6 +7536,7 @@ mod tests {
             image: Some(DecodedImage {
                 size: [4, 4],
                 rgba: vec![255; 64],
+                color: None,
             }),
         });
 
@@ -7585,6 +7607,7 @@ mod tests {
             image: Some(DecodedImage {
                 size: [4, 4],
                 rgba: vec![255; 64],
+                color: None,
             }),
         });
         assert!(
@@ -8305,6 +8328,7 @@ mod tests {
             radio_mode: RadioMode::SimilarArtists,
             update_channel: UpdateChannel::Stable,
             zoom: 1.0,
+            color_from_art: false,
         };
         let mut app = App::with_settings(
             Backend::offline_with_settings_path("offline", settings_path.clone()),
@@ -9625,6 +9649,7 @@ mod tests {
             Some(crate::backend::DecodedImage {
                 size: [1, 1],
                 rgba: vec![255, 0, 0, 255],
+                color: None,
             }),
         );
         assert!(
@@ -9661,6 +9686,7 @@ mod tests {
             Some(crate::backend::DecodedImage {
                 size: [1, 1],
                 rgba: vec![0, 255, 0, 255],
+                color: None,
             }),
         );
         assert!(
@@ -9944,6 +9970,27 @@ mod tests {
             "the song is not restarted"
         );
         assert_eq!(app.playback.index, Some(0));
+    }
+
+    #[test]
+    fn color_from_art_is_saved_and_restored() {
+        let settings = Settings::default();
+        let mut app = App::with_settings(
+            Backend::offline("offline"),
+            PlayerController::noop(settings.effective_volume()),
+            settings,
+        );
+        assert!(!app.color_from_art, "off by default");
+        app.apply(Action::ToggleColorFromArt);
+        let saved = app.current_settings();
+        assert!(saved.color_from_art);
+
+        let reopened = App::with_settings(
+            Backend::offline("offline"),
+            PlayerController::noop(saved.effective_volume()),
+            saved,
+        );
+        assert!(reopened.color_from_art);
     }
 
     #[test]
@@ -11074,6 +11121,7 @@ mod tests {
                     ui::settings::SettingsView {
                         theme: ThemeMode::Dark,
                         autoplay: true,
+                        color_from_art: false,
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,
@@ -11248,6 +11296,7 @@ mod tests {
                     ui::settings::SettingsView {
                         theme: ThemeMode::Dark,
                         autoplay: true,
+                        color_from_art: false,
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,
