@@ -52,10 +52,12 @@ On macOS you can also install it with Homebrew:
 
 ```sh
 brew tap jorj-pineda/tap
-brew trust jorj-pineda/tap     # Homebrew 7 asks before loading a third-party tap
-brew install --cask jorj-pineda/tap/yumuzip          # Stable
-brew install --cask jorj-pineda/tap/yumuzip@nightly  # or Nightly
+brew trust jorj-pineda/tap   # Homebrew 7 asks before loading a third-party tap
+brew install --cask jorj-pineda/tap/yumuzip
 ```
+
+For Nightly builds, install `jorj-pineda/tap/yumuzip@nightly` instead. The
+two casks conflict, so pick one.
 
 Releases are not signed yet, so macOS and Windows ask you to confirm on
 the first launch. See the [code signing policy](https://yumuzip.app/code-signing/)
