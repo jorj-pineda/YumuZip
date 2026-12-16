@@ -2549,6 +2549,11 @@ fn player_worker(
                 // Finished, read before the hand-over: the callback publishes
                 // a switch before the next song can finish too.
                 let error = pb.audio().failure();
+                // A next song armed too late to follow on (the song ended
+                // first) keeps its download for the usual start.
+                if let Some(armed) = pb.disarm() {
+                    prefetched = Some(armed);
+                }
                 current = None;
                 send(PlayerEvent::TrackEnded { generation, error });
             } else {
