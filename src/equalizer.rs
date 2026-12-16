@@ -6,7 +6,7 @@
 //! untouched.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::time::Duration;
 
 use rodio::Source;
@@ -96,6 +96,10 @@ impl Preset {
 }
 
 /// The equalizer setting shared between the app and the audio output.
+///
+/// A sequence lock: `version` is odd while the app is writing, so the audio
+/// callback never waits and never uses half of one preset and half of the
+/// next; it keeps its filters and tries again on the next frame.
 #[derive(Debug, Default)]
 pub struct EqControl {
     enabled: AtomicBool,
@@ -104,8 +108,11 @@ pub struct EqControl {
 }
 
 impl EqControl {
+    /// Publish new settings. The app is the only writer.
     pub fn set(&self, settings: &EqSettings) {
         let settings = settings.clamped();
+        self.version.fetch_add(1, Ordering::Relaxed);
+        fence(Ordering::Release);
         self.enabled.store(settings.enabled, Ordering::Relaxed);
         for (slot, gain) in self.gains.iter().zip(settings.gains) {
             slot.store(gain.to_bits(), Ordering::Relaxed);
@@ -113,11 +120,18 @@ impl EqControl {
         self.version.fetch_add(1, Ordering::Release);
     }
 
-    fn get(&self) -> EqSettings {
-        EqSettings {
+    /// The settings and their version, or `None` while a write is under way.
+    fn snapshot(&self) -> Option<(EqSettings, u64)> {
+        let before = self.version.load(Ordering::Acquire);
+        if before % 2 == 1 {
+            return None;
+        }
+        let settings = EqSettings {
             enabled: self.enabled.load(Ordering::Relaxed),
             gains: std::array::from_fn(|i| f32::from_bits(self.gains[i].load(Ordering::Relaxed))),
-        }
+        };
+        fence(Ordering::Acquire);
+        (self.version.load(Ordering::Relaxed) == before).then_some((settings, before))
     }
 }
 
@@ -182,6 +196,18 @@ impl Coeffs {
     }
 }
 
+impl Coeffs {
+    /// This filter's gain at `w` radians per sample.
+    fn magnitude(&self, w: f32) -> f32 {
+        // |b0 + b1 z^-1 + b2 z^-2| / |1 + a1 z^-1 + a2 z^-2| at z = e^(iw).
+        let (s1, c1) = w.sin_cos();
+        let (s2, c2) = (2.0 * w).sin_cos();
+        let num = (self.b0 + self.b1 * c1 + self.b2 * c2).hypot(self.b1 * s1 + self.b2 * s2);
+        let den = (1.0 + self.a1 * c1 + self.a2 * c2).hypot(self.a1 * s1 + self.a2 * s2);
+        num / den
+    }
+}
+
 /// One band's memory for one channel (direct form I, which stays stable
 /// when the coefficients change under it).
 #[derive(Clone, Copy, Debug, Default)]
@@ -192,67 +218,92 @@ struct History {
     y2: f32,
 }
 
-/// A source with the equalizer applied.
+/// The most channels the equalizer shapes; a source with more plays as is.
+const MAX_CHANNELS: usize = 8;
+
+/// A source with the equalizer applied. Everything it needs lives inline,
+/// so the audio callback never allocates or frees memory for it.
 pub struct Equalized<S> {
     inner: S,
     control: Arc<EqControl>,
     seen: u64,
     channels: usize,
     sample_rate: f32,
-    /// Bands that change the sound, with their coefficients. Empty when the
-    /// equalizer is off or flat.
-    stages: Vec<(usize, Coeffs)>,
-    /// Scales the input down by the largest boost so it does not clip.
+    /// Each band's filter, or `None` where it is flat or the equalizer off.
+    stages: [Option<Coeffs>; 10],
+    active: bool,
+    /// Scales the input down so the loudest point of the curve can't clip.
     preamp: f32,
     /// `[channel][band]`.
-    history: Vec<[History; 10]>,
+    history: [[History; 10]; MAX_CHANNELS],
     channel: usize,
 }
 
 impl<S: Source> Equalized<S> {
-    /// Allocates everything up front: the audio callback never does.
     pub fn new(inner: S, control: Arc<EqControl>) -> Self {
         let channels = usize::from(inner.channels().get());
         let sample_rate = inner.sample_rate().get() as f32;
         let mut eq = Self {
             inner,
             control,
-            seen: 0,
+            seen: u64::MAX,
             channels,
             sample_rate,
-            stages: Vec::with_capacity(BANDS.len()),
+            stages: [None; 10],
+            active: false,
             preamp: 1.0,
-            history: vec![[History::default(); 10]; channels],
+            history: [[History::default(); 10]; MAX_CHANNELS],
             channel: 0,
         };
         eq.reload();
         eq
     }
 
+    /// Take up new settings, unless the app is writing them right now.
     fn reload(&mut self) {
-        self.seen = self.control.version.load(Ordering::Acquire);
-        let settings = self.control.get();
-        let was_active = !self.stages.is_empty();
-        self.stages.clear();
-        self.preamp = 1.0;
-        if !settings.shapes_sound() {
+        let Some((settings, version)) = self.control.snapshot() else {
             return;
-        }
+        };
+        self.seen = version;
+        let shapes = settings.shapes_sound() && self.channels <= MAX_CHANNELS;
         let nyquist_margin = self.sample_rate * 0.45;
-        for (index, &gain) in settings.gains.iter().enumerate() {
-            if gain != 0.0 && BANDS[index] < nyquist_margin {
-                self.stages
-                    .push((index, Coeffs::band(index, gain, self.sample_rate)));
+        for (band, &gain) in settings.gains.iter().enumerate() {
+            let next = (shapes && gain != 0.0 && BANDS[band] < nyquist_margin)
+                .then(|| Coeffs::band(band, gain, self.sample_rate));
+            if self.stages[band].is_none() && next.is_some() {
+                // Memory from before the band was bypassed would pop.
+                for channel in &mut self.history {
+                    channel[band] = History::default();
+                }
             }
+            self.stages[band] = next;
         }
-        let boost = settings.gains.iter().copied().fold(0.0f32, f32::max);
-        self.preamp = 10f32.powf(-boost / 20.0);
-        if !was_active {
-            // Old memory from before the equalizer was off would pop.
-            for channel in &mut self.history {
-                *channel = [History::default(); 10];
-            }
+        self.active = self.stages.iter().any(Option::is_some);
+        self.preamp = if self.active {
+            1.0 / self.peak_gain().max(1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// The highest point of the whole curve, sampled every twelfth of an
+    /// octave from 20 Hz to just under Nyquist.
+    fn peak_gain(&self) -> f32 {
+        let top = (self.sample_rate * 0.49).min(20_000.0);
+        let mut freq = 20.0f32;
+        let mut peak = 0.0f32;
+        while freq <= top {
+            let w = std::f32::consts::TAU * freq / self.sample_rate;
+            let gain: f32 = self
+                .stages
+                .iter()
+                .flatten()
+                .map(|c| c.magnitude(w))
+                .product();
+            peak = peak.max(gain);
+            freq *= 2f32.powf(1.0 / 12.0);
         }
+        peak
     }
 }
 
@@ -263,16 +314,16 @@ impl<S: Source> Iterator for Equalized<S> {
         let sample = self.inner.next()?;
         let channel = self.channel;
         self.channel = (channel + 1) % self.channels;
-        if channel == 0 && self.control.version.load(Ordering::Acquire) != self.seen {
+        if channel == 0 && self.control.version.load(Ordering::Relaxed) != self.seen {
             self.reload();
         }
-        if self.stages.is_empty() {
+        if !self.active {
             return Some(sample);
         }
         let history = &mut self.history[channel];
         let mut x = sample * self.preamp;
-        for &(band, c) in &self.stages {
-            let h = &mut history[band];
+        for (c, h) in self.stages.iter().zip(history.iter_mut()) {
+            let Some(c) = c else { continue };
             let y = c.b0 * x + c.b1 * h.x1 + c.b2 * h.x2 - c.a1 * h.y1 - c.a2 * h.y2;
             h.x2 = h.x1;
             h.x1 = x;
@@ -403,6 +454,81 @@ mod tests {
         let rest: Vec<f32> = eq.collect();
         let db = gain_db(&input[half..], &rest);
         assert!(db < -9.0, "125 Hz moved only {db} dB after the change");
+    }
+
+    #[test]
+    fn boosting_neighbouring_bands_still_cannot_clip() {
+        let mut gains = [0.0; 10];
+        gains[4..7].copy_from_slice(&[12.0; 3]);
+        let control = control(true, gains);
+        for freq in [400.0, 700.0, 1000.0, 1400.0, 2500.0] {
+            let full_scale: Vec<f32> = sine(freq, 1).iter().map(|s| s * 2.0).collect();
+            let out = equalize(&full_scale, 1, &control);
+            let peak = out[out.len() / 10..]
+                .iter()
+                .fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(peak <= 1.02, "{freq} Hz peaks at {peak}");
+        }
+    }
+
+    #[test]
+    fn a_band_brought_back_starts_from_silence() {
+        let mut both = [0.0; 10];
+        both[2] = 6.0;
+        both[5] = 12.0;
+        let mut one = both;
+        one[5] = 0.0;
+        let control = control(true, both);
+        // A tone, then silence for a second while 1 kHz is bypassed, then
+        // 1 kHz back on: only the silence may come out.
+        let mut input: Vec<f32> = sine(1000.0, 1)[..RATE as usize / 2].to_vec();
+        input.resize(input.len() + RATE as usize + 4800, 0.0);
+        let source =
+            SamplesBuffer::new(NonZero::new(1).unwrap(), NonZero::new(RATE).unwrap(), input);
+        let mut eq = Equalized::new(source, control.clone());
+        eq.by_ref().take(RATE as usize / 2).for_each(drop);
+        control.set(&EqSettings {
+            enabled: true,
+            gains: one,
+        });
+        eq.by_ref().take(RATE as usize).for_each(drop);
+        control.set(&EqSettings {
+            enabled: true,
+            gains: both,
+        });
+        let loudest = eq.fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(loudest < 1e-4, "an old tone came back at {loudest}");
+    }
+
+    #[test]
+    fn the_audio_side_never_sees_half_a_change() {
+        let control = Arc::new(EqControl::default());
+        let a = EqSettings {
+            enabled: true,
+            gains: Preset::BassBoost.gains(),
+        };
+        let b = EqSettings {
+            enabled: false,
+            gains: Preset::Treble.gains(),
+        };
+        control.set(&a);
+        let writer = {
+            let control = control.clone();
+            std::thread::spawn(move || {
+                for i in 0..200_000 {
+                    control.set(if i % 2 == 0 { &b } else { &a });
+                }
+            })
+        };
+        let mut seen = 0;
+        while !writer.is_finished() {
+            if let Some((settings, _)) = control.snapshot() {
+                assert!(settings == a || settings == b, "torn read {settings:?}");
+                seen += 1;
+            }
+        }
+        writer.join().unwrap();
+        assert!(seen > 0);
     }
 
     #[test]
