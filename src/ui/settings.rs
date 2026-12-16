@@ -24,6 +24,7 @@ pub struct SettingsView<'a> {
     pub theme: ThemeMode,
     pub autoplay: bool,
     pub color_from_art: bool,
+    pub normalize_volume: bool,
     pub shuffle: bool,
     pub radio_mode: RadioMode,
     pub update_channel: UpdateChannel,
@@ -161,6 +162,15 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                 );
                 if super::clicked(&autoplay_cb) {
                     actions.push(Action::ToggleAutoplay);
+                }
+                ui.add_space(4.0);
+                let mut normalize = view.normalize_volume;
+                let normalize_cb = scroll_if_focused(
+                    ui.checkbox(&mut normalize, "Normalize volume")
+                        .on_hover_text("Turn loud songs down to the same level as the rest"),
+                );
+                if super::clicked(&normalize_cb) {
+                    actions.push(Action::ToggleNormalizeVolume);
                 }
                 ui.add_space(10.0);
                 ui.label(RichText::new("Radio & Autoplay style").strong());

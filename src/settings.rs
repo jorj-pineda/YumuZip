@@ -158,6 +158,13 @@ pub struct Settings {
     /// song's cover.
     #[serde(default)]
     pub color_from_art: bool,
+    /// Whether loud songs are turned down to a common level.
+    #[serde(default = "default_normalize_volume")]
+    pub normalize_volume: bool,
+}
+
+fn default_normalize_volume() -> bool {
+    true
 }
 
 fn theme_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<ThemeMode, D::Error> {
@@ -197,6 +204,7 @@ impl Default for Settings {
             update_channel: UpdateChannel::default(),
             zoom: default_zoom(),
             color_from_art: false,
+            normalize_volume: default_normalize_volume(),
         }
     }
 }
@@ -307,6 +315,7 @@ mod tests {
             update_channel: UpdateChannel::Nightly,
             zoom: 1.0,
             color_from_art: false,
+            normalize_volume: false,
         };
         light.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), light);
@@ -326,6 +335,7 @@ mod tests {
             update_channel: UpdateChannel::Stable,
             zoom: 1.0,
             color_from_art: false,
+            normalize_volume: false,
         };
         dark_muted.save_to(&path).unwrap();
         let loaded = Settings::load_from(&path);
@@ -377,6 +387,7 @@ mod tests {
                 update_channel: UpdateChannel::Stable,
                 zoom: 1.0,
                 color_from_art: false,
+                normalize_volume: true,
             }
         );
 

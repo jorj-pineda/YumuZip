@@ -12,6 +12,7 @@ mod app;
 mod art_color;
 mod backend;
 mod fonts;
+mod loudness;
 mod media_keys;
 mod opus;
 mod paths;

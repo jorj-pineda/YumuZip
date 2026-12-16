@@ -182,6 +182,10 @@ pub struct App {
     autoplay: bool,
     /// Whether pages and the player bar take the playing cover's color.
     color_from_art: bool,
+    /// Whether loud songs are turned down to a common level.
+    normalize_volume: bool,
+    /// Songs whose loudness was asked for, so each is asked once.
+    loudness_asked: HashSet<String>,
     /// How Autoplay and Start radio pick follow-up songs.
     radio_mode: RadioMode,
     /// The radio request Autoplay started, cancelled if Autoplay is turned off.
@@ -299,11 +303,13 @@ impl App {
             update_channel: self.update_channel,
             zoom: self.zoom,
             color_from_art: self.color_from_art,
+            normalize_volume: self.normalize_volume,
         }
     }
 
     fn with_settings(backend: Backend, player: PlayerController, settings: Settings) -> Self {
         let theme = settings.theme;
+        player.set_normalize(settings.normalize_volume);
         Self {
             page: Page::default(),
             back: Vec::new(),
@@ -316,6 +322,8 @@ impl App {
             measured_zoom: 1.0,
             autoplay: settings.autoplay,
             color_from_art: settings.color_from_art,
+            normalize_volume: settings.normalize_volume,
+            loudness_asked: HashSet::new(),
             radio_mode: settings.radio_mode,
             autoplay_request: None,
             radio_declined: None,
@@ -1345,6 +1353,12 @@ impl App {
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
             }
+            Action::ToggleNormalizeVolume => {
+                self.normalize_volume = !self.normalize_volume;
+                self.player.set_normalize(self.normalize_volume);
+                self.volume_dirty = false;
+                self.backend.save_settings(self.current_settings());
+            }
             Action::ToggleColorFromArt => {
                 self.color_from_art = !self.color_from_art;
                 self.volume_dirty = false;
@@ -1797,6 +1811,14 @@ impl App {
                             }
                         }
                     }
+                }
+            }
+            Event::LoudnessLoaded {
+                video_id,
+                loudness_db,
+            } => {
+                if let Some(db) = loudness_db {
+                    self.player.learn_loudness(&video_id, db);
                 }
             }
             Event::LyricsLoaded { request, result } => {
@@ -2537,6 +2559,7 @@ impl App {
                             theme: self.theme,
                             autoplay: self.autoplay,
                             color_from_art: self.color_from_art,
+                            normalize_volume: self.normalize_volume,
                             shuffle: self.playback.shuffle,
                             radio_mode: self.radio_mode,
                             update_channel: self.update_channel,
@@ -2726,6 +2749,7 @@ impl App {
         }
         self.primary_was_down = ui.ctx().input(|input| input.pointer.primary_down());
         self.sync_lyrics();
+        self.sync_loudness();
         self.sync_like();
         self.publish_now_playing();
     }
@@ -3031,6 +3055,31 @@ impl App {
         self.home.for_you_request += 1;
         self.backend
             .load_for_you(self.auth.attempt, self.home.for_you_request);
+    }
+
+    /// Asks how loud the playing and the next song are, once each, so the
+    /// player knows before they start.
+    fn sync_loudness(&mut self) {
+        if !self.normalize_volume {
+            return;
+        }
+        let next = self
+            .playback
+            .follow_index()
+            .and_then(|i| self.playback.queue.get(i));
+        let wanted = [
+            self.playback.current_id(),
+            next.map(|item| item.track.id.as_str()),
+        ];
+        for video_id in wanted.into_iter().flatten() {
+            if !self.loudness_asked.contains(video_id) {
+                if self.loudness_asked.len() >= 1024 {
+                    self.loudness_asked.clear();
+                }
+                self.loudness_asked.insert(video_id.to_owned());
+                self.backend.load_loudness(video_id.to_owned());
+            }
+        }
     }
 
     fn sync_lyrics(&mut self) {
@@ -8331,6 +8380,7 @@ mod tests {
             update_channel: UpdateChannel::Stable,
             zoom: 1.0,
             color_from_art: false,
+            normalize_volume: true,
         };
         let mut app = App::with_settings(
             Backend::offline_with_settings_path("offline", settings_path.clone()),
@@ -9975,6 +10025,51 @@ mod tests {
     }
 
     #[test]
+    fn loudness_is_asked_once_per_song_while_normalizing() {
+        let mut app = App::new(Backend::offline("offline"));
+        assert!(app.normalize_volume, "on by default");
+        let song = |id: &str| crate::backend::PlayTrack {
+            id: id.into(),
+            title: "Song".into(),
+            subtitle: "Artist".into(),
+            artists: vec![],
+            album: None,
+            duration_secs: Some(200),
+            artwork: None,
+        };
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        app.apply(Action::PlayQueue {
+            tracks: vec![song("a"), song("b"), song("c")],
+            start_index: 0,
+            from: None,
+        });
+        app.sync_loudness();
+        let asked = |app: &App| {
+            let mut ids: Vec<_> = app.loudness_asked.iter().cloned().collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(asked(&app), ["a", "b"], "the playing song and the next");
+        app.sync_loudness();
+        assert_eq!(asked(&app).len(), 2, "not asked again");
+
+        app.apply(Action::ToggleNormalizeVolume);
+        assert!(!app.current_settings().normalize_volume, "saved off");
+        app.apply(Action::NextTrack);
+        app.sync_loudness();
+        assert!(!asked(&app).contains(&"c".to_owned()), "off asks nothing");
+        app.apply(Action::ToggleNormalizeVolume);
+        app.sync_loudness();
+        assert!(
+            asked(&app).contains(&"c".to_owned()),
+            "back on, the next is asked"
+        );
+    }
+
+    #[test]
     fn color_from_art_is_saved_and_restored() {
         let settings = Settings::default();
         let mut app = App::with_settings(
@@ -11124,6 +11219,7 @@ mod tests {
                         theme: ThemeMode::Dark,
                         autoplay: true,
                         color_from_art: false,
+                        normalize_volume: true,
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,
@@ -11299,6 +11395,7 @@ mod tests {
                         theme: ThemeMode::Dark,
                         autoplay: true,
                         color_from_art: false,
+                        normalize_volume: true,
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,

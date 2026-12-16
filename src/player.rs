@@ -9,6 +9,8 @@
 
 use eframe::egui;
 use rodio::Source;
+
+use crate::loudness::{Level, Leveled, LoudnessControl};
 use std::{
     cell::{Cell, RefCell},
     fmt,
@@ -1081,7 +1083,7 @@ struct ActiveOutput {
 }
 
 impl ActiveOutput {
-    fn open(stream: &PcmStream, volume: f32) -> Result<Self, PlayError> {
+    fn open(stream: &PcmStream, volume: f32, level: &Arc<Level>) -> Result<Self, PlayError> {
         let mut sink = rodio::DeviceSinkBuilder::open_default_sink()
             .map_err(|e| PlayError::Output(e.to_string()))?;
         // Stopping is expected; do not print rodio's warning about it.
@@ -1089,7 +1091,7 @@ impl ActiveOutput {
         let out = rodio::Player::connect_new(sink.mixer());
         // Set volume before appending so the first sample plays at this level.
         out.set_volume(volume.clamp(0.0, 1.0));
-        out.append(stream.consumer());
+        out.append(Leveled::new(stream.consumer(), level.clone()));
         Ok(Self { _sink: sink, out })
     }
 }
@@ -1103,6 +1105,8 @@ pub struct Playback {
     audio: Audio,
     duration: Option<Duration>,
     volume: Cell<f32>,
+    /// This song's loudness normalization gain.
+    level: Arc<Level>,
     /// Deferred seek target set while paused so paused seeks return
     /// immediately without waiting for the download.
     pending_paused_seek: Cell<Option<Duration>>,
@@ -1112,7 +1116,13 @@ impl Playback {
     /// Start playing a track's audio, fetched with [`fetch`], at `volume`
     /// (0.0 to 1.0).
     pub fn start(audio: Audio, volume: f32) -> Result<Self, PlayError> {
-        Self::start_with_cancel(audio, volume, false, Arc::new(AtomicBool::new(false)))
+        Self::start_with_cancel(
+            audio,
+            volume,
+            Level::new(1.0),
+            false,
+            Arc::new(AtomicBool::new(false)),
+        )
     }
 
     /// Start playing `audio`, aborting promptly if `cancel_reader` becomes
@@ -1120,6 +1130,7 @@ impl Playback {
     fn start_with_cancel(
         audio: Audio,
         volume: f32,
+        level: Arc<Level>,
         start_paused: bool,
         cancel_reader: Arc<AtomicBool>,
     ) -> Result<Self, PlayError> {
@@ -1145,7 +1156,7 @@ impl Playback {
         let output = if start_paused {
             None
         } else {
-            Some(ActiveOutput::open(&stream, volume)?)
+            Some(ActiveOutput::open(&stream, volume, &level)?)
         };
         Ok(Self {
             output: RefCell::new(output),
@@ -1153,6 +1164,7 @@ impl Playback {
             audio,
             duration,
             volume: Cell::new(volume),
+            level,
             pending_paused_seek: Cell::new(None),
         })
     }
@@ -1210,7 +1222,7 @@ impl Playback {
                     Duration::ZERO,
                     Some((cancel.clone(), self.audio.download.clone())),
                 )?;
-                let next_output = ActiveOutput::open(&new_stream, self.volume.get())?;
+                let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.level)?;
                 *self.stream.borrow_mut() = new_stream;
                 *self.output.borrow_mut() = Some(next_output);
                 self.pending_paused_seek.set(None);
@@ -1228,7 +1240,7 @@ impl Playback {
                 return Ok(false);
             }
             let new_stream = self.build_seeked_stream(target, len)?;
-            let next_output = ActiveOutput::open(&new_stream, self.volume.get())?;
+            let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.level)?;
             *self.stream.borrow_mut() = new_stream;
             *self.output.borrow_mut() = Some(next_output);
             self.pending_paused_seek.set(None);
@@ -1238,7 +1250,7 @@ impl Playback {
             return Ok(false);
         }
         let stream = self.stream.borrow();
-        let next_output = ActiveOutput::open(&stream, self.volume.get())?;
+        let next_output = ActiveOutput::open(&stream, self.volume.get(), &self.level)?;
         *self.output.borrow_mut() = Some(next_output);
         Ok(true)
     }
@@ -1316,7 +1328,7 @@ impl Playback {
         if output.is_some() {
             // Open the replacement output before dropping the old stream,
             // avoiding `Player::clear()` which can hang on device loss.
-            let next_output = ActiveOutput::open(&new_stream, self.volume.get())?;
+            let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.level)?;
             *output = Some(next_output);
         }
         // Replacing `self.stream` drops the previous `PcmStream`, stopping its
@@ -1419,6 +1431,7 @@ pub struct PlayerController {
     latest_gen: Arc<AtomicU64>,
     desired_paused: Arc<AtomicBool>,
     desired_volume: Arc<AtomicU32>,
+    loudness: Arc<LoudnessControl>,
     startup_cancel: Arc<Mutex<Option<StartupCancel>>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -1436,6 +1449,8 @@ impl PlayerController {
         let worker_gen = latest_gen.clone();
         let worker_paused = desired_paused.clone();
         let worker_volume = desired_volume.clone();
+        let loudness = Arc::new(LoudnessControl::default());
+        let worker_loudness = loudness.clone();
         let worker_cancel = startup_cancel.clone();
         let worker_tx = ev_tx.clone();
         let thread = thread::Builder::new()
@@ -1446,8 +1461,11 @@ impl PlayerController {
                     worker_tx,
                     window,
                     worker_gen,
-                    worker_paused,
-                    worker_volume,
+                    Desired {
+                        paused: worker_paused,
+                        volume: worker_volume,
+                        loudness: worker_loudness,
+                    },
                     worker_cancel,
                 );
             })
@@ -1461,6 +1479,7 @@ impl PlayerController {
             latest_gen,
             desired_paused,
             desired_volume,
+            loudness,
             startup_cancel,
             thread: Some(thread),
         }
@@ -1478,6 +1497,7 @@ impl PlayerController {
             latest_gen: Arc::new(AtomicU64::new(0)),
             desired_paused: Arc::new(AtomicBool::new(false)),
             desired_volume: Arc::new(AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits())),
+            loudness: Arc::new(LoudnessControl::default()),
             startup_cancel: Arc::new(Mutex::new(None)),
             thread: None,
         }
@@ -1486,6 +1506,16 @@ impl PlayerController {
     #[cfg(test)]
     pub fn push_event_for_test(&self, event: PlayerEvent) {
         let _ = self.test_events_tx.send(event);
+    }
+
+    /// Turn loudness normalization on or off, for the playing song too.
+    pub fn set_normalize(&self, enabled: bool) {
+        self.loudness.set_enabled(enabled);
+    }
+
+    /// Tell the player how loud a song is, in dB above the target level.
+    pub fn learn_loudness(&self, video_id: &str, loudness_db: f32) {
+        self.loudness.learn(video_id, loudness_db);
     }
 
     pub fn play(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
@@ -1594,15 +1624,30 @@ impl Drop for PlayerController {
     }
 }
 
+/// How the UI wants playback to be, read by the player thread.
+struct Desired {
+    paused: Arc<AtomicBool>,
+    volume: Arc<AtomicU32>,
+    loudness: Arc<LoudnessControl>,
+}
+
 fn player_worker(
     cmd_rx: mpsc::Receiver<PlayerCommand>,
     ev_tx: mpsc::Sender<PlayerEvent>,
     window: egui::Context,
     latest_gen: Arc<AtomicU64>,
-    desired_paused: Arc<AtomicBool>,
-    desired_volume: Arc<AtomicU32>,
+    desired: Desired,
     startup_cancel: Arc<Mutex<Option<StartupCancel>>>,
 ) {
+    let Desired {
+        paused: desired_paused,
+        volume: desired_volume,
+        loudness,
+    } = desired;
+    // The playing song and its gain, followed when the app learns its
+    // loudness or turns normalization on or off.
+    let mut playing_level: Option<(String, Arc<Level>)> = None;
+    let mut loudness_seen = loudness.version();
     let send = |event: PlayerEvent| {
         let _ = ev_tx.send(event);
         window.request_repaint();
@@ -1939,8 +1984,15 @@ fn player_worker(
                     }
                     let start_paused = desired_paused.load(Ordering::Acquire);
                     let start_volume = f32::from_bits(desired_volume.load(Ordering::Acquire));
-                    let started =
-                        Playback::start_with_cancel(audio, start_volume, start_paused, cancel_flag);
+                    let level = Level::new(loudness.gain(&video_id));
+                    playing_level = Some((video_id.clone(), level.clone()));
+                    let started = Playback::start_with_cancel(
+                        audio,
+                        start_volume,
+                        level,
+                        start_paused,
+                        cancel_flag,
+                    );
                     startup_cancel.lock().unwrap().take();
 
                     if generation != latest_gen.load(Ordering::Acquire) {
@@ -1990,6 +2042,13 @@ fn player_worker(
                 }
             } else {
                 pending_seek = None;
+            }
+        }
+
+        if loudness.version() != loudness_seen {
+            loudness_seen = loudness.version();
+            if let Some((video_id, level)) = &playing_level {
+                level.set(loudness.gain(video_id));
             }
         }
 
