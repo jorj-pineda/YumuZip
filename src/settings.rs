@@ -10,6 +10,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::backend::write_file_atomic;
+use crate::equalizer::EqSettings;
 use crate::theme::ThemeMode;
 
 fn default_volume() -> f32 {
@@ -161,10 +162,22 @@ pub struct Settings {
     /// Whether loud songs are turned down to a common level.
     #[serde(default = "default_normalize_volume")]
     pub normalize_volume: bool,
+    /// Whether the equalizer is on and its band gains.
+    #[serde(default, deserialize_with = "equalizer_or_default")]
+    pub equalizer: EqSettings,
 }
 
 fn default_normalize_volume() -> bool {
     true
+}
+
+fn equalizer_or_default<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<EqSettings, D::Error> {
+    let value = serde_json::Value::deserialize(value)?;
+    Ok(serde_json::from_value::<EqSettings>(value)
+        .unwrap_or_default()
+        .clamped())
 }
 
 fn theme_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<ThemeMode, D::Error> {
@@ -205,6 +218,7 @@ impl Default for Settings {
             zoom: default_zoom(),
             color_from_art: false,
             normalize_volume: default_normalize_volume(),
+            equalizer: EqSettings::default(),
         }
     }
 }
@@ -316,6 +330,10 @@ mod tests {
             zoom: 1.0,
             color_from_art: false,
             normalize_volume: false,
+            equalizer: EqSettings {
+                enabled: true,
+                gains: [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, -1.5, 0.0, 0.0],
+            },
         };
         light.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), light);
@@ -336,6 +354,7 @@ mod tests {
             zoom: 1.0,
             color_from_art: false,
             normalize_volume: false,
+            equalizer: EqSettings::default(),
         };
         dark_muted.save_to(&path).unwrap();
         let loaded = Settings::load_from(&path);
@@ -366,6 +385,21 @@ mod tests {
         assert_eq!(Settings::load_from(&path).zoom, ZOOM_MAX);
         fs::write(&path, r#"{"theme": "dark", "zoom": 1.26}"#).unwrap();
         assert_eq!(Settings::load_from(&path).zoom, 1.3, "kept to 10% steps");
+
+        fs::write(
+            &path,
+            r#"{"theme": "dark", "equalizer": {"enabled": true, "gains": [1, 2]}}"#,
+        )
+        .unwrap();
+        assert_eq!(Settings::load_from(&path).equalizer, EqSettings::default());
+        fs::write(
+            &path,
+            r#"{"equalizer": {"enabled": true, "gains": [30, 0, 0, 0, 0, 0, 0, 0, 0, -30]}}"#,
+        )
+        .unwrap();
+        let equalizer = Settings::load_from(&path).equalizer;
+        assert!(equalizer.enabled);
+        assert_eq!((equalizer.gains[0], equalizer.gains[9]), (12.0, -12.0));
     }
 
     #[test]
@@ -388,6 +422,7 @@ mod tests {
                 zoom: 1.0,
                 color_from_art: false,
                 normalize_volume: true,
+                equalizer: EqSettings::default(),
             }
         );
 

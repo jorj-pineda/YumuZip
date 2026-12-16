@@ -9,6 +9,7 @@ use eframe::egui::{self, CornerRadius, RichText, Stroke};
 use super::Action;
 use super::auth::{Auth, AuthStatus};
 use crate::backend::PremiumStatus;
+use crate::equalizer::{BAND_LABELS, BANDS, EqSettings, MAX_GAIN_DB, Preset};
 use crate::settings::{RadioMode, UpdateChannel, ZOOM_MAX, ZOOM_MIN};
 use crate::theme::{Palette, ThemeMode};
 use crate::update::{BUILD_COMMIT, CURRENT_VERSION, UpdateStatus, short_commit};
@@ -25,6 +26,7 @@ pub struct SettingsView<'a> {
     pub autoplay: bool,
     pub color_from_art: bool,
     pub normalize_volume: bool,
+    pub equalizer: EqSettings,
     pub shuffle: bool,
     pub radio_mode: RadioMode,
     pub update_channel: UpdateChannel,
@@ -200,6 +202,12 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                     "Audio output device & crossfade",
                     "Choose a specific output device and configure crossfade or gapless playback.",
                 );
+            });
+
+            ui.add_space(12.0);
+
+            section_card(ui, palette, "Equalizer", |ui| {
+                equalizer(ui, palette, view.equalizer, actions);
             });
 
             ui.add_space(12.0);
@@ -516,6 +524,12 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
 
             ui.add_space(12.0);
 
+            section_card(ui, palette, "Keyboard shortcuts", |ui| {
+                shortcuts(ui);
+            });
+
+            ui.add_space(12.0);
+
             // 5. About & Feedback
             section_card(ui, palette, "About & Feedback", |ui| {
                 ui.label(
@@ -539,12 +553,6 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                         ui.ctx().open_url(egui::OpenUrl::new_tab(FEATURE_REQUEST_URL));
                     }
                 });
-                ui.add_space(10.0);
-                coming_soon_row(
-                    ui,
-                    "Keyboard shortcuts",
-                    "View and customize global and window keyboard shortcuts.",
-                );
             });
 
             ui.add_space(16.0);
@@ -562,6 +570,10 @@ fn scroll_if_focused(response: egui::Response) -> egui::Response {
 const THEME_MENU_WIDTH: f32 = 200.0;
 /// Room for the Color from album art checkbox.
 const COLOR_FROM_ART_WIDTH: f32 = 24.0;
+/// The equalizer preset menu's width.
+const PRESET_MENU_WIDTH: f32 = 140.0;
+/// How tall each equalizer band's slider is.
+const EQ_SLIDER_HEIGHT: f32 = 120.0;
 /// Room for the zoom row's -, percentage and + controls.
 const ZOOM_CONTROLS_WIDTH: f32 = 120.0;
 
@@ -637,6 +649,145 @@ fn section_card(
         });
 }
 
+/// The list of keyboard shortcuts, with Cmd or Ctrl as on this computer.
+fn shortcuts(ui: &mut egui::Ui) {
+    ui.label(
+        RichText::new(
+            "Single keys work while you aren't typing in a field. Those marked * also need \
+             no button or slider selected: click an empty spot first.",
+        )
+        .weak()
+        .small(),
+    );
+    ui.add_space(6.0);
+    let modifier = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    egui::Grid::new("settings_shortcuts")
+        .num_columns(2)
+        .spacing([24.0, 6.0])
+        .show(ui, |ui| {
+            for (keys, what) in super::keys::SHORTCUTS {
+                ui.label(RichText::new(keys.replace("{mod}", modifier)).monospace());
+                ui.label(*what);
+                ui.end_row();
+            }
+        });
+}
+
+/// The equalizer's switch, presets and ten band sliders.
+fn equalizer(ui: &mut egui::Ui, palette: &Palette, eq: EqSettings, actions: &mut Vec<Action>) {
+    setting_row(
+        ui,
+        "Equalizer",
+        "Shape the sound. Boosting a band turns the rest down a little so songs don't distort.",
+        PRESET_MENU_WIDTH + 40.0,
+        |ui| {
+            let mut on = eq.enabled;
+            let toggle = scroll_if_focused(ui.checkbox(&mut on, ""))
+                .on_hover_text("Turn the equalizer on or off");
+            toggle.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Checkbox,
+                    true,
+                    eq.enabled,
+                    "Equalizer",
+                )
+            });
+            if super::clicked(&toggle) {
+                actions.push(Action::SetEqualizer(EqSettings {
+                    enabled: !eq.enabled,
+                    ..eq
+                }));
+            }
+            let preset = Preset::matching(&eq.gains);
+            let current = preset.map_or("Custom", Preset::label);
+            ui.add_enabled_ui(eq.enabled, |ui| {
+                let combo = egui::ComboBox::from_id_salt("settings_eq_preset")
+                    .selected_text(current)
+                    .width(PRESET_MENU_WIDTH)
+                    .show_ui(ui, |ui| {
+                        for choice in Preset::ALL {
+                            let item = ui.selectable_label(preset == Some(choice), choice.label());
+                            if super::clicked(&item) && preset != Some(choice) {
+                                actions.push(Action::SetEqualizer(EqSettings {
+                                    gains: choice.gains(),
+                                    ..eq
+                                }));
+                            }
+                        }
+                    });
+                combo.response.widget_info(|| {
+                    let mut info = egui::WidgetInfo::labeled(
+                        egui::WidgetType::ComboBox,
+                        eq.enabled,
+                        "Equalizer preset",
+                    );
+                    info.current_text_value = Some(current.to_owned());
+                    info
+                });
+                scroll_if_focused(combo.response);
+            });
+        },
+    );
+    ui.add_space(12.0);
+    ui.add_enabled_ui(eq.enabled, |ui| {
+        ui.spacing_mut().slider_width = EQ_SLIDER_HEIGHT;
+        // The rail is drawn in the resting widget color, which is the card's
+        // own; the player bar's track color shows where it runs.
+        ui.visuals_mut().widgets.inactive.bg_fill = palette.track;
+        ui.columns(BAND_LABELS.len(), |columns| {
+            for (band, ui) in columns.iter_mut().enumerate() {
+                ui.vertical_centered(|ui| {
+                    let mut gain = eq.gains[band];
+                    ui.label(RichText::new(format!("{gain:+.0}")).weak().small());
+                    let slider = egui::Slider::new(&mut gain, -MAX_GAIN_DB..=MAX_GAIN_DB)
+                        .vertical()
+                        .step_by(1.0)
+                        .show_value(false);
+                    // A slider lays itself out left to right, so it gets a
+                    // box its own width to sit in the middle of the column.
+                    let size = egui::vec2(ui.spacing().interact_size.y, EQ_SLIDER_HEIGHT);
+                    let response = ui
+                        .allocate_ui_with_layout(
+                            size,
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| ui.add(slider),
+                        )
+                        .inner;
+                    let response = scroll_if_focused(response)
+                        .on_hover_text(format!("{}: {gain:+.0} dB", band_name(band, "Hz", "kHz")));
+                    response.widget_info(|| {
+                        egui::WidgetInfo::slider(
+                            eq.enabled,
+                            f64::from(gain),
+                            band_name(band, "hertz", "kilohertz"),
+                        )
+                    });
+                    if response.changed() {
+                        let mut gains = eq.gains;
+                        gains[band] = gain;
+                        actions.push(Action::SetEqualizer(EqSettings { gains, ..eq }));
+                    }
+                    ui.label(RichText::new(BAND_LABELS[band]).small());
+                });
+            }
+        });
+    });
+}
+
+/// A band's frequency spelled out, such as "125 Hz" or "1 kHz".
+fn band_name(band: usize, hz: &str, khz: &str) -> String {
+    let freq = BANDS[band];
+    if freq >= 1000.0 {
+        format!("{} {khz}", freq / 1000.0)
+    } else {
+        format!("{freq} {hz}")
+    }
+}
+
 fn coming_soon_row(ui: &mut egui::Ui, title: &str, description: &str) {
     ui.separator();
     ui.add_space(4.0);
@@ -645,4 +796,16 @@ fn coming_soon_row(ui: &mut egui::Ui, title: &str, description: &str) {
         ui.label(RichText::new("· Coming soon").weak().small());
     });
     ui.label(RichText::new(description).weak().small());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::band_name;
+
+    #[test]
+    fn band_names_spell_out_the_frequency() {
+        assert_eq!(band_name(0, "Hz", "kHz"), "32 Hz");
+        assert_eq!(band_name(5, "hertz", "kilohertz"), "1 kilohertz");
+        assert_eq!(band_name(9, "Hz", "kHz"), "16 kHz");
+    }
 }

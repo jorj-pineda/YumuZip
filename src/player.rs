@@ -10,6 +10,7 @@
 use eframe::egui;
 use rodio::Source;
 
+use crate::equalizer::{EqControl, EqSettings, Equalized};
 use crate::loudness::{LoudnessControl, SongGain};
 use std::{
     cell::{Cell, RefCell},
@@ -1083,7 +1084,12 @@ struct ActiveOutput {
 }
 
 impl ActiveOutput {
-    fn open(stream: &PcmStream, volume: f32, gain: &SongGain) -> Result<Self, PlayError> {
+    fn open(
+        stream: &PcmStream,
+        volume: f32,
+        gain: &SongGain,
+        eq: &Arc<EqControl>,
+    ) -> Result<Self, PlayError> {
         let mut sink = rodio::DeviceSinkBuilder::open_default_sink()
             .map_err(|e| PlayError::Output(e.to_string()))?;
         // Stopping is expected; do not print rodio's warning about it.
@@ -1091,7 +1097,9 @@ impl ActiveOutput {
         let out = rodio::Player::connect_new(sink.mixer());
         // Set volume before appending so the first sample plays at this level.
         out.set_volume(volume.clamp(0.0, 1.0));
-        out.append(gain.leveled(stream.consumer()));
+        // Loudness first, then the equalizer, whose headroom then covers
+        // the song as it will be heard.
+        out.append(Equalized::new(gain.leveled(stream.consumer()), eq.clone()));
         Ok(Self { _sink: sink, out })
     }
 }
@@ -1107,6 +1115,7 @@ pub struct Playback {
     volume: Cell<f32>,
     /// This song's loudness normalization gain.
     gain: SongGain,
+    eq: Arc<EqControl>,
     /// Deferred seek target set while paused so paused seeks return
     /// immediately without waiting for the download.
     pending_paused_seek: Cell<Option<Duration>>,
@@ -1120,6 +1129,7 @@ impl Playback {
             audio,
             volume,
             SongGain::unity(),
+            Arc::new(EqControl::default()),
             false,
             Arc::new(AtomicBool::new(false)),
         )
@@ -1131,6 +1141,7 @@ impl Playback {
         audio: Audio,
         volume: f32,
         gain: SongGain,
+        eq: Arc<EqControl>,
         start_paused: bool,
         cancel_reader: Arc<AtomicBool>,
     ) -> Result<Self, PlayError> {
@@ -1156,7 +1167,7 @@ impl Playback {
         let output = if start_paused {
             None
         } else {
-            Some(ActiveOutput::open(&stream, volume, &gain)?)
+            Some(ActiveOutput::open(&stream, volume, &gain, &eq)?)
         };
         Ok(Self {
             output: RefCell::new(output),
@@ -1165,6 +1176,7 @@ impl Playback {
             duration,
             volume: Cell::new(volume),
             gain,
+            eq,
             pending_paused_seek: Cell::new(None),
         })
     }
@@ -1222,7 +1234,8 @@ impl Playback {
                     Duration::ZERO,
                     Some((cancel.clone(), self.audio.download.clone())),
                 )?;
-                let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.gain)?;
+                let next_output =
+                    ActiveOutput::open(&new_stream, self.volume.get(), &self.gain, &self.eq)?;
                 *self.stream.borrow_mut() = new_stream;
                 *self.output.borrow_mut() = Some(next_output);
                 self.pending_paused_seek.set(None);
@@ -1240,7 +1253,8 @@ impl Playback {
                 return Ok(false);
             }
             let new_stream = self.build_seeked_stream(target, len)?;
-            let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.gain)?;
+            let next_output =
+                ActiveOutput::open(&new_stream, self.volume.get(), &self.gain, &self.eq)?;
             *self.stream.borrow_mut() = new_stream;
             *self.output.borrow_mut() = Some(next_output);
             self.pending_paused_seek.set(None);
@@ -1250,7 +1264,7 @@ impl Playback {
             return Ok(false);
         }
         let stream = self.stream.borrow();
-        let next_output = ActiveOutput::open(&stream, self.volume.get(), &self.gain)?;
+        let next_output = ActiveOutput::open(&stream, self.volume.get(), &self.gain, &self.eq)?;
         *self.output.borrow_mut() = Some(next_output);
         Ok(true)
     }
@@ -1328,7 +1342,8 @@ impl Playback {
         if output.is_some() {
             // Open the replacement output before dropping the old stream,
             // avoiding `Player::clear()` which can hang on device loss.
-            let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.gain)?;
+            let next_output =
+                ActiveOutput::open(&new_stream, self.volume.get(), &self.gain, &self.eq)?;
             *output = Some(next_output);
         }
         // Replacing `self.stream` drops the previous `PcmStream`, stopping its
@@ -1432,6 +1447,7 @@ pub struct PlayerController {
     desired_paused: Arc<AtomicBool>,
     desired_volume: Arc<AtomicU32>,
     loudness: Arc<LoudnessControl>,
+    eq: Arc<EqControl>,
     startup_cancel: Arc<Mutex<Option<StartupCancel>>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -1451,6 +1467,8 @@ impl PlayerController {
         let worker_volume = desired_volume.clone();
         let loudness = Arc::new(LoudnessControl::default());
         let worker_loudness = loudness.clone();
+        let eq = Arc::new(EqControl::default());
+        let worker_eq = eq.clone();
         let worker_cancel = startup_cancel.clone();
         let worker_tx = ev_tx.clone();
         let thread = thread::Builder::new()
@@ -1465,6 +1483,7 @@ impl PlayerController {
                         paused: worker_paused,
                         volume: worker_volume,
                         loudness: worker_loudness,
+                        eq: worker_eq,
                     },
                     worker_cancel,
                 );
@@ -1480,6 +1499,7 @@ impl PlayerController {
             desired_paused,
             desired_volume,
             loudness,
+            eq,
             startup_cancel,
             thread: Some(thread),
         }
@@ -1498,6 +1518,7 @@ impl PlayerController {
             desired_paused: Arc::new(AtomicBool::new(false)),
             desired_volume: Arc::new(AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits())),
             loudness: Arc::new(LoudnessControl::default()),
+            eq: Arc::new(EqControl::default()),
             startup_cancel: Arc::new(Mutex::new(None)),
             thread: None,
         }
@@ -1522,6 +1543,11 @@ impl PlayerController {
     /// Whether the player still remembers `video_id`'s loudness.
     pub fn knows_loudness(&self, video_id: &str) -> bool {
         self.loudness.knows(video_id)
+    }
+
+    /// Apply the equalizer to the playing song and every later one.
+    pub fn set_equalizer(&self, settings: &EqSettings) {
+        self.eq.set(settings);
     }
 
     pub fn play(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
@@ -1630,10 +1656,12 @@ impl Drop for PlayerController {
     }
 }
 
-/// How the UI wants playback to be, read by the player thread.
+/// How the UI wants playback to be, read by the player thread whenever it
+/// starts or resumes output.
 struct Desired {
     paused: Arc<AtomicBool>,
     volume: Arc<AtomicU32>,
+    eq: Arc<EqControl>,
     loudness: Arc<LoudnessControl>,
 }
 
@@ -1648,6 +1676,7 @@ fn player_worker(
     let Desired {
         paused: desired_paused,
         volume: desired_volume,
+        eq,
         loudness,
     } = desired;
     // The playing song's gain follows when the app learns its loudness or
@@ -1993,6 +2022,7 @@ fn player_worker(
                         audio,
                         start_volume,
                         SongGain::new(loudness.clone(), video_id),
+                        eq.clone(),
                         start_paused,
                         cancel_flag,
                     );
