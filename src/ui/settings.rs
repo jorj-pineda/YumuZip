@@ -200,7 +200,7 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                 coming_soon_row(
                     ui,
                     "Audio output device & crossfade",
-                    "Choose a specific output device and configure crossfade or gapless playback.",
+                    "Choose a specific output device and configure crossfade.",
                 );
             });
 
