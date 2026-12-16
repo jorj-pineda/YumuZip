@@ -29,7 +29,8 @@ use std::{
 const AUDIO_FORMAT: &str = "140/251";
 
 /// How long a song that took over the output plays on before the app asks
-/// for it; past this the app chose something else, and it stops.
+/// for it. Past this it waits paused, where it got to: the app may only be
+/// slow, and asks for it later, or it chose something else and says so.
 const HANDOFF_WAIT: Duration = Duration::from_secs(3);
 
 /// A track's decoder: rodio's for AAC, ours for Opus.
@@ -2402,10 +2403,10 @@ fn player_worker(
         {
             let generation = *generation;
             if let Some((_, since)) = &handed_off {
-                // The app went another way; do not play on unasked.
-                if since.elapsed() > HANDOFF_WAIT {
-                    current = None;
-                    handed_off = None;
+                // Do not play on unasked; a later Play for it resumes here,
+                // and Stop or another Play drops it.
+                if since.elapsed() > HANDOFF_WAIT && !pb.is_paused() {
+                    pb.pause();
                 }
             } else if pb.is_finished() && !pb.advanced() {
                 // Finished, read before the hand-over: the callback publishes
