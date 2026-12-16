@@ -367,7 +367,12 @@ impl<S: Source> Iterator for Equalized<S> {
         let sample = self.inner.next()?;
         let channel = self.channel;
         self.channel = (channel + 1) % self.channels;
-        if channel == 0 && self.control.version.load(Ordering::Relaxed) != self.seen {
+        // A change waits for the last one's fade to finish, so each fade
+        // starts from a whole curve rather than a half-blended one.
+        if channel == 0
+            && self.fade_left == 0
+            && self.control.version.load(Ordering::Relaxed) != self.seen
+        {
             self.reload();
         }
         if self.channels > MAX_CHANNELS {
@@ -680,6 +685,39 @@ mod tests {
         let mut joined = before[before.len() - 1..].to_vec();
         joined.extend_from_slice(&after);
         let worst = steepest(&joined);
+        assert!(worst <= normal * 1.05, "a step of {worst} against {normal}");
+    }
+
+    #[test]
+    fn a_second_change_during_a_fade_does_not_click() {
+        // Like a slider dragged a step every frame: each change lands while
+        // the one before is still fading in.
+        let mut bass = [0.0; 10];
+        bass[2] = 12.0;
+        let mut more = bass;
+        more[3] = 12.0;
+        let control = control(false, bass);
+        let source = SamplesBuffer::new(
+            NonZero::new(1).unwrap(),
+            NonZero::new(RATE).unwrap(),
+            sine(1000.0, 1),
+        );
+        let mut eq = Equalized::new(source, control.clone());
+        let mut out: Vec<f32> = eq.by_ref().take(RATE as usize / 2 + 12).collect();
+        let normal = out
+            .windows(2)
+            .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        for (step, gains) in [bass, more, bass, more].into_iter().enumerate() {
+            control.set(&EqSettings {
+                enabled: step % 2 == 0,
+                gains,
+            });
+            out.extend(eq.by_ref().take(FADE_FRAMES as usize / 3));
+        }
+        out.extend(eq);
+        let worst = out
+            .windows(2)
+            .fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
         assert!(worst <= normal * 1.05, "a step of {worst} against {normal}");
     }
 
