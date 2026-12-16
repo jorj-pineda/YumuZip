@@ -720,6 +720,14 @@ impl App {
             {
                 self.playback.pending_seek = None;
                 self.playback.pending_resume = None;
+                let goes_on = error.is_none()
+                    && self.auth.has_premium()
+                    && self.playback.follow_index().is_some();
+                if !goes_on {
+                    // The player may already be playing the song it was told
+                    // comes next; it does not, so stop it.
+                    self.player.stop(self.playback.generation);
+                }
                 if let Some(why) = error {
                     self.update_yt_dlp_if_refused(&why);
                     self.playback.error = Some(format!("Stopped early: {why}"));

@@ -1419,7 +1419,16 @@ impl Playback {
     fn seek_with_len(&self, to: Duration, len: u64) -> Result<(), PlayError> {
         let new_stream = self.build_seeked_stream(to, len)?;
         let mut output = self.output.borrow_mut();
-        if output.is_some() {
+        if let Some(active) = output.as_ref() {
+            // Settle the hand-over first: once the next song has taken over,
+            // a seek in this one is too late; otherwise take the next song
+            // off the old output, so only the new output ever reads it.
+            let mut slot = active.link.slot.lock().unwrap();
+            if active.link.advanced.load(Ordering::Acquire) {
+                return Err(PlayError::Seek("the song already ended".into()));
+            }
+            slot.next.take();
+            drop(slot);
             // Open the replacement output before dropping the old stream,
             // avoiding `Player::clear()` which can hang on device loss.
             let next_output = self.open_output(&new_stream)?;
@@ -2284,6 +2293,9 @@ fn player_worker(
                     current = None;
                     handed_off = None;
                 }
+            } else if pb.advanced() {
+                // It ended into the next song, which is not over: the hand-over
+                // happens at the top of the loop, not an end here.
             } else if pb.is_finished() {
                 let error = pb.audio().failure();
                 current = None;
