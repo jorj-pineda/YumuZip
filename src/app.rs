@@ -10,6 +10,7 @@ use crate::art_color::ArtTint;
 use crate::backend::{
     Backend, Detail, DetailKind, Event, Kind, PremiumStatus, SetupUpdate, SignOutOutcome,
 };
+use crate::equalizer::EqSettings;
 use crate::media_keys::{Command, MediaKeys, Snapshot, State as MediaState};
 use crate::player::{PlayerController, PlayerEvent};
 use crate::settings::{RadioMode, RepeatMode, Settings, UpdateChannel};
@@ -182,6 +183,7 @@ pub struct App {
     autoplay: bool,
     /// Whether pages and the player bar take the playing cover's color.
     color_from_art: bool,
+    equalizer: EqSettings,
     /// How Autoplay and Start radio pick follow-up songs.
     radio_mode: RadioMode,
     /// The radio request Autoplay started, cancelled if Autoplay is turned off.
@@ -299,11 +301,13 @@ impl App {
             update_channel: self.update_channel,
             zoom: self.zoom,
             color_from_art: self.color_from_art,
+            equalizer: self.equalizer,
         }
     }
 
     fn with_settings(backend: Backend, player: PlayerController, settings: Settings) -> Self {
         let theme = settings.theme;
+        player.set_equalizer(&settings.equalizer);
         Self {
             page: Page::default(),
             back: Vec::new(),
@@ -316,6 +320,7 @@ impl App {
             measured_zoom: 1.0,
             autoplay: settings.autoplay,
             color_from_art: settings.color_from_art,
+            equalizer: settings.equalizer,
             radio_mode: settings.radio_mode,
             autoplay_request: None,
             radio_declined: None,
@@ -1366,6 +1371,15 @@ impl App {
                 self.color_from_art = !self.color_from_art;
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
+            }
+            Action::SetEqualizer(equalizer) => {
+                let equalizer = equalizer.clamped();
+                if equalizer != self.equalizer {
+                    self.equalizer = equalizer;
+                    self.player.set_equalizer(&equalizer);
+                    self.volume_dirty = false;
+                    self.backend.save_settings(self.current_settings());
+                }
             }
             Action::ToggleShuffle => {
                 self.playback.set_shuffle(!self.playback.shuffle);
@@ -2554,6 +2568,7 @@ impl App {
                             theme: self.theme,
                             autoplay: self.autoplay,
                             color_from_art: self.color_from_art,
+                            equalizer: self.equalizer,
                             shuffle: self.playback.shuffle,
                             radio_mode: self.radio_mode,
                             update_channel: self.update_channel,
@@ -5054,6 +5069,7 @@ mod tests {
                     .find(|(_, node)| {
                         if label == "Theme menu" {
                             node.role() == egui::accesskit::Role::ComboBox
+                                && node.label() == Some("Theme")
                         } else {
                             node.label() == Some(label)
                         }
@@ -5143,7 +5159,9 @@ mod tests {
             let (id, node) = tree
                 .nodes
                 .iter()
-                .find(|(_, n)| n.role() == egui::accesskit::Role::ComboBox)
+                .find(|(_, n)| {
+                    n.role() == egui::accesskit::Role::ComboBox && n.label() == Some("Theme")
+                })
                 .expect("theme menu shown");
             (
                 *id,
@@ -5235,7 +5253,9 @@ mod tests {
         let (menu, _) = tree
             .nodes
             .iter()
-            .find(|(_, n)| n.role() == egui::accesskit::Role::ComboBox)
+            .find(|(_, n)| {
+                n.role() == egui::accesskit::Role::ComboBox && n.label() == Some("Theme")
+            })
             .map(|(id, n)| (*id, n.clone()))
             .expect("theme menu shown on Settings");
         assert_eq!(
@@ -8341,6 +8361,7 @@ mod tests {
             update_channel: UpdateChannel::Stable,
             zoom: 1.0,
             color_from_art: false,
+            equalizer: EqSettings::default(),
         };
         let mut app = App::with_settings(
             Backend::offline_with_settings_path("offline", settings_path.clone()),
@@ -10006,6 +10027,31 @@ mod tests {
     }
 
     #[test]
+    fn the_equalizer_is_saved_and_restored() {
+        let settings = Settings::default();
+        let mut app = App::with_settings(
+            Backend::offline("offline"),
+            PlayerController::noop(settings.effective_volume()),
+            settings,
+        );
+        assert!(!app.equalizer.enabled, "off by default");
+        let bass = EqSettings {
+            enabled: true,
+            gains: crate::equalizer::Preset::BassBoost.gains(),
+        };
+        app.apply(Action::SetEqualizer(bass));
+        let saved = app.current_settings();
+        assert_eq!(saved.equalizer, bass);
+
+        let reopened = App::with_settings(
+            Backend::offline("offline"),
+            PlayerController::noop(saved.effective_volume()),
+            saved,
+        );
+        assert_eq!(reopened.equalizer, bass);
+    }
+
+    #[test]
     fn autoplay_carries_on_with_songs_like_the_last_one() {
         let song = |id: &str| crate::backend::PlayTrack {
             id: id.to_string(),
@@ -11174,7 +11220,7 @@ mod tests {
         let frame = |events| egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(760.0, 900.0),
+                egui::vec2(760.0, 1400.0),
             )),
             events,
             ..Default::default()
@@ -11192,6 +11238,7 @@ mod tests {
                         theme: ThemeMode::Dark,
                         autoplay: true,
                         color_from_art: false,
+                        equalizer: EqSettings::default(),
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,
@@ -11367,6 +11414,7 @@ mod tests {
                         theme: ThemeMode::Dark,
                         autoplay: true,
                         color_from_art: false,
+                        equalizer: EqSettings::default(),
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,

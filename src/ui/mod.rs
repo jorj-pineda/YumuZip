@@ -283,6 +283,8 @@ pub enum Action {
     SetZoom(f32),
     /// Turn Color from album art on or off.
     ToggleColorFromArt,
+    /// Turn the equalizer on or off, or change its bands.
+    SetEqualizer(crate::equalizer::EqSettings),
     /// Close the app window (Cmd/Ctrl+W or Cmd/Ctrl+Q).
     CloseWindow,
     /// Fetch and decode a visible cover thumbnail off the UI thread.
