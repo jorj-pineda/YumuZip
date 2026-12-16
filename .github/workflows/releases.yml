@@ -1,0 +1,36 @@
+name: Release update paths
+
+# Reads the published releases on GitHub and checks that every version of
+# YumuZip still has a way to update: Stable has a download for each
+# platform, the newest Nightly has the files the in-app update installs,
+# and the `nightly` release older copies look for is still there. See
+# live_releases_leave_every_version_an_update_path in src/update.rs.
+
+on:
+  schedule:
+    - cron: '41 7 * * *'
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update-paths:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # rodio's audio output (cpal) links ALSA on Linux.
+      - name: Linux packages
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Check the published releases
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: cargo test --locked live_releases -- --ignored

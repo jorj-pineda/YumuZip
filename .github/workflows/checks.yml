@@ -76,7 +76,7 @@ jobs:
           # list of what is safe to skip, so a new kind of file runs the
           # checks by default. (.gitattributes is excluded because it can
           # affect checkout encoding/line endings for build inputs.)
-          docs_only='^(site/|packaging/|README\.md$|CONTRIBUTING\.md$|THIRD_PARTY_NOTICES\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|\.gitignore$|\.github/pull_request_template\.md$|\.github/ISSUE_TEMPLATE/|\.github/dependabot\.yml$|\.github/workflows/(audit|pages|release)\.yml$)'
+          docs_only='^(site/|packaging/|README\.md$|CONTRIBUTING\.md$|THIRD_PARTY_NOTICES\.md$|AGENTS\.md$|CLAUDE\.md$|LICENSE$|\.gitignore$|\.github/pull_request_template\.md$|\.github/ISSUE_TEMPLATE/|\.github/dependabot\.yml$|\.github/workflows/(audit|pages|release|releases)\.yml$)'
           rc=0
           grep -qvE "$docs_only" <<< "$changed" || rc=$?
           if [[ "$rc" -eq 1 ]]; then

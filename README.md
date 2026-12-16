@@ -75,7 +75,11 @@ their sign-in, settings and playback tools in the original `Yumu` data folder
 Install [Rust](https://rustup.rs/) 1.95 or newer, Git and
 [CMake](https://cmake.org/) (it builds the Opus decoder). On Windows, install
 the Visual Studio C++ build tools with the Windows SDK, and CMake with
-`winget install Kitware.CMake`. On macOS, install the Xcode Command Line Tools
+`winget install Kitware.CMake`. The build tools include their own CMake but
+do not put it on `PATH`; to use that copy instead, set `CMAKE` to its
+`cmake.exe`, for example
+`C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe`.
+On macOS, install the Xcode Command Line Tools
 and `brew install cmake`. On Ubuntu, install the build dependencies with
 `sudo apt install build-essential cmake pkg-config libasound2-dev`.
 
