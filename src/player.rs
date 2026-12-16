@@ -1748,6 +1748,11 @@ impl PlayerController {
     }
 
     #[cfg(test)]
+    pub fn desired_paused_for_test(&self) -> bool {
+        self.desired_paused.load(Ordering::Acquire)
+    }
+
+    #[cfg(test)]
     pub fn push_event_for_test(&self, event: PlayerEvent) {
         let _ = self.test_events_tx.send(event);
     }

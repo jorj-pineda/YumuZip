@@ -478,6 +478,12 @@ impl App {
             return;
         };
         let video_id = item.track.id.clone();
+        // Paused as one song ended into the next: the next stays paused.
+        let paused = follows
+            && matches!(
+                self.playback.status,
+                PlayStatus::Paused | PlayStatus::Loading { paused: true }
+            );
         self.playback.generation += 1;
         self.playback.pending_seek = None;
         self.playback.pending_resume = None;
@@ -487,7 +493,7 @@ impl App {
             .follow_index()
             .and_then(|i| self.playback.queue.get(i))
             .map(|next| next.track.id.clone());
-        self.playback.status = PlayStatus::Loading { paused: false };
+        self.playback.status = PlayStatus::Loading { paused };
         self.playback.position = Duration::ZERO;
         self.playback.error = None;
         self.playback.needs_sign_in_prompt = false;
@@ -495,6 +501,11 @@ impl App {
             Setup::Ready if follows => {
                 self.player
                     .play_following(self.playback.generation, video_id, next_id);
+                if paused {
+                    // Before the player takes the song over, so it never
+                    // plays a moment.
+                    self.player.pause(self.playback.generation);
+                }
             }
             Setup::Ready => self
                 .player
@@ -10053,9 +10064,40 @@ mod tests {
             "the next song carries on if it already took over"
         );
         assert!(app.player.test_stops.lock().unwrap().is_empty());
+        assert_eq!(app.playback.status, PlayStatus::Loading { paused: false });
+
+        // Paused just as the song ended into the next: the next stays paused
+        // until Resume.
+        app.apply(Action::PlayQueue {
+            tracks: vec![song("a"), song("b"), song("c")],
+            start_index: 0,
+            from: None,
+        });
+        app.playback.status = PlayStatus::Playing;
+        app.apply(Action::TogglePause);
+        assert_eq!(app.playback.status, PlayStatus::Paused);
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::TrackEnded {
+            generation,
+            error: None,
+        });
+        assert_eq!(plays(&app).last(), Some(&("b".to_owned(), true)));
+        assert_eq!(app.playback.status, PlayStatus::Loading { paused: true });
+        assert!(
+            app.player.desired_paused_for_test(),
+            "the player keeps it paused when it takes the song over"
+        );
+        app.apply(Action::TogglePause);
+        assert_eq!(app.playback.status, PlayStatus::Loading { paused: false });
+        assert!(!app.player.desired_paused_for_test());
 
         // The last song ends with nothing after it: the player is told to
         // stop, in case it was already playing something it was told came next.
+        app.apply(Action::PlayQueue {
+            tracks: vec![song("z")],
+            start_index: 0,
+            from: None,
+        });
         let generation = app.playback.generation;
         app.handle_player_event(PlayerEvent::TrackEnded {
             generation,
