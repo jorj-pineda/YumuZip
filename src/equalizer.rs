@@ -287,20 +287,20 @@ impl<S: Source> Equalized<S> {
     }
 
     /// The highest point of the whole curve, sampled every twelfth of an
-    /// octave from 20 Hz to just under Nyquist.
+    /// octave from 20 Hz and at Nyquist, where a high shelf peaks.
     fn peak_gain(&self) -> f32 {
-        let top = (self.sample_rate * 0.49).min(20_000.0);
-        let mut freq = 20.0f32;
-        let mut peak = 0.0f32;
-        while freq <= top {
-            let w = std::f32::consts::TAU * freq / self.sample_rate;
-            let gain: f32 = self
-                .stages
+        let gain_at = |w: f32| -> f32 {
+            self.stages
                 .iter()
                 .flatten()
                 .map(|c| c.magnitude(w))
-                .product();
-            peak = peak.max(gain);
+                .product()
+        };
+        let nyquist = self.sample_rate / 2.0;
+        let mut peak = gain_at(std::f32::consts::PI);
+        let mut freq = 20.0f32;
+        while freq < nyquist {
+            peak = peak.max(gain_at(std::f32::consts::TAU * freq / self.sample_rate));
             freq *= 2f32.powf(1.0 / 12.0);
         }
         peak
@@ -331,7 +331,9 @@ impl<S: Source> Iterator for Equalized<S> {
             h.y1 = y;
             x = y;
         }
-        Some(x)
+        // The preamp keeps steady tones in range; a sharp edge can still
+        // ring a little past full scale, so cap it rather than let it wrap.
+        Some(x.clamp(-1.0, 1.0))
     }
 }
 
@@ -457,18 +459,50 @@ mod tests {
     }
 
     #[test]
-    fn boosting_neighbouring_bands_still_cannot_clip() {
-        let mut gains = [0.0; 10];
-        gains[4..7].copy_from_slice(&[12.0; 3]);
-        let control = control(true, gains);
-        for freq in [400.0, 700.0, 1000.0, 1400.0, 2500.0] {
-            let full_scale: Vec<f32> = sine(freq, 1).iter().map(|s| s * 2.0).collect();
-            let out = equalize(&full_scale, 1, &control);
-            let peak = out[out.len() / 10..]
-                .iter()
-                .fold(0.0f32, |m, s| m.max(s.abs()));
-            assert!(peak <= 1.02, "{freq} Hz peaks at {peak}");
+    fn boosted_tones_stay_under_full_scale() {
+        let mut middle = [0.0; 10];
+        middle[4..7].copy_from_slice(&[12.0; 3]);
+        let mut top = [0.0; 10];
+        top[9] = 12.0;
+        let cases = [
+            (middle, vec![400.0, 700.0, 1000.0, 1400.0, 2500.0]),
+            (top, vec![16_000.0, 20_000.0, 22_000.0, 23_500.0]),
+        ];
+        for (gains, freqs) in cases {
+            let control = control(true, gains);
+            for freq in freqs {
+                // Just under full scale, and the result must stay strictly
+                // under it: the preamp alone does this, not the final cap.
+                let loud: Vec<f32> = sine(freq, 1).iter().map(|s| s * 1.96).collect();
+                let out = equalize(&loud, 1, &control);
+                let peak = out[out.len() / 10..]
+                    .iter()
+                    .fold(0.0f32, |m, s| m.max(s.abs()));
+                assert!(peak < 1.0, "{freq} Hz peaks at {peak}");
+            }
         }
+    }
+
+    #[test]
+    fn the_worst_input_never_leaves_the_output_range() {
+        let mut gains = [-12.0; 10];
+        gains[8] = 12.0;
+        gains[9] = 12.0;
+        let control = control(true, gains);
+        // The equalizer's own impulse response, preamp included.
+        let mut impulse = vec![0.0f32; 256];
+        impulse[0] = 1.0;
+        let response = equalize(&impulse, 1, &control);
+        // Played backwards as signs, it lines every tap up at the last
+        // sample: the most any full-scale input can reach.
+        let reach: f32 = response.iter().map(|h| h.abs()).sum();
+        assert!(
+            reach > 1.0,
+            "this curve can't overshoot ({reach}), pick another"
+        );
+        let worst: Vec<f32> = response.iter().rev().map(|h| h.signum()).collect();
+        let out = equalize(&worst, 1, &control);
+        assert!(out.iter().all(|s| (-1.0..=1.0).contains(s)));
     }
 
     #[test]
