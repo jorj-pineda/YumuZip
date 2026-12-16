@@ -510,4 +510,95 @@ mod tests {
             }))
         );
     }
+
+    /// Reads the published releases on GitHub, so a change in how releases
+    /// are tagged or marked cannot strand older copies without anyone
+    /// noticing. Run by `.github/workflows/releases.yml`, daily and when a
+    /// release is published: `cargo test --locked live_releases -- --ignored`.
+    #[test]
+    #[ignore = "reads the live GitHub releases"]
+    fn live_releases_leave_every_version_an_update_path() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("yumuzip-release-check/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap();
+        let get = |url: &str| -> Vec<u8> {
+            let mut request = client
+                .get(url)
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+            // CI passes its token so the shared runner IP is not rate limited.
+            if let Ok(token) = std::env::var("GITHUB_TOKEN") {
+                request = request.bearer_auth(token);
+            }
+            runtime.block_on(async {
+                let response = request.send().await.unwrap();
+                assert!(
+                    response.status().is_success(),
+                    "{url}: {}",
+                    response.status()
+                );
+                response.bytes().await.unwrap().to_vec()
+            })
+        };
+        let has_files = |release: &serde_json::Value, version: &str, suffixes: &[&str]| {
+            for suffix in suffixes {
+                let name = format!("YumuZip-{version}-{suffix}");
+                let uploaded = release["assets"].as_array().unwrap().iter().any(|asset| {
+                    asset["name"].as_str() == Some(name.as_str())
+                        && asset["state"].as_str() == Some("uploaded")
+                });
+                assert!(uploaded, "v{version} has no {name}");
+            }
+        };
+
+        // Stable, which the website and new installs use: a stable release
+        // with a download for every platform.
+        let latest = get(LATEST_RELEASE_API);
+        let latest: serde_json::Value = serde_json::from_slice(&latest).unwrap();
+        let tag = latest["tag_name"].as_str().unwrap();
+        let (major, minor, patch) = parse_stable_version(tag).expect("latest is vX.Y.Z");
+        assert_eq!(latest["prerelease"].as_bool(), Some(false));
+        let stable = format!("{major}.{minor}.{patch}");
+        let website = [
+            "windows-x86_64.zip",
+            "macos-universal.dmg",
+            "linux-x86_64.tar.gz",
+        ];
+        has_files(&latest, &stable, &website);
+
+        // Nightly: an old copy finds the newest release, and that release
+        // has the file each platform's in-app update installs.
+        let list = get(RECENT_RELEASES_API);
+        let Ok(CheckOutcome::Available(newest)) = evaluate_releases_json(&list, "0.1.1") else {
+            panic!("the Nightly channel offers no release to 0.1.1");
+        };
+        let list: serde_json::Value = serde_json::from_slice(&list).unwrap();
+        let newest_release = list
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|release| release["tag_name"].as_str() == Some(&format!("v{}", newest.version)))
+            .unwrap();
+        has_files(
+            newest_release,
+            &newest.version,
+            &[
+                "windows-x86_64.zip",
+                "macos-universal.app.zip",
+                "linux-x86_64.tar.gz",
+            ],
+        );
+
+        // 0.1.1 and older look for one release tagged `nightly` on their
+        // Nightly channel and call a missing one "up to date". It stays
+        // published, pointing at the downloads, so those copies find it.
+        let legacy = get("https://api.github.com/repos/jorj-pineda/YumuZip/releases/tags/nightly");
+        let legacy: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+        assert_eq!(legacy["draft"].as_bool(), Some(false));
+        assert_eq!(legacy["prerelease"].as_bool(), Some(true));
+    }
 }
