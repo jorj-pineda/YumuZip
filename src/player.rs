@@ -9,6 +9,9 @@
 
 use eframe::egui;
 use rodio::Source;
+
+use crate::equalizer::{EqControl, EqSettings, Equalized};
+use crate::loudness::{Leveled, LoudnessControl, SongGain};
 use std::{
     cell::{Cell, RefCell},
     fmt,
@@ -1080,8 +1083,8 @@ impl Drop for BufferedSource {
 /// callback never frees memory.
 #[derive(Default)]
 struct ChainSlot {
-    next: Option<BufferedSource>,
-    spent: Option<BufferedSource>,
+    next: Option<Leveled<BufferedSource>>,
+    spent: Option<Leveled<BufferedSource>>,
     /// A seek holds the next song while it opens a new output; at its end
     /// the song waits in silence rather than finish, in case the seek fails
     /// and gives the next song back.
@@ -1099,7 +1102,8 @@ struct ChainLink {
 /// next one if it is armed, with no gap between them. Both have the same
 /// channels and sample rate; [`Playback::arm_next`] makes sure of it.
 struct Chain {
-    current: BufferedSource,
+    /// The playing song, at its own loudness.
+    current: Leveled<BufferedSource>,
     link: Arc<ChainLink>,
     /// Remaining zero samples of a silence frame played while the player
     /// thread holds the slot.
@@ -1127,7 +1131,7 @@ impl Iterator for Chain {
                 }
                 let Some(next) = slot.next.take() else {
                     if slot.held {
-                        self.silence_remaining = usize::from(self.current.channels.get()) - 1;
+                        self.silence_remaining = usize::from(self.current.channels().get()) - 1;
                         return Some(0.0);
                     }
                     return None;
@@ -1139,7 +1143,7 @@ impl Iterator for Chain {
                 self.current.next()
             }
             Err(TryLockError::WouldBlock) => {
-                self.silence_remaining = usize::from(self.current.channels.get()) - 1;
+                self.silence_remaining = usize::from(self.current.channels().get()) - 1;
                 Some(0.0)
             }
             Err(TryLockError::Poisoned(_)) => None,
@@ -1153,11 +1157,11 @@ impl Source for Chain {
     }
 
     fn channels(&self) -> rodio::ChannelCount {
-        self.current.channels
+        self.current.channels()
     }
 
     fn sample_rate(&self) -> rodio::SampleRate {
-        self.current.sample_rate
+        self.current.sample_rate()
     }
 
     fn total_duration(&self) -> Option<Duration> {
@@ -1177,7 +1181,13 @@ struct ActiveOutput {
 }
 
 impl ActiveOutput {
-    fn open(stream: &PcmStream, next: Option<&PcmStream>, volume: f32) -> Result<Self, PlayError> {
+    fn open(
+        stream: &PcmStream,
+        gain: &SongGain,
+        next: Option<(&PcmStream, &SongGain)>,
+        volume: f32,
+        eq: &Arc<EqControl>,
+    ) -> Result<Self, PlayError> {
         let mut sink = rodio::DeviceSinkBuilder::open_default_sink()
             .map_err(|e| PlayError::Output(e.to_string()))?;
         // Stopping is expected; do not print rodio's warning about it.
@@ -1188,12 +1198,15 @@ impl ActiveOutput {
         let link = Arc::new(ChainLink::default());
         // Prime the mutex here so lazy pthread allocation (macOS) never
         // happens on the audio callback.
-        link.slot.lock().unwrap().next = next.map(PcmStream::consumer);
-        out.append(Chain {
-            current: stream.consumer(),
+        link.slot.lock().unwrap().next = next.map(|(stream, gain)| gain.leveled(stream.consumer()));
+        // Each song at its own loudness, then the equalizer over them all,
+        // whose headroom then covers the songs as they will be heard.
+        let chain = Chain {
+            current: gain.leveled(stream.consumer()),
             link: link.clone(),
             silence_remaining: 0,
-        });
+        };
+        out.append(Equalized::new(chain, eq.clone()));
         Ok(Self {
             _sink: sink,
             out,
@@ -1205,6 +1218,7 @@ impl ActiveOutput {
 /// The song armed to follow the playing one on the same output.
 struct Queued {
     video_id: String,
+    gain: SongGain,
     stream: PcmStream,
     audio: Audio,
     duration: Option<Duration>,
@@ -1222,6 +1236,9 @@ pub struct Playback {
     audio: Audio,
     duration: Option<Duration>,
     volume: Cell<f32>,
+    /// This song's loudness normalization gain.
+    gain: SongGain,
+    eq: Arc<EqControl>,
     /// Deferred seek target set while paused so paused seeks return
     /// immediately without waiting for the download.
     pending_paused_seek: Cell<Option<Duration>>,
@@ -1231,7 +1248,14 @@ impl Playback {
     /// Start playing a track's audio, fetched with [`fetch`], at `volume`
     /// (0.0 to 1.0).
     pub fn start(audio: Audio, volume: f32) -> Result<Self, PlayError> {
-        Self::start_with_cancel(audio, volume, false, Arc::new(AtomicBool::new(false)))
+        Self::start_with_cancel(
+            audio,
+            volume,
+            SongGain::unity(),
+            Arc::new(EqControl::default()),
+            false,
+            Arc::new(AtomicBool::new(false)),
+        )
     }
 
     /// Start playing `audio`, aborting promptly if `cancel_reader` becomes
@@ -1239,6 +1263,8 @@ impl Playback {
     fn start_with_cancel(
         audio: Audio,
         volume: f32,
+        gain: SongGain,
+        eq: Arc<EqControl>,
         start_paused: bool,
         cancel_reader: Arc<AtomicBool>,
     ) -> Result<Self, PlayError> {
@@ -1264,7 +1290,7 @@ impl Playback {
         let output = if start_paused {
             None
         } else {
-            Some(ActiveOutput::open(&stream, None, volume)?)
+            Some(ActiveOutput::open(&stream, &gain, None, volume, &eq)?)
         };
         Ok(Self {
             output: RefCell::new(output),
@@ -1274,6 +1300,8 @@ impl Playback {
             audio,
             duration,
             volume: Cell::new(volume),
+            gain,
+            eq,
             pending_paused_seek: Cell::new(None),
         })
     }
@@ -1481,15 +1509,22 @@ impl Playback {
         let next = self.next.borrow();
         ActiveOutput::open(
             stream,
-            next.as_ref().map(|queued| &queued.stream),
+            &self.gain,
+            next.as_ref().map(|queued| (&queued.stream, &queued.gain)),
             self.volume.get(),
+            &self.eq,
         )
     }
 
     /// Get `audio`, the next song, ready to play the moment this one ends.
     /// Only a whole download in this song's format can be armed; otherwise
     /// the audio comes back and the next song starts the usual way.
-    fn arm_next(&self, video_id: String, audio: Audio) -> Result<(), (String, Audio)> {
+    fn arm_next(
+        &self,
+        video_id: String,
+        audio: Audio,
+        gain: SongGain,
+    ) -> Result<(), (String, Audio)> {
         let Some(Ok(len)) = audio.download.done_len() else {
             return Err((video_id, audio));
         };
@@ -1509,10 +1544,11 @@ impl Playback {
             return Err((video_id, audio));
         };
         if let Some(active) = self.output.borrow().as_ref() {
-            active.link.slot.lock().unwrap().next = Some(stream.consumer());
+            active.link.slot.lock().unwrap().next = Some(gain.leveled(stream.consumer()));
         }
         *self.next.borrow_mut() = Some(Queued {
             video_id,
+            gain,
             stream,
             audio,
             duration,
@@ -1570,6 +1606,8 @@ impl Playback {
             audio,
             duration: _,
             volume,
+            gain: _,
+            eq,
             pending_paused_seek: _,
         } = self;
         let queued = next.into_inner().expect("only called once advanced");
@@ -1590,10 +1628,20 @@ impl Playback {
                 audio: queued.audio,
                 duration: queued.duration,
                 volume,
+                gain: queued.gain,
+                eq,
                 pending_paused_seek: Cell::new(None),
             },
             queued.video_id,
         )
+    }
+
+    /// Look this song's and the armed song's loudness up again.
+    fn refresh_gains(&self) {
+        self.gain.refresh();
+        if let Some(queued) = self.next.borrow().as_ref() {
+            queued.gain.refresh();
+        }
     }
 
     /// Whether the track has played to the end.
@@ -1699,6 +1747,8 @@ pub struct PlayerController {
     latest_gen: Arc<AtomicU64>,
     desired_paused: Arc<AtomicBool>,
     desired_volume: Arc<AtomicU32>,
+    loudness: Arc<LoudnessControl>,
+    eq: Arc<EqControl>,
     startup_cancel: Arc<Mutex<Option<StartupCancel>>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -1716,6 +1766,10 @@ impl PlayerController {
         let worker_gen = latest_gen.clone();
         let worker_paused = desired_paused.clone();
         let worker_volume = desired_volume.clone();
+        let loudness = Arc::new(LoudnessControl::default());
+        let worker_loudness = loudness.clone();
+        let eq = Arc::new(EqControl::default());
+        let worker_eq = eq.clone();
         let worker_cancel = startup_cancel.clone();
         let worker_tx = ev_tx.clone();
         let thread = thread::Builder::new()
@@ -1726,8 +1780,12 @@ impl PlayerController {
                     worker_tx,
                     window,
                     worker_gen,
-                    worker_paused,
-                    worker_volume,
+                    Desired {
+                        paused: worker_paused,
+                        volume: worker_volume,
+                        loudness: worker_loudness,
+                        eq: worker_eq,
+                    },
                     worker_cancel,
                 );
             })
@@ -1745,6 +1803,8 @@ impl PlayerController {
             latest_gen,
             desired_paused,
             desired_volume,
+            loudness,
+            eq,
             startup_cancel,
             thread: Some(thread),
         }
@@ -1764,6 +1824,8 @@ impl PlayerController {
             latest_gen: Arc::new(AtomicU64::new(0)),
             desired_paused: Arc::new(AtomicBool::new(false)),
             desired_volume: Arc::new(AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits())),
+            loudness: Arc::new(LoudnessControl::default()),
+            eq: Arc::new(EqControl::default()),
             startup_cancel: Arc::new(Mutex::new(None)),
             thread: None,
         }
@@ -1777,6 +1839,27 @@ impl PlayerController {
     #[cfg(test)]
     pub fn push_event_for_test(&self, event: PlayerEvent) {
         let _ = self.test_events_tx.send(event);
+    }
+
+    /// Turn loudness normalization on or off, for the playing song too.
+    pub fn set_normalize(&self, enabled: bool) {
+        self.loudness.set_enabled(enabled);
+    }
+
+    /// Tell the player how loud a song is, in dB above the target level, or
+    /// that YouTube Music gave none.
+    pub fn learn_loudness(&self, video_id: &str, loudness_db: Option<f32>) {
+        self.loudness.learn(video_id, loudness_db);
+    }
+
+    /// Whether the player still remembers `video_id`'s loudness.
+    pub fn knows_loudness(&self, video_id: &str) -> bool {
+        self.loudness.knows(video_id)
+    }
+
+    /// Apply the equalizer to the playing song and every later one.
+    pub fn set_equalizer(&self, settings: &EqSettings) {
+        self.eq.set(settings);
     }
 
     pub fn play(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
@@ -1918,15 +2001,32 @@ impl Drop for PlayerController {
     }
 }
 
+/// How the UI wants playback to be, read by the player thread whenever it
+/// starts or resumes output.
+struct Desired {
+    paused: Arc<AtomicBool>,
+    volume: Arc<AtomicU32>,
+    eq: Arc<EqControl>,
+    loudness: Arc<LoudnessControl>,
+}
+
 fn player_worker(
     cmd_rx: mpsc::Receiver<PlayerCommand>,
     ev_tx: mpsc::Sender<PlayerEvent>,
     window: egui::Context,
     latest_gen: Arc<AtomicU64>,
-    desired_paused: Arc<AtomicBool>,
-    desired_volume: Arc<AtomicU32>,
+    desired: Desired,
     startup_cancel: Arc<Mutex<Option<StartupCancel>>>,
 ) {
+    let Desired {
+        paused: desired_paused,
+        volume: desired_volume,
+        eq,
+        loudness,
+    } = desired;
+    // The playing song's gain follows when the app learns its loudness or
+    // turns normalization on or off.
+    let mut loudness_seen = loudness.version();
     let send = |event: PlayerEvent| {
         let _ = ev_tx.send(event);
         window.request_repaint();
@@ -2368,8 +2468,14 @@ fn player_worker(
                     }
                     let start_paused = desired_paused.load(Ordering::Acquire);
                     let start_volume = f32::from_bits(desired_volume.load(Ordering::Acquire));
-                    let started =
-                        Playback::start_with_cancel(audio, start_volume, start_paused, cancel_flag);
+                    let started = Playback::start_with_cancel(
+                        audio,
+                        start_volume,
+                        SongGain::new(loudness.clone(), video_id),
+                        eq.clone(),
+                        start_paused,
+                        cancel_flag,
+                    );
                     startup_cancel.lock().unwrap().take();
 
                     if generation != latest_gen.load(Ordering::Acquire) {
@@ -2422,6 +2528,13 @@ fn player_worker(
             }
         }
 
+        if loudness.version() != loudness_seen {
+            loudness_seen = loudness.version();
+            if let Some((_, pb)) = &current {
+                pb.refresh_gains();
+            }
+        }
+
         if pending_seek.is_none()
             && let Some((generation, pb)) = &current
         {
@@ -2455,7 +2568,8 @@ fn player_worker(
                 {
                     if audio.is_done() {
                         arm_tried = true;
-                        if let Err(back) = pb.arm_next(id, audio) {
+                        let gain = SongGain::new(loudness.clone(), id.clone());
+                        if let Err(back) = pb.arm_next(id, audio, gain) {
                             prefetched = Some(back);
                         }
                     } else {
@@ -2926,9 +3040,10 @@ mod tests {
 
     fn chain(current: &PcmStream, next: Option<&PcmStream>) -> (Chain, Arc<ChainLink>) {
         let link = Arc::new(ChainLink::default());
-        link.slot.lock().unwrap().next = next.map(PcmStream::consumer);
+        let unity = SongGain::unity();
+        link.slot.lock().unwrap().next = next.map(|next| unity.leveled(next.consumer()));
         let chain = Chain {
-            current: current.consumer(),
+            current: unity.leveled(current.consumer()),
             link: link.clone(),
             silence_remaining: 0,
         };

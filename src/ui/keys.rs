@@ -385,10 +385,9 @@ fn process_events_tagged(
     let mut editing_text = focus.editing_text;
     let mut widget_focused = focus.widget_focused;
     let mut focus_changed = false;
-    let mut drop_slash_text = 0usize;
-    let mut drop_space_text = 0usize;
-    let mut drop_m_text = 0usize;
-    let mut drop_l_text = 0usize;
+    // The characters plain-key shortcuts also typed, dropped so they never
+    // reach a search field the same shortcut (or a later one) focuses.
+    let mut drop_text: Vec<&'static str> = Vec::new();
     let mut nav = NavShadow::new(page, back, forward);
     let mut all_actions = Vec::new();
     let mut last_focused_text_pos: Option<usize> = None;
@@ -398,17 +397,12 @@ fn process_events_tagged(
     for (idx, event) in events.into_iter().enumerate() {
         let is_mirrored = idx >= mirrored_start;
         match &event {
-            Event::Text(text) if drop_slash_text > 0 && text == "/" => {
-                drop_slash_text -= 1;
-            }
-            Event::Text(text) if drop_space_text > 0 && text == " " => {
-                drop_space_text -= 1;
-            }
-            Event::Text(text) if drop_m_text > 0 && text.eq_ignore_ascii_case("m") => {
-                drop_m_text -= 1;
-            }
-            Event::Text(text) if drop_l_text > 0 && text.eq_ignore_ascii_case("l") => {
-                drop_l_text -= 1;
+            Event::Text(text)
+                if let Some(at) = drop_text
+                    .iter()
+                    .position(|typed| text.eq_ignore_ascii_case(typed)) =>
+            {
+                drop_text.remove(at);
             }
             Event::Key {
                 key,
@@ -424,7 +418,7 @@ fn process_events_tagged(
                     && *key == Key::Space
                     && matches_exact(*modifiers, Modifiers::NONE)
                 {
-                    drop_space_text += 1;
+                    drop_text.push(" ");
                     continue;
                 }
                 // Mirrored post-click events are held for the draw pass first
@@ -434,14 +428,8 @@ fn process_events_tagged(
                 } else if let Some(action) =
                     match_key(*key, *modifiers, editing_text, widget_focused)
                 {
-                    if matches_exact(*modifiers, Modifiers::NONE) {
-                        match *key {
-                            Key::Slash => drop_slash_text += 1,
-                            Key::Space => drop_space_text += 1,
-                            Key::M => drop_m_text += 1,
-                            Key::L => drop_l_text += 1,
-                            _ => {}
-                        }
+                    if let Some(typed) = typed_text(*key, *modifiers) {
+                        drop_text.push(typed);
                     }
                     // Ignore key auto-repeat for toggles so holding Space or M
                     // produces a single toggle while still consuming the event.
@@ -453,6 +441,9 @@ fn process_events_tagged(
                                 | Action::ToggleLyrics
                                 | Action::ToggleQueue
                                 | Action::ToggleMiniPlayer
+                                | Action::ToggleShuffle
+                                | Action::CycleRepeat
+                                | Action::ToggleLike
                         );
                     if !suppress_repeat {
                         apply_to_shadow(
@@ -722,12 +713,22 @@ fn match_key(
         return None;
     }
 
+    // `+` is Shift+= on many layouts and `=` is Shift+0 on others, so the
+    // like key works with or without Shift.
+    if matches!(key, Key::Plus | Key::Equals) && plain_or_shifted(modifiers) {
+        return Some(Action::ToggleLike);
+    }
     if matches_exact(modifiers, Modifiers::NONE) {
         return match key {
             Key::Slash => Some(Action::Open(Page::Search)),
             Key::M => Some(Action::ToggleMute),
             Key::L => Some(Action::ToggleLyrics),
+            Key::S => Some(Action::ToggleShuffle),
+            Key::R => Some(Action::CycleRepeat),
+            // A focused button, slider or menu uses Space and the arrows.
             Key::Space if !widget_focused => Some(Action::TogglePause),
+            Key::ArrowLeft if !widget_focused => Some(seek_by(false)),
+            Key::ArrowRight if !widget_focused => Some(seek_by(true)),
             _ => None,
         };
     }
@@ -740,6 +741,62 @@ fn match_key(
     }
     None
 }
+
+/// How far the arrow keys seek.
+const SEEK_STEP: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn seek_by(forward: bool) -> Action {
+    Action::SeekBy {
+        by: SEEK_STEP,
+        forward,
+    }
+}
+
+/// The character a plain-key shortcut also types, if any.
+fn typed_text(key: Key, modifiers: Modifiers) -> Option<&'static str> {
+    match key {
+        Key::Plus if plain_or_shifted(modifiers) => return Some("+"),
+        Key::Equals if plain_or_shifted(modifiers) => return Some("="),
+        _ => {}
+    }
+    if !matches_exact(modifiers, Modifiers::NONE) {
+        return None;
+    }
+    Some(match key {
+        Key::Slash => "/",
+        Key::Space => " ",
+        Key::M => "m",
+        Key::L => "l",
+        Key::S => "s",
+        Key::R => "r",
+        _ => return None,
+    })
+}
+
+fn plain_or_shifted(modifiers: Modifiers) -> bool {
+    matches_exact(modifiers, Modifiers::NONE) || matches_exact(modifiers, Modifiers::SHIFT)
+}
+
+/// Every shortcut, for the list in Settings: the keys (with `{mod}` for Cmd
+/// or Ctrl) and what they do.
+pub const SHORTCUTS: &[(&str, &str)] = &[
+    ("Space *", "Play or pause"),
+    ("← / → *", "Back or forward 5 seconds"),
+    ("{mod}+← / {mod}+→", "Previous or next song"),
+    ("{mod}+↑ / {mod}+↓", "Volume up or down"),
+    ("M", "Mute or unmute"),
+    ("S", "Shuffle on or off"),
+    ("R", "Repeat: off, all, one"),
+    ("= or +", "Like or unlike the playing song"),
+    ("L", "Lyrics"),
+    ("/, {mod}+F or {mod}+K", "Search"),
+    ("{mod}+1, 2 or 3", "Home, Search or Library"),
+    ("{mod}+4", "Queue"),
+    ("{mod}+[ / {mod}+], Alt+← / Alt+→", "Back or forward a page"),
+    ("{mod}+Shift+M", "Mini player"),
+    ("{mod}+Plus or =, Minus or 0", "Zoom in, out or reset"),
+    ("{mod}+W or {mod}+Q", "Close the window"),
+];
 
 /// Exact modifier match that also rejects macOS `Cmd+Ctrl+<key>` (such as
 /// `Cmd+Ctrl+F` for native fullscreen) when matching `Modifiers::COMMAND`.
@@ -797,5 +854,80 @@ mod tests {
             actions.pre[..],
             [Action::ToggleMiniPlayer, Action::ToggleMute]
         ));
+    }
+
+    fn press(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn actions_for(events: Vec<Event>, editing_text: bool, widget_focused: bool) -> Vec<Action> {
+        let focus = KeyFocus {
+            editing_text,
+            widget_focused,
+        };
+        let (_, actions) = process_events(events, &Page::Home, &[], &[], focus, 0);
+        actions.pre.into_iter().chain(actions.post).collect()
+    }
+
+    #[test]
+    fn single_keys_control_the_player_when_nothing_is_being_typed() {
+        let cases = [
+            (Key::S, Modifiers::NONE, Action::ToggleShuffle),
+            (Key::R, Modifiers::NONE, Action::CycleRepeat),
+            (Key::Equals, Modifiers::NONE, Action::ToggleLike),
+            (Key::Plus, Modifiers::SHIFT, Action::ToggleLike),
+            (Key::Plus, Modifiers::NONE, Action::ToggleLike),
+            (Key::Equals, Modifiers::SHIFT, Action::ToggleLike),
+            (Key::ArrowLeft, Modifiers::NONE, seek_by(false)),
+            (Key::ArrowRight, Modifiers::NONE, seek_by(true)),
+        ];
+        for (key, modifiers, action) in cases {
+            assert_eq!(
+                actions_for(vec![press(key, modifiers)], false, false),
+                [action],
+                "{key:?}"
+            );
+            // Typing in a field, the same keys are text.
+            assert!(actions_for(vec![press(key, modifiers)], true, true).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_focused_control_keeps_the_arrows() {
+        for key in [Key::ArrowLeft, Key::ArrowRight] {
+            assert!(actions_for(vec![press(key, Modifiers::NONE)], false, true).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_shortcut_does_not_also_type_its_letter() {
+        let focus = KeyFocus {
+            editing_text: false,
+            widget_focused: false,
+        };
+        let events = vec![
+            press(Key::S, Modifiers::NONE),
+            Event::Text("s".into()),
+            press(Key::Plus, Modifiers::SHIFT),
+            Event::Text("+".into()),
+            press(Key::Equals, Modifiers::SHIFT),
+            Event::Text("=".into()),
+            Event::Text("q".into()),
+        ];
+        let (retained, _) = process_events(events, &Page::Home, &[], &[], focus, 0);
+        let typed: Vec<_> = retained
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(typed, ["q"]);
     }
 }

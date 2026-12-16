@@ -10,6 +10,7 @@ use crate::art_color::ArtTint;
 use crate::backend::{
     Backend, Detail, DetailKind, Event, Kind, PremiumStatus, SetupUpdate, SignOutOutcome,
 };
+use crate::equalizer::EqSettings;
 use crate::media_keys::{Command, MediaKeys, Snapshot, State as MediaState};
 use crate::player::{PlayerController, PlayerEvent};
 use crate::settings::{RadioMode, RepeatMode, Settings, UpdateChannel};
@@ -56,6 +57,8 @@ enum Setup {
 /// Music lists the change within seconds; after this, its pages are trusted
 /// again, so a change made in another app shows.
 const PLAYLIST_EDIT_LIFETIME: Duration = Duration::from_secs(120);
+/// How long after a failed loudness ask the song is asked about again.
+const LOUDNESS_RETRY: Duration = Duration::from_secs(60);
 
 /// A song added to or removed from a playlist this sign-in, as its pages
 /// should show it.
@@ -182,6 +185,15 @@ pub struct App {
     autoplay: bool,
     /// Whether pages and the player bar take the playing cover's color.
     color_from_art: bool,
+    /// Whether loud songs are turned down to a common level.
+    normalize_volume: bool,
+    /// Songs whose loudness is being asked for. Answers live in the
+    /// player, which remembers them.
+    loudness_asking: HashSet<String>,
+    /// Songs whose loudness could not be asked for, and when, so a failure
+    /// is tried again later but not on every frame.
+    loudness_failed: HashMap<String, Instant>,
+    equalizer: EqSettings,
     /// How Autoplay and Start radio pick follow-up songs.
     radio_mode: RadioMode,
     /// The radio request Autoplay started, cancelled if Autoplay is turned off.
@@ -299,11 +311,15 @@ impl App {
             update_channel: self.update_channel,
             zoom: self.zoom,
             color_from_art: self.color_from_art,
+            normalize_volume: self.normalize_volume,
+            equalizer: self.equalizer,
         }
     }
 
     fn with_settings(backend: Backend, player: PlayerController, settings: Settings) -> Self {
         let theme = settings.theme;
+        player.set_normalize(settings.normalize_volume);
+        player.set_equalizer(&settings.equalizer);
         Self {
             page: Page::default(),
             back: Vec::new(),
@@ -316,6 +332,10 @@ impl App {
             measured_zoom: 1.0,
             autoplay: settings.autoplay,
             color_from_art: settings.color_from_art,
+            normalize_volume: settings.normalize_volume,
+            loudness_asking: HashSet::new(),
+            loudness_failed: HashMap::new(),
+            equalizer: settings.equalizer,
             radio_mode: settings.radio_mode,
             autoplay_request: None,
             radio_declined: None,
@@ -1281,6 +1301,23 @@ impl App {
                     }
                 }
             }
+            Action::SeekBy { by, forward } => {
+                let to = if forward {
+                    self.playback.position + by
+                } else {
+                    self.playback.position.saturating_sub(by)
+                };
+                self.apply(Action::Seek(to));
+            }
+            Action::ToggleLike => {
+                if let Some(heart) = Self::heart(&self.playback, &self.auth, &self.likes) {
+                    let like = Action::SetLike {
+                        video_id: heart.video_id.to_string(),
+                        liked: !heart.liked,
+                    };
+                    self.apply(like);
+                }
+            }
             Action::SetLike { video_id, liked } => {
                 self.sync_like();
                 if !self.auth.is_signed_in() {
@@ -1369,10 +1406,25 @@ impl App {
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
             }
+            Action::ToggleNormalizeVolume => {
+                self.normalize_volume = !self.normalize_volume;
+                self.player.set_normalize(self.normalize_volume);
+                self.volume_dirty = false;
+                self.backend.save_settings(self.current_settings());
+            }
             Action::ToggleColorFromArt => {
                 self.color_from_art = !self.color_from_art;
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
+            }
+            Action::SetEqualizer(equalizer) => {
+                let equalizer = equalizer.clamped();
+                if equalizer != self.equalizer {
+                    self.equalizer = equalizer;
+                    self.player.set_equalizer(&equalizer);
+                    self.volume_dirty = false;
+                    self.backend.save_settings(self.current_settings());
+                }
             }
             Action::ToggleShuffle => {
                 self.playback.set_shuffle(!self.playback.shuffle);
@@ -1820,6 +1872,21 @@ impl App {
                                 self.failed_save.push(track);
                             }
                         }
+                    }
+                }
+            }
+            Event::LoudnessLoaded { video_id, result } => {
+                self.loudness_asking.remove(&video_id);
+                match result {
+                    Ok(db) => {
+                        self.loudness_failed.remove(&video_id);
+                        self.player.learn_loudness(&video_id, db);
+                    }
+                    Err(_) => {
+                        if self.loudness_failed.len() >= 1024 {
+                            self.loudness_failed.clear();
+                        }
+                        self.loudness_failed.insert(video_id, Instant::now());
                     }
                 }
             }
@@ -2561,6 +2628,8 @@ impl App {
                             theme: self.theme,
                             autoplay: self.autoplay,
                             color_from_art: self.color_from_art,
+                            normalize_volume: self.normalize_volume,
+                            equalizer: self.equalizer,
                             shuffle: self.playback.shuffle,
                             radio_mode: self.radio_mode,
                             update_channel: self.update_channel,
@@ -2750,6 +2819,7 @@ impl App {
         }
         self.primary_was_down = ui.ctx().input(|input| input.pointer.primary_down());
         self.sync_lyrics();
+        self.sync_loudness();
         self.sync_like();
         self.publish_now_playing();
     }
@@ -3057,6 +3127,41 @@ impl App {
             .load_for_you(self.auth.attempt, self.home.for_you_request);
     }
 
+    /// Asks how loud the playing and the next song are, so the player knows
+    /// before they start: once each while the player remembers the answer,
+    /// and again a while after a failed ask.
+    fn sync_loudness(&mut self) {
+        self.sync_loudness_at(Instant::now());
+    }
+
+    fn sync_loudness_at(&mut self, now: Instant) {
+        if !self.normalize_volume {
+            return;
+        }
+        let next = self
+            .playback
+            .follow_index()
+            .and_then(|i| self.playback.queue.get(i));
+        let wanted = [
+            self.playback.current_id(),
+            next.map(|item| item.track.id.as_str()),
+        ];
+        for video_id in wanted.into_iter().flatten() {
+            let failed_lately = self
+                .loudness_failed
+                .get(video_id)
+                .is_some_and(|at| now.saturating_duration_since(*at) < LOUDNESS_RETRY);
+            if self.loudness_asking.contains(video_id)
+                || failed_lately
+                || self.player.knows_loudness(video_id)
+            {
+                continue;
+            }
+            self.loudness_asking.insert(video_id.to_owned());
+            self.backend.load_loudness(video_id.to_owned());
+        }
+    }
+
     fn sync_lyrics(&mut self) {
         if let Some((video_id, request)) = self.lyrics.wanted(self.playback.current_id()) {
             self.backend.load_lyrics(video_id, request);
@@ -3102,14 +3207,7 @@ impl App {
                 self.apply(Action::Seek(to));
             }
             Command::SetPosition(_) => {}
-            Command::SeekBy(by, forward) => {
-                let to = if forward {
-                    self.playback.position + by
-                } else {
-                    self.playback.position.saturating_sub(by)
-                };
-                self.apply(Action::Seek(to));
-            }
+            Command::SeekBy(by, forward) => self.apply(Action::SeekBy { by, forward }),
             // A new generation, so the stopped track's last events (its end
             // arriving just now) cannot start the next one.
             Command::Stop if self.playback.current().is_some() => self.stop_playback(),
@@ -5068,6 +5166,7 @@ mod tests {
                     .find(|(_, node)| {
                         if label == "Theme menu" {
                             node.role() == egui::accesskit::Role::ComboBox
+                                && node.label() == Some("Theme")
                         } else {
                             node.label() == Some(label)
                         }
@@ -5157,7 +5256,9 @@ mod tests {
             let (id, node) = tree
                 .nodes
                 .iter()
-                .find(|(_, n)| n.role() == egui::accesskit::Role::ComboBox)
+                .find(|(_, n)| {
+                    n.role() == egui::accesskit::Role::ComboBox && n.label() == Some("Theme")
+                })
                 .expect("theme menu shown");
             (
                 *id,
@@ -5249,7 +5350,9 @@ mod tests {
         let (menu, _) = tree
             .nodes
             .iter()
-            .find(|(_, n)| n.role() == egui::accesskit::Role::ComboBox)
+            .find(|(_, n)| {
+                n.role() == egui::accesskit::Role::ComboBox && n.label() == Some("Theme")
+            })
             .map(|(id, n)| (*id, n.clone()))
             .expect("theme menu shown on Settings");
         assert_eq!(
@@ -8355,6 +8458,8 @@ mod tests {
             update_channel: UpdateChannel::Stable,
             zoom: 1.0,
             color_from_art: false,
+            normalize_volume: true,
+            equalizer: EqSettings::default(),
         };
         let mut app = App::with_settings(
             Backend::offline_with_settings_path("offline", settings_path.clone()),
@@ -9999,6 +10104,74 @@ mod tests {
     }
 
     #[test]
+    fn loudness_is_asked_once_per_song_while_normalizing() {
+        let mut app = App::new(Backend::offline("offline"));
+        assert!(app.normalize_volume, "on by default");
+        let song = |id: &str| crate::backend::PlayTrack {
+            id: id.into(),
+            title: "Song".into(),
+            subtitle: "Artist".into(),
+            artists: vec![],
+            album: None,
+            duration_secs: Some(200),
+            artwork: None,
+        };
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        app.apply(Action::PlayQueue {
+            tracks: vec![song("a"), song("b"), song("c")],
+            start_index: 0,
+            from: None,
+        });
+        let asking = |app: &App| {
+            let mut ids: Vec<_> = app.loudness_asking.iter().cloned().collect();
+            ids.sort();
+            ids
+        };
+        let answer = |app: &mut App, id: &str, result| {
+            app.handle(Event::LoudnessLoaded {
+                video_id: id.into(),
+                result,
+            });
+        };
+        let start = Instant::now();
+        app.sync_loudness_at(start);
+        assert_eq!(asking(&app), ["a", "b"], "the playing song and the next");
+        answer(&mut app, "a", Ok(Some(6.0)));
+        answer(&mut app, "b", Ok(None));
+        app.sync_loudness_at(start);
+        assert!(
+            asking(&app).is_empty(),
+            "answered songs are not asked again"
+        );
+
+        // Forgotten by the player (it keeps only so many): asked again.
+        app.player = PlayerController::noop(1.0);
+        app.sync_loudness_at(start);
+        assert_eq!(asking(&app), ["a", "b"]);
+
+        // A failed ask waits a while, then is tried again.
+        answer(&mut app, "a", Err("offline".into()));
+        answer(&mut app, "b", Ok(None));
+        app.sync_loudness_at(start + Duration::from_secs(1));
+        assert!(asking(&app).is_empty(), "not on every frame");
+        app.sync_loudness_at(start + LOUDNESS_RETRY + Duration::from_secs(1));
+        assert_eq!(asking(&app), ["a"], "tried again later");
+        answer(&mut app, "a", Ok(Some(6.0)));
+
+        app.apply(Action::ToggleNormalizeVolume);
+        assert!(!app.current_settings().normalize_volume, "saved off");
+        app.apply(Action::NextTrack);
+        app.sync_loudness_at(start);
+        assert!(asking(&app).is_empty(), "off asks nothing");
+        app.apply(Action::ToggleNormalizeVolume);
+        app.sync_loudness_at(start);
+        assert_eq!(asking(&app), ["c"], "back on, the next is asked");
+    }
+
+    #[test]
     fn color_from_art_is_saved_and_restored() {
         let settings = Settings::default();
         let mut app = App::with_settings(
@@ -10104,6 +10277,31 @@ mod tests {
         });
         assert_eq!(*app.player.test_stops.lock().unwrap(), [generation]);
         assert_eq!(app.playback.status, PlayStatus::Stopped);
+    }
+
+    #[test]
+    fn the_equalizer_is_saved_and_restored() {
+        let settings = Settings::default();
+        let mut app = App::with_settings(
+            Backend::offline("offline"),
+            PlayerController::noop(settings.effective_volume()),
+            settings,
+        );
+        assert!(!app.equalizer.enabled, "off by default");
+        let bass = EqSettings {
+            enabled: true,
+            gains: crate::equalizer::Preset::BassBoost.gains(),
+        };
+        app.apply(Action::SetEqualizer(bass));
+        let saved = app.current_settings();
+        assert_eq!(saved.equalizer, bass);
+
+        let reopened = App::with_settings(
+            Backend::offline("offline"),
+            PlayerController::noop(saved.effective_volume()),
+            saved,
+        );
+        assert_eq!(reopened.equalizer, bass);
     }
 
     #[test]
@@ -10471,6 +10669,64 @@ mod tests {
             egui::WindowLevel::Normal
         )));
         assert_eq!(app.page, Page::Search);
+    }
+
+    #[test]
+    fn keys_seek_from_where_the_song_is_and_like_the_playing_song() {
+        let mut app = App::new(Backend::offline("offline"));
+        let song = crate::backend::PlayTrack {
+            id: "v1".into(),
+            title: "Song".into(),
+            subtitle: "Artist".into(),
+            artists: vec![],
+            album: None,
+            duration_secs: Some(200),
+            artwork: None,
+        };
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        app.apply(Action::PlayQueue {
+            tracks: vec![song],
+            start_index: 0,
+            from: None,
+        });
+        app.playback.status = PlayStatus::Playing;
+        app.playback.position = Duration::from_secs(30);
+        let step = Duration::from_secs(5);
+        app.apply(Action::SeekBy {
+            by: step,
+            forward: true,
+        });
+        assert_eq!(app.playback.position, Duration::from_secs(35));
+        app.apply(Action::SeekBy {
+            by: Duration::from_secs(60),
+            forward: false,
+        });
+        assert_eq!(
+            app.playback.position,
+            Duration::ZERO,
+            "not before the start"
+        );
+        app.playback.position = Duration::from_secs(198);
+        app.apply(Action::SeekBy {
+            by: step,
+            forward: true,
+        });
+        assert_eq!(
+            app.playback.position,
+            Duration::from_secs(200),
+            "not past the end"
+        );
+
+        app.apply(Action::ToggleLike);
+        assert!(app.likes.liked("v1"), "liked at once");
+
+        // Signed out there is no heart, so the like key does nothing.
+        app.auth.status = AuthStatus::SignedOut;
+        app.apply(Action::ToggleLike);
+        assert!(app.likes.liked("v1"), "no unlike either");
     }
 
     #[test]
@@ -11217,7 +11473,7 @@ mod tests {
         let frame = |events| egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(760.0, 900.0),
+                egui::vec2(760.0, 1400.0),
             )),
             events,
             ..Default::default()
@@ -11235,6 +11491,8 @@ mod tests {
                         theme: ThemeMode::Dark,
                         autoplay: true,
                         color_from_art: false,
+                        normalize_volume: true,
+                        equalizer: EqSettings::default(),
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,
@@ -11410,6 +11668,8 @@ mod tests {
                         theme: ThemeMode::Dark,
                         autoplay: true,
                         color_from_art: false,
+                        normalize_volume: true,
+                        equalizer: EqSettings::default(),
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,

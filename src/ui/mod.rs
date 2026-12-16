@@ -221,6 +221,8 @@ pub enum Action {
     PrevTrack,
     /// Seek the active track to `Duration`.
     Seek(Duration),
+    /// Seek the active track `by` forward or back from where it is.
+    SeekBy { by: Duration, forward: bool },
     /// Set output volume (`0.0..=1.0`); persist to disk when `commit` is true.
     SetVolume { volume: f32, commit: bool },
     /// Nudge output volume by a signed delta (e.g. `+0.05` / `-0.05`) and persist.
@@ -238,6 +240,8 @@ pub enum Action {
     /// Like the song (`liked`), or remove the like. Carries what the user
     /// asked for, not a flip, so it means the same whatever lands meanwhile.
     SetLike { video_id: String, liked: bool },
+    /// Like the playing song, or remove its like, when signed in.
+    ToggleLike,
     /// Open the dialog for saving this song to the user's playlists.
     /// `return_focus` is the song row to focus again when it closes, when
     /// its menu was opened from the keyboard.
@@ -279,6 +283,10 @@ pub enum Action {
     SetZoom(f32),
     /// Turn Color from album art on or off.
     ToggleColorFromArt,
+    /// Turn loudness normalization on or off.
+    ToggleNormalizeVolume,
+    /// Turn the equalizer on or off, or change its bands.
+    SetEqualizer(crate::equalizer::EqSettings),
     /// Close the app window (Cmd/Ctrl+W or Cmd/Ctrl+Q).
     CloseWindow,
     /// Fetch and decode a visible cover thumbnail off the UI thread.
