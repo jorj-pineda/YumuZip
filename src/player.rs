@@ -20,13 +20,17 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// The AAC stream in an m4a container, or the Opus stream in WebM when a
 /// track has no AAC (src/opus.rs). AAC first: rodio decodes it as the m4a
 /// arrives, and it is what every track was tested with.
 const AUDIO_FORMAT: &str = "140/251";
+
+/// How long a song that took over the output plays on before the app asks
+/// for it; past this the app chose something else, and it stops.
+const HANDOFF_WAIT: Duration = Duration::from_secs(3);
 
 /// A track's decoder: rodio's for AAC, ours for Opus.
 enum Track {
@@ -1070,6 +1074,85 @@ impl Drop for BufferedSource {
     }
 }
 
+/// The songs a [`Chain`] hands between: the one armed to play next, and the
+/// one that finished, left for the player thread to drop so the audio
+/// callback never frees memory.
+#[derive(Default)]
+struct ChainSlot {
+    next: Option<BufferedSource>,
+    spent: Option<BufferedSource>,
+}
+
+#[derive(Default)]
+struct ChainLink {
+    slot: Mutex<ChainSlot>,
+    /// Set on the audio callback when the next song took over.
+    advanced: AtomicBool,
+}
+
+/// The output's source: the playing song, then, the moment it ends, the
+/// next one if it is armed, with no gap between them. Both have the same
+/// channels and sample rate; [`Playback::arm_next`] makes sure of it.
+struct Chain {
+    current: BufferedSource,
+    link: Arc<ChainLink>,
+    /// Remaining zero samples of a silence frame played while the player
+    /// thread holds the slot.
+    silence_remaining: usize,
+}
+
+impl Iterator for Chain {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if let Some(sample) = self.current.next() {
+            return Some(sample);
+        }
+        if self.silence_remaining > 0 {
+            self.silence_remaining -= 1;
+            return Some(0.0);
+        }
+        // The song ended on a whole frame; take the next one if armed.
+        match self.link.slot.try_lock() {
+            Ok(mut slot) => {
+                if slot.spent.is_some() {
+                    // The last hand-over is not cleared yet; ending here
+                    // keeps the callback from freeing it.
+                    return None;
+                }
+                let next = slot.next.take()?;
+                slot.spent = Some(std::mem::replace(&mut self.current, next));
+                drop(slot);
+                self.link.advanced.store(true, Ordering::Release);
+                self.current.next()
+            }
+            Err(TryLockError::WouldBlock) => {
+                self.silence_remaining = usize::from(self.current.channels.get()) - 1;
+                Some(0.0)
+            }
+            Err(TryLockError::Poisoned(_)) => None,
+        }
+    }
+}
+
+impl Source for Chain {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        self.current.channels
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        self.current.sample_rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
 /// Active audio device output. Dropped while paused so the audio callback
 /// stops completely.
 struct ActiveOutput {
@@ -1078,10 +1161,11 @@ struct ActiveOutput {
     // never call `out.clear()`.
     _sink: rodio::MixerDeviceSink,
     out: rodio::Player,
+    link: Arc<ChainLink>,
 }
 
 impl ActiveOutput {
-    fn open(stream: &PcmStream, volume: f32) -> Result<Self, PlayError> {
+    fn open(stream: &PcmStream, next: Option<&PcmStream>, volume: f32) -> Result<Self, PlayError> {
         let mut sink = rodio::DeviceSinkBuilder::open_default_sink()
             .map_err(|e| PlayError::Output(e.to_string()))?;
         // Stopping is expected; do not print rodio's warning about it.
@@ -1089,9 +1173,29 @@ impl ActiveOutput {
         let out = rodio::Player::connect_new(sink.mixer());
         // Set volume before appending so the first sample plays at this level.
         out.set_volume(volume.clamp(0.0, 1.0));
-        out.append(stream.consumer());
-        Ok(Self { _sink: sink, out })
+        let link = Arc::new(ChainLink::default());
+        // Prime the mutex here so lazy pthread allocation (macOS) never
+        // happens on the audio callback.
+        link.slot.lock().unwrap().next = next.map(PcmStream::consumer);
+        out.append(Chain {
+            current: stream.consumer(),
+            link: link.clone(),
+            silence_remaining: 0,
+        });
+        Ok(Self {
+            _sink: sink,
+            out,
+            link,
+        })
     }
+}
+
+/// The song armed to follow the playing one on the same output.
+struct Queued {
+    video_id: String,
+    stream: PcmStream,
+    audio: Audio,
+    duration: Option<Duration>,
 }
 
 /// A track playing on the default output device, with its controls.
@@ -1099,6 +1203,7 @@ pub struct Playback {
     // Declared in teardown order: stop the audio callback first, then stop
     // the decode worker, then kill yt-dlp.
     output: RefCell<Option<ActiveOutput>>,
+    next: RefCell<Option<Queued>>,
     stream: RefCell<PcmStream>,
     audio: Audio,
     duration: Option<Duration>,
@@ -1145,10 +1250,11 @@ impl Playback {
         let output = if start_paused {
             None
         } else {
-            Some(ActiveOutput::open(&stream, volume)?)
+            Some(ActiveOutput::open(&stream, None, volume)?)
         };
         Ok(Self {
             output: RefCell::new(output),
+            next: RefCell::new(None),
             stream: RefCell::new(stream),
             audio,
             duration,
@@ -1210,7 +1316,7 @@ impl Playback {
                     Duration::ZERO,
                     Some((cancel.clone(), self.audio.download.clone())),
                 )?;
-                let next_output = ActiveOutput::open(&new_stream, self.volume.get())?;
+                let next_output = self.open_output(&new_stream)?;
                 *self.stream.borrow_mut() = new_stream;
                 *self.output.borrow_mut() = Some(next_output);
                 self.pending_paused_seek.set(None);
@@ -1228,7 +1334,7 @@ impl Playback {
                 return Ok(false);
             }
             let new_stream = self.build_seeked_stream(target, len)?;
-            let next_output = ActiveOutput::open(&new_stream, self.volume.get())?;
+            let next_output = self.open_output(&new_stream)?;
             *self.stream.borrow_mut() = new_stream;
             *self.output.borrow_mut() = Some(next_output);
             self.pending_paused_seek.set(None);
@@ -1238,7 +1344,7 @@ impl Playback {
             return Ok(false);
         }
         let stream = self.stream.borrow();
-        let next_output = ActiveOutput::open(&stream, self.volume.get())?;
+        let next_output = self.open_output(&stream)?;
         *self.output.borrow_mut() = Some(next_output);
         Ok(true)
     }
@@ -1316,7 +1422,7 @@ impl Playback {
         if output.is_some() {
             // Open the replacement output before dropping the old stream,
             // avoiding `Player::clear()` which can hang on device loss.
-            let next_output = ActiveOutput::open(&new_stream, self.volume.get())?;
+            let next_output = self.open_output(&new_stream)?;
             *output = Some(next_output);
         }
         // Replacing `self.stream` drops the previous `PcmStream`, stopping its
@@ -1324,6 +1430,108 @@ impl Playback {
         *self.stream.borrow_mut() = new_stream;
         self.pending_paused_seek.set(None);
         Ok(())
+    }
+
+    /// An output for `stream`, with the armed next song behind it.
+    fn open_output(&self, stream: &PcmStream) -> Result<ActiveOutput, PlayError> {
+        let next = self.next.borrow();
+        ActiveOutput::open(
+            stream,
+            next.as_ref().map(|queued| &queued.stream),
+            self.volume.get(),
+        )
+    }
+
+    /// Get `audio`, the next song, ready to play the moment this one ends.
+    /// Only a whole download in this song's format can be armed; otherwise
+    /// the audio comes back and the next song starts the usual way.
+    fn arm_next(&self, video_id: String, audio: Audio) -> Result<(), (String, Audio)> {
+        let Some(Ok(len)) = audio.download.done_len() else {
+            return Err((video_id, audio));
+        };
+        let Ok(decoder) = Track::open(audio.download.reader(), Some(len)) else {
+            return Err((video_id, audio));
+        };
+        let same_format = {
+            let stream = self.stream.borrow();
+            decoder.channels() == stream.channels && decoder.sample_rate() == stream.sample_rate
+        };
+        if !same_format {
+            return Err((video_id, audio));
+        }
+        let duration = decoder.total_duration();
+        let capacity_frames = decoder.sample_rate().get() as usize;
+        let Ok(stream) = PcmStream::spawn(decoder, capacity_frames, Duration::ZERO, None) else {
+            return Err((video_id, audio));
+        };
+        if let Some(active) = self.output.borrow().as_ref() {
+            active.link.slot.lock().unwrap().next = Some(stream.consumer());
+        }
+        *self.next.borrow_mut() = Some(Queued {
+            video_id,
+            stream,
+            audio,
+            duration,
+        });
+        Ok(())
+    }
+
+    /// Take back the armed next song, unless it has already started.
+    fn disarm(&self) -> Option<(String, Audio)> {
+        if let Some(active) = self.output.borrow().as_ref() {
+            let mut slot = active.link.slot.lock().unwrap();
+            if slot.next.take().is_none() && self.next.borrow().is_some() {
+                // It is playing; the player thread hands over to it.
+                return None;
+            }
+        }
+        let queued = self.next.borrow_mut().take()?;
+        Some((queued.video_id, queued.audio))
+    }
+
+    /// Whether the armed song has taken over the output.
+    fn advanced(&self) -> bool {
+        self.next.borrow().is_some()
+            && self
+                .output
+                .borrow()
+                .as_ref()
+                .is_some_and(|active| active.link.advanced.load(Ordering::Acquire))
+    }
+
+    /// The playback of the armed song that took over (see
+    /// [`Self::advanced`]), on the same output, and its video id.
+    fn into_next(self) -> (Self, String) {
+        let Self {
+            output,
+            next,
+            stream,
+            audio,
+            duration: _,
+            volume,
+            pending_paused_seek: _,
+        } = self;
+        let queued = next.into_inner().expect("only called once advanced");
+        if let Some(active) = output.borrow().as_ref() {
+            active.link.advanced.store(false, Ordering::Release);
+            // The finished song's reader is dropped here, off the callback.
+            active.link.slot.lock().unwrap().spent.take();
+        }
+        // The finished song's decoder and download go with it.
+        drop(stream);
+        drop(audio);
+        (
+            Self {
+                output,
+                next: RefCell::new(None),
+                stream: RefCell::new(queued.stream),
+                audio: queued.audio,
+                duration: queued.duration,
+                volume,
+                pending_paused_seek: Cell::new(None),
+            },
+            queued.video_id,
+        )
     }
 
     /// Whether the track has played to the end.
@@ -1673,6 +1881,11 @@ fn player_worker(
     let mut next_id: Option<String> = None;
     let mut prefetched: Option<(String, Audio)> = None;
     let mut prefetch_tried = false;
+    // Whether the prefetched next song was tried for arming on the output.
+    let mut arm_tried = false;
+    // The armed song that took over the output, and when, until the app
+    // asks to play it (it said it comes next, so it will).
+    let mut handed_off: Option<(String, Instant)> = None;
 
     loop {
         let cmd = if pending_seek.is_some() {
@@ -1697,6 +1910,24 @@ fn player_worker(
             }
         };
 
+        // Before any command, so it applies to the song now playing: when
+        // the armed song took over, the finished one ended.
+        if current.as_ref().is_some_and(|(_, pb)| pb.advanced())
+            && let Some((generation, pb)) = current.take()
+        {
+            let (pb, video_id) = pb.into_next();
+            current = Some((generation, pb));
+            handed_off = Some((video_id, Instant::now()));
+            next_id = None;
+            prefetched = None;
+            prefetch_tried = false;
+            arm_tried = false;
+            send(PlayerEvent::TrackEnded {
+                generation,
+                error: None,
+            });
+        }
+
         if let Some(cmd) = cmd {
             match cmd {
                 PlayerCommand::Shutdown => break,
@@ -1707,6 +1938,8 @@ fn player_worker(
                         next_id = None;
                         prefetched = None;
                         prefetch_tried = false;
+                        arm_tried = false;
+                        handed_off = None;
                     }
                 }
                 PlayerCommand::Pause { generation } => {
@@ -1820,9 +2053,12 @@ fn player_worker(
                     seek_id,
                     to,
                 } => {
+                    // A seek meant for the song that just ended is not one
+                    // for the song that took over from it.
                     if let Some((cur_gen, pb)) = &current
                         && *cur_gen == generation
                         && generation == latest_gen.load(Ordering::Acquire)
+                        && handed_off.is_none()
                     {
                         if pb.is_paused() && pending_seek.is_none() {
                             pb.set_paused_seek(to);
@@ -1883,10 +2119,18 @@ fn player_worker(
                     if generation == latest_gen.load(Ordering::Acquire) && next_id != next_video_id
                     {
                         next_id = next_video_id;
+                        // A song armed to follow that no longer does is taken
+                        // back, and kept if it is still wanted.
+                        if let Some((_, pb)) = &current
+                            && let Some(armed) = pb.disarm()
+                        {
+                            prefetched = Some(armed);
+                        }
                         if prefetched.as_ref().map(|(id, _)| id) != next_id.as_ref() {
                             prefetched = None;
                         }
                         prefetch_tried = false;
+                        arm_tried = false;
                     }
                 }
                 PlayerCommand::Play {
@@ -1897,11 +2141,48 @@ fn player_worker(
                     if generation != latest_gen.load(Ordering::Acquire) {
                         continue;
                     }
+                    // The song that already took over the output: carry on
+                    // with it under the new generation.
+                    if handed_off.take().is_some_and(|(id, _)| id == video_id)
+                        && let Some((_, pb)) = current.take()
+                    {
+                        pending_seek = None;
+                        next_id = next_video_id;
+                        prefetch_tried = false;
+                        arm_tried = false;
+                        pb.set_volume(f32::from_bits(desired_volume.load(Ordering::Acquire)));
+                        if desired_paused.load(Ordering::Acquire) {
+                            pb.pause();
+                        } else if pb.is_paused()
+                            && let Err(e) = pb.resume()
+                        {
+                            // Paused during the hand-over, played now.
+                            send(PlayerEvent::Failed {
+                                generation,
+                                error: e.to_string(),
+                            });
+                            continue;
+                        }
+                        let duration = pb.duration();
+                        current = Some((generation, pb));
+                        send(PlayerEvent::Started {
+                            generation,
+                            duration,
+                        });
+                        continue;
+                    }
+                    // A song armed to follow is already downloaded; keep it.
+                    if let Some((_, pb)) = &current
+                        && let Some(armed) = pb.disarm()
+                    {
+                        prefetched = Some(armed);
+                    }
                     // Stop any previous track before opening the new one.
                     current = None;
                     pending_seek = None;
                     next_id = next_video_id;
                     prefetch_tried = false;
+                    arm_tried = false;
 
                     let audio = match prefetched.take() {
                         Some((id, audio)) if id == video_id => Ok(audio),
@@ -1997,7 +2278,13 @@ fn player_worker(
             && let Some((generation, pb)) = &current
         {
             let generation = *generation;
-            if pb.is_finished() {
+            if let Some((_, since)) = &handed_off {
+                // The app went another way; do not play on unasked.
+                if since.elapsed() > HANDOFF_WAIT {
+                    current = None;
+                    handed_off = None;
+                }
+            } else if pb.is_finished() {
                 let error = pb.audio().failure();
                 current = None;
                 send(PlayerEvent::TrackEnded { generation, error });
@@ -2008,6 +2295,21 @@ fn player_worker(
                         && let Ok(audio) = fetch(id)
                     {
                         prefetched = Some((id.clone(), audio));
+                    }
+                }
+                // Once the next song is downloaded, put it right behind
+                // this one on the output.
+                if !arm_tried
+                    && pb.audio().failure().is_none()
+                    && let Some((id, audio)) = prefetched.take()
+                {
+                    if audio.is_done() {
+                        arm_tried = true;
+                        if let Err(back) = pb.arm_next(id, audio) {
+                            prefetched = Some(back);
+                        }
+                    } else {
+                        prefetched = Some((id, audio));
                     }
                 }
                 if !pb.is_paused() {
@@ -2453,6 +2755,77 @@ mod tests {
             thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(buffered.next(), None);
+    }
+
+    /// A finished stream of `frames` stereo frames, each `[value, -value]`.
+    fn finished_stream(value: f32, frames: usize) -> PcmStream {
+        let samples: Vec<f32> = (0..frames).flat_map(|_| [value, -value]).collect();
+        let pcm = rodio::buffer::SamplesBuffer::new(
+            rodio::ChannelCount::new(2).unwrap(),
+            rodio::SampleRate::new(48_000).unwrap(),
+            samples,
+        );
+        let stream = PcmStream::spawn(pcm, frames, Duration::ZERO, None).unwrap();
+        let start = std::time::Instant::now();
+        while !stream.shared.ring.lock().unwrap().done {
+            assert!(start.elapsed() < Duration::from_secs(2), "not decoded");
+            thread::sleep(Duration::from_millis(1));
+        }
+        stream
+    }
+
+    fn chain(current: &PcmStream, next: Option<&PcmStream>) -> (Chain, Arc<ChainLink>) {
+        let link = Arc::new(ChainLink::default());
+        link.slot.lock().unwrap().next = next.map(PcmStream::consumer);
+        let chain = Chain {
+            current: current.consumer(),
+            link: link.clone(),
+            silence_remaining: 0,
+        };
+        (chain, link)
+    }
+
+    #[test]
+    fn the_armed_song_follows_with_no_gap() {
+        let first = finished_stream(0.5, 3);
+        let second = finished_stream(0.25, 2);
+        let (chain, link) = chain(&first, Some(&second));
+        let played: Vec<f32> = chain.collect();
+        assert_eq!(
+            played,
+            [0.5, -0.5, 0.5, -0.5, 0.5, -0.5, 0.25, -0.25, 0.25, -0.25],
+            "no silence between the songs"
+        );
+        assert!(link.advanced.load(Ordering::Acquire), "the player is told");
+        assert!(
+            link.slot.lock().unwrap().spent.is_some(),
+            "the finished song is left for the player thread to drop"
+        );
+        assert_eq!(second.position(), Duration::from_secs(2) / 48_000);
+    }
+
+    #[test]
+    fn with_nothing_armed_the_song_just_ends() {
+        let only = finished_stream(0.5, 1);
+        let (chain, link) = chain(&only, None);
+        assert_eq!(chain.collect::<Vec<_>>(), [0.5, -0.5]);
+        assert!(!link.advanced.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_busy_slot_plays_a_whole_silent_frame_rather_than_wait() {
+        let first = finished_stream(0.5, 1);
+        let second = finished_stream(0.25, 1);
+        let (mut chain, link) = chain(&first, Some(&second));
+        assert_eq!(chain.next(), Some(0.5));
+        assert_eq!(chain.next(), Some(-0.5));
+        let held = link.slot.lock().unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(chain.next(), Some(0.0));
+        drop(held);
+        assert_eq!(chain.next(), Some(0.0), "the frame's other channel");
+        assert!(started.elapsed() < Duration::from_millis(50));
+        assert_eq!(chain.collect::<Vec<_>>(), [0.25, -0.25]);
     }
 
     #[test]
