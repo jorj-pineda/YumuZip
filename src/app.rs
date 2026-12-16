@@ -488,10 +488,22 @@ impl App {
     }
 
     fn start_queue_index(&mut self, index: usize) {
+        self.start_queue_at(index, false);
+    }
+
+    /// Start the queue at `index`; `follows` when it comes after the song
+    /// that just ended, so one already playing on from it carries on.
+    fn start_queue_at(&mut self, index: usize, follows: bool) {
         let Some(item) = self.playback.queue.get(index) else {
             return;
         };
         let video_id = item.track.id.clone();
+        // Paused as one song ended into the next: the next stays paused.
+        let paused = follows
+            && matches!(
+                self.playback.status,
+                PlayStatus::Paused | PlayStatus::Loading { paused: true }
+            );
         self.playback.generation += 1;
         self.playback.pending_seek = None;
         self.playback.pending_resume = None;
@@ -501,11 +513,15 @@ impl App {
             .follow_index()
             .and_then(|i| self.playback.queue.get(i))
             .map(|next| next.track.id.clone());
-        self.playback.status = PlayStatus::Loading { paused: false };
+        self.playback.status = PlayStatus::Loading { paused };
         self.playback.position = Duration::ZERO;
         self.playback.error = None;
         self.playback.needs_sign_in_prompt = false;
         match &self.setup {
+            Setup::Ready if follows => {
+                self.player
+                    .play_following(self.playback.generation, video_id, next_id, paused);
+            }
             Setup::Ready => self
                 .player
                 .play(self.playback.generation, video_id, next_id),
@@ -740,6 +756,14 @@ impl App {
             {
                 self.playback.pending_seek = None;
                 self.playback.pending_resume = None;
+                let goes_on = error.is_none()
+                    && self.auth.has_premium()
+                    && self.playback.follow_index().is_some();
+                if !goes_on {
+                    // The player may already be playing the song it was told
+                    // comes next; it does not, so stop it.
+                    self.player.stop(self.playback.generation);
+                }
                 if let Some(why) = error {
                     self.update_yt_dlp_if_refused(&why);
                     self.playback.error = Some(format!("Stopped early: {why}"));
@@ -748,7 +772,7 @@ impl App {
                 } else if let Some(i) = self.playback.follow_index()
                     && self.auth.has_premium()
                 {
-                    self.start_queue_index(i);
+                    self.start_queue_at(i, true);
                 } else {
                     self.playback.status = PlayStatus::Stopped;
                     self.playback.position = Duration::ZERO;
@@ -10166,6 +10190,93 @@ mod tests {
             saved,
         );
         assert!(reopened.color_from_art);
+    }
+
+    #[test]
+    fn a_song_that_ends_into_the_next_carries_on_and_a_chosen_one_starts_over() {
+        let song = |id: &str| crate::backend::PlayTrack {
+            id: id.to_string(),
+            title: format!("Song {id}"),
+            subtitle: "Artist".to_string(),
+            artists: Vec::new(),
+            album: None,
+            duration_secs: Some(200),
+            artwork: None,
+        };
+        let mut app = App::new(Backend::offline("offline"));
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        app.autoplay = false;
+        app.apply(Action::PlayQueue {
+            tracks: vec![song("a"), song("b")],
+            start_index: 0,
+            from: None,
+        });
+        let plays = |app: &App| app.player.test_plays.lock().unwrap().clone();
+        assert_eq!(
+            plays(&app),
+            [("a".to_owned(), false, false)],
+            "chosen: from the start"
+        );
+
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::TrackEnded {
+            generation,
+            error: None,
+        });
+        assert_eq!(
+            plays(&app).last(),
+            Some(&("b".to_owned(), true, false)),
+            "the next song carries on if it already took over"
+        );
+        assert!(app.player.test_stops.lock().unwrap().is_empty());
+        assert_eq!(app.playback.status, PlayStatus::Loading { paused: false });
+
+        // Paused just as the song ended into the next: the next stays paused
+        // until Resume.
+        app.apply(Action::PlayQueue {
+            tracks: vec![song("a"), song("b"), song("c")],
+            start_index: 0,
+            from: None,
+        });
+        app.playback.status = PlayStatus::Playing;
+        app.apply(Action::TogglePause);
+        assert_eq!(app.playback.status, PlayStatus::Paused);
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::TrackEnded {
+            generation,
+            error: None,
+        });
+        assert_eq!(
+            plays(&app).last(),
+            Some(&("b".to_owned(), true, true)),
+            "asked to play paused, in the same command"
+        );
+        assert_eq!(app.playback.status, PlayStatus::Loading { paused: true });
+        assert!(
+            app.player.desired_paused_for_test(),
+            "the player keeps it paused when it takes the song over"
+        );
+        app.apply(Action::TogglePause);
+        assert_eq!(app.playback.status, PlayStatus::Loading { paused: false });
+        assert!(!app.player.desired_paused_for_test());
+
+        // The last song ends with nothing after it: the player is told to
+        // stop, in case it was already playing something it was told came next.
+        app.apply(Action::PlayQueue {
+            tracks: vec![song("z")],
+            start_index: 0,
+            from: None,
+        });
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::TrackEnded {
+            generation,
+            error: None,
+        });
+        assert_eq!(*app.player.test_stops.lock().unwrap(), [generation]);
+        assert_eq!(app.playback.status, PlayStatus::Stopped);
     }
 
     #[test]
