@@ -468,6 +468,12 @@ impl App {
     }
 
     fn start_queue_index(&mut self, index: usize) {
+        self.start_queue_at(index, false);
+    }
+
+    /// Start the queue at `index`; `follows` when it comes after the song
+    /// that just ended, so one already playing on from it carries on.
+    fn start_queue_at(&mut self, index: usize, follows: bool) {
         let Some(item) = self.playback.queue.get(index) else {
             return;
         };
@@ -486,6 +492,10 @@ impl App {
         self.playback.error = None;
         self.playback.needs_sign_in_prompt = false;
         match &self.setup {
+            Setup::Ready if follows => {
+                self.player
+                    .play_following(self.playback.generation, video_id, next_id);
+            }
             Setup::Ready => self
                 .player
                 .play(self.playback.generation, video_id, next_id),
@@ -736,7 +746,7 @@ impl App {
                 } else if let Some(i) = self.playback.follow_index()
                     && self.auth.has_premium()
                 {
-                    self.start_queue_index(i);
+                    self.start_queue_at(i, true);
                 } else {
                     self.playback.status = PlayStatus::Stopped;
                     self.playback.position = Duration::ZERO;
@@ -10001,6 +10011,58 @@ mod tests {
             saved,
         );
         assert!(reopened.color_from_art);
+    }
+
+    #[test]
+    fn a_song_that_ends_into_the_next_carries_on_and_a_chosen_one_starts_over() {
+        let song = |id: &str| crate::backend::PlayTrack {
+            id: id.to_string(),
+            title: format!("Song {id}"),
+            subtitle: "Artist".to_string(),
+            artists: Vec::new(),
+            album: None,
+            duration_secs: Some(200),
+            artwork: None,
+        };
+        let mut app = App::new(Backend::offline("offline"));
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        app.autoplay = false;
+        app.apply(Action::PlayQueue {
+            tracks: vec![song("a"), song("b")],
+            start_index: 0,
+            from: None,
+        });
+        let plays = |app: &App| app.player.test_plays.lock().unwrap().clone();
+        assert_eq!(
+            plays(&app),
+            [("a".to_owned(), false)],
+            "chosen: from the start"
+        );
+
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::TrackEnded {
+            generation,
+            error: None,
+        });
+        assert_eq!(
+            plays(&app).last(),
+            Some(&("b".to_owned(), true)),
+            "the next song carries on if it already took over"
+        );
+        assert!(app.player.test_stops.lock().unwrap().is_empty());
+
+        // The last song ends with nothing after it: the player is told to
+        // stop, in case it was already playing something it was told came next.
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::TrackEnded {
+            generation,
+            error: None,
+        });
+        assert_eq!(*app.player.test_stops.lock().unwrap(), [generation]);
+        assert_eq!(app.playback.status, PlayStatus::Stopped);
     }
 
     #[test]

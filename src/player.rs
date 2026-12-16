@@ -1122,8 +1122,9 @@ impl Iterator for Chain {
                 }
                 let next = slot.next.take()?;
                 slot.spent = Some(std::mem::replace(&mut self.current, next));
-                drop(slot);
+                // Under the lock, so whoever takes it next sees the switch.
                 self.link.advanced.store(true, Ordering::Release);
+                drop(slot);
                 self.current.next()
             }
             Err(TryLockError::WouldBlock) => {
@@ -1204,6 +1205,8 @@ pub struct Playback {
     // the decode worker, then kill yt-dlp.
     output: RefCell<Option<ActiveOutput>>,
     next: RefCell<Option<Queued>>,
+    /// The armed song had taken over when the output was paused away.
+    switched: Cell<bool>,
     stream: RefCell<PcmStream>,
     audio: Audio,
     duration: Option<Duration>,
@@ -1255,6 +1258,7 @@ impl Playback {
         Ok(Self {
             output: RefCell::new(output),
             next: RefCell::new(None),
+            switched: Cell::new(false),
             stream: RefCell::new(stream),
             audio,
             duration,
@@ -1273,6 +1277,16 @@ impl Playback {
     }
 
     pub fn pause(&self) {
+        if let Some(active) = self.output.borrow().as_ref() {
+            // Settle the hand-over first: remember one that happened, or
+            // make sure none can while the output goes away.
+            let mut slot = active.link.slot.lock().unwrap();
+            if active.link.advanced.load(Ordering::Acquire) {
+                self.switched.set(true);
+            } else {
+                slot.next.take();
+            }
+        }
         // Drop the audio output sink so CPAL stops waking; `PcmStream` fills
         // its bounded ring and then parks in `Condvar::wait` with 0% CPU.
         self.output.borrow_mut().take();
@@ -1498,14 +1512,30 @@ impl Playback {
         Some((queued.video_id, queued.audio))
     }
 
+    /// The song's download, with its output and decoder stopped first.
+    fn into_audio(self) -> Audio {
+        let Self {
+            output,
+            next,
+            stream,
+            audio,
+            ..
+        } = self;
+        drop(output);
+        drop(next);
+        drop(stream);
+        audio
+    }
+
     /// Whether the armed song has taken over the output.
     fn advanced(&self) -> bool {
         self.next.borrow().is_some()
-            && self
-                .output
-                .borrow()
-                .as_ref()
-                .is_some_and(|active| active.link.advanced.load(Ordering::Acquire))
+            && (self.switched.get()
+                || self
+                    .output
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|active| active.link.advanced.load(Ordering::Acquire)))
     }
 
     /// The playback of the armed song that took over (see
@@ -1514,6 +1544,7 @@ impl Playback {
         let Self {
             output,
             next,
+            switched: _,
             stream,
             audio,
             duration: _,
@@ -1533,6 +1564,7 @@ impl Playback {
             Self {
                 output,
                 next: RefCell::new(None),
+                switched: Cell::new(false),
                 stream: RefCell::new(queued.stream),
                 audio: queued.audio,
                 duration: queued.duration,
@@ -1589,6 +1621,9 @@ enum PlayerCommand {
         generation: u64,
         video_id: String,
         next_video_id: Option<String>,
+        /// The song that follows one that ended, so one already playing on
+        /// from it is kept rather than started over.
+        continues: bool,
     },
     Pause {
         generation: u64,
@@ -1632,6 +1667,12 @@ pub struct PlayerController {
     tx: Option<mpsc::Sender<PlayerCommand>>,
     #[cfg(test)]
     test_events_tx: mpsc::Sender<PlayerEvent>,
+    /// Songs asked to play, and whether each follows one that ended.
+    #[cfg(test)]
+    pub test_plays: Mutex<Vec<(String, bool)>>,
+    /// Generations asked to stop.
+    #[cfg(test)]
+    pub test_stops: Mutex<Vec<u64>>,
     rx: mpsc::Receiver<PlayerEvent>,
     latest_gen: Arc<AtomicU64>,
     desired_paused: Arc<AtomicBool>,
@@ -1674,6 +1715,10 @@ impl PlayerController {
             tx: Some(cmd_tx),
             #[cfg(test)]
             test_events_tx: ev_tx,
+            #[cfg(test)]
+            test_plays: Mutex::default(),
+            #[cfg(test)]
+            test_stops: Mutex::default(),
             rx: ev_rx,
             latest_gen,
             desired_paused,
@@ -1691,6 +1736,8 @@ impl PlayerController {
         Self {
             tx: None,
             test_events_tx: ev_tx,
+            test_plays: Mutex::default(),
+            test_stops: Mutex::default(),
             rx: ev_rx,
             latest_gen: Arc::new(AtomicU64::new(0)),
             desired_paused: Arc::new(AtomicBool::new(false)),
@@ -1706,6 +1753,27 @@ impl PlayerController {
     }
 
     pub fn play(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
+        self.send_play(generation, video_id, next_video_id, false);
+    }
+
+    /// Play the song that follows the one that just ended. If it already
+    /// took over with no gap, it carries on; [`Self::play`] starts it over.
+    pub fn play_following(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
+        self.send_play(generation, video_id, next_video_id, true);
+    }
+
+    fn send_play(
+        &self,
+        generation: u64,
+        video_id: String,
+        next_video_id: Option<String>,
+        continues: bool,
+    ) {
+        #[cfg(test)]
+        self.test_plays
+            .lock()
+            .unwrap()
+            .push((video_id.clone(), continues));
         self.latest_gen.store(generation, Ordering::Release);
         self.desired_paused.store(false, Ordering::Release);
         self.cancel_wait();
@@ -1714,6 +1782,7 @@ impl PlayerController {
                 generation,
                 video_id,
                 next_video_id,
+                continues,
             });
         }
     }
@@ -1765,6 +1834,8 @@ impl PlayerController {
     }
 
     pub fn stop(&self, generation: u64) {
+        #[cfg(test)]
+        self.test_stops.lock().unwrap().push(generation);
         self.latest_gen.store(generation, Ordering::Release);
         self.desired_paused.store(false, Ordering::Release);
         self.cancel_wait();
@@ -2105,6 +2176,23 @@ fn player_worker(
                             // non-blockingly in the main loop so Pause, Mute,
                             // Volume, and newer Seeks are never stalled.
                             pb.pause();
+                            if pb.advanced() {
+                                // The song ended into the next one just now:
+                                // too late to seek it. Play on into the next;
+                                // the hand-over follows on the next turn.
+                                pending_seek = None;
+                                let resumed = pb.resume();
+                                send(PlayerEvent::Seeked {
+                                    generation,
+                                    seek_id,
+                                    result: Err(resumed.err().map_or_else(
+                                        || "the song already ended".to_owned(),
+                                        |e| e.to_string(),
+                                    )),
+                                    paused: pb.is_paused(),
+                                });
+                                continue;
+                            }
                             pending_seek = Some(PendingSeek {
                                 generation,
                                 seek_id: Some(seek_id),
@@ -2146,13 +2234,24 @@ fn player_worker(
                     generation,
                     video_id,
                     next_video_id,
+                    continues,
                 } => {
                     if generation != latest_gen.load(Ordering::Acquire) {
                         continue;
                     }
                     // The song that already took over the output: carry on
                     // with it under the new generation.
-                    if handed_off.take().is_some_and(|(id, _)| id == video_id)
+                    let same_song = handed_off.take().is_some_and(|(id, _)| id == video_id);
+                    if same_song
+                        && !continues
+                        && let Some((_, pb)) = current.take()
+                    {
+                        // Asked for from the start: begin it again from its
+                        // download rather than from where it got to.
+                        prefetched = Some((video_id.clone(), pb.into_audio()));
+                    }
+                    if same_song
+                        && continues
                         && let Some((_, pb)) = current.take()
                     {
                         pending_seek = None;
@@ -2293,10 +2392,9 @@ fn player_worker(
                     current = None;
                     handed_off = None;
                 }
-            } else if pb.advanced() {
-                // It ended into the next song, which is not over: the hand-over
-                // happens at the top of the loop, not an end here.
-            } else if pb.is_finished() {
+            } else if pb.is_finished() && !pb.advanced() {
+                // Finished, read before the hand-over: the callback publishes
+                // a switch before the next song can finish too.
                 let error = pb.audio().failure();
                 current = None;
                 send(PlayerEvent::TrackEnded { generation, error });
