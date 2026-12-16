@@ -161,6 +161,10 @@ pub struct Leveled<S> {
     step: f32,
     channels: usize,
     channel: usize,
+    /// Whether a frame has played. Until one has, the gain is taken as it
+    /// is, not glided to: an armed next song whose loudness arrives while
+    /// it waits starts at it.
+    started: bool,
 }
 
 impl<S: Source> Leveled<S> {
@@ -175,6 +179,7 @@ impl<S: Source> Leveled<S> {
             level,
             channels,
             channel: 0,
+            started: false,
         }
     }
 }
@@ -186,7 +191,10 @@ impl<S: Source> Iterator for Leveled<S> {
         let sample = self.inner.next()?;
         if self.channel == 0 {
             let target = self.level.get();
-            if self.gain != target {
+            if !self.started {
+                self.started = true;
+                self.gain = target;
+            } else if self.gain != target {
                 self.gain += (target - self.gain) * self.step;
                 // Close enough to hear no difference (~0.004 dB), and before
                 // the steps shrink below what an f32 can add.
@@ -311,5 +319,26 @@ mod tests {
         );
         let first = gain.leveled(source).next().unwrap();
         assert!((first - 0.501).abs() < 0.001, "first sample at {first}");
+    }
+
+    #[test]
+    fn a_gain_learned_before_the_first_frame_is_there_from_it() {
+        let control = Arc::new(LoudnessControl::default());
+        control.set_enabled(true);
+        let gain = SongGain::new(control.clone(), "next".into());
+        let source = SamplesBuffer::new(
+            NonZero::new(2).unwrap(),
+            NonZero::new(48_000).unwrap(),
+            vec![1.0; 8],
+        );
+        // Armed behind the playing song, then its loudness arrives.
+        let mut armed = gain.leveled(source);
+        control.learn("next", Some(6.0));
+        gain.refresh();
+        let first = [armed.next().unwrap(), armed.next().unwrap()];
+        assert!(
+            first.iter().all(|s| (s - 0.501).abs() < 0.001),
+            "first frame at {first:?}"
+        );
     }
 }
