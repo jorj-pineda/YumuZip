@@ -9,7 +9,7 @@ use eframe::egui::{self, CornerRadius, RichText, Stroke};
 use super::Action;
 use super::auth::{Auth, AuthStatus};
 use crate::backend::PremiumStatus;
-use crate::equalizer::{BAND_LABELS, EqSettings, MAX_GAIN_DB, Preset};
+use crate::equalizer::{BAND_LABELS, BANDS, EqSettings, MAX_GAIN_DB, Preset};
 use crate::settings::{RadioMode, UpdateChannel, ZOOM_MAX, ZOOM_MIN};
 use crate::theme::{Palette, ThemeMode};
 use crate::update::{BUILD_COMMIT, CURRENT_VERSION, UpdateStatus, short_commit};
@@ -748,12 +748,12 @@ fn equalizer(ui: &mut egui::Ui, palette: &Palette, eq: EqSettings, actions: &mut
                         )
                         .inner;
                     let response = scroll_if_focused(response)
-                        .on_hover_text(format!("{} Hz: {gain:+.0} dB", BAND_LABELS[band]));
+                        .on_hover_text(format!("{}: {gain:+.0} dB", band_name(band, "Hz", "kHz")));
                     response.widget_info(|| {
                         egui::WidgetInfo::slider(
                             eq.enabled,
                             f64::from(gain),
-                            format!("{} hertz", BAND_LABELS[band]),
+                            band_name(band, "hertz", "kilohertz"),
                         )
                     });
                     if response.changed() {
@@ -768,6 +768,16 @@ fn equalizer(ui: &mut egui::Ui, palette: &Palette, eq: EqSettings, actions: &mut
     });
 }
 
+/// A band's frequency spelled out, such as "125 Hz" or "1 kHz".
+fn band_name(band: usize, hz: &str, khz: &str) -> String {
+    let freq = BANDS[band];
+    if freq >= 1000.0 {
+        format!("{} {khz}", freq / 1000.0)
+    } else {
+        format!("{freq} {hz}")
+    }
+}
+
 fn coming_soon_row(ui: &mut egui::Ui, title: &str, description: &str) {
     ui.separator();
     ui.add_space(4.0);
@@ -776,4 +786,16 @@ fn coming_soon_row(ui: &mut egui::Ui, title: &str, description: &str) {
         ui.label(RichText::new("· Coming soon").weak().small());
     });
     ui.label(RichText::new(description).weak().small());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::band_name;
+
+    #[test]
+    fn band_names_spell_out_the_frequency() {
+        assert_eq!(band_name(0, "Hz", "kHz"), "32 Hz");
+        assert_eq!(band_name(5, "hertz", "kilohertz"), "1 kilohertz");
+        assert_eq!(band_name(9, "Hz", "kHz"), "16 kHz");
+    }
 }
