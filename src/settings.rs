@@ -159,9 +159,16 @@ pub struct Settings {
     /// song's cover.
     #[serde(default)]
     pub color_from_art: bool,
+    /// Whether loud songs are turned down to a common level.
+    #[serde(default = "default_normalize_volume")]
+    pub normalize_volume: bool,
     /// Whether the equalizer is on and its band gains.
     #[serde(default, deserialize_with = "equalizer_or_default")]
     pub equalizer: EqSettings,
+}
+
+fn default_normalize_volume() -> bool {
+    true
 }
 
 fn equalizer_or_default<'de, D: serde::Deserializer<'de>>(
@@ -210,6 +217,7 @@ impl Default for Settings {
             update_channel: UpdateChannel::default(),
             zoom: default_zoom(),
             color_from_art: false,
+            normalize_volume: default_normalize_volume(),
             equalizer: EqSettings::default(),
         }
     }
@@ -321,6 +329,7 @@ mod tests {
             update_channel: UpdateChannel::Nightly,
             zoom: 1.0,
             color_from_art: false,
+            normalize_volume: false,
             equalizer: EqSettings {
                 enabled: true,
                 gains: [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, -1.5, 0.0, 0.0],
@@ -344,6 +353,7 @@ mod tests {
             update_channel: UpdateChannel::Stable,
             zoom: 1.0,
             color_from_art: false,
+            normalize_volume: false,
             equalizer: EqSettings::default(),
         };
         dark_muted.save_to(&path).unwrap();
@@ -411,6 +421,7 @@ mod tests {
                 update_channel: UpdateChannel::Stable,
                 zoom: 1.0,
                 color_from_art: false,
+                normalize_volume: true,
                 equalizer: EqSettings::default(),
             }
         );

@@ -558,6 +558,13 @@ pub enum Event {
         request: u64,
         result: Result<(), String>,
     },
+    /// How loud a song is, in dB above YouTube Music's target level:
+    /// `Ok(None)` when YouTube Music gave none, an error when it could not be
+    /// asked (worth trying again later).
+    LoudnessLoaded {
+        video_id: String,
+        result: Result<Option<f32>, String>,
+    },
     /// The words of a song loaded: `None` when YouTube Music has none.
     LyricsLoaded {
         request: u64,
@@ -1265,6 +1272,24 @@ impl Backend {
     }
 
     /// Fetch the words of the song with this video id off the UI thread.
+    /// Learn how loud a song is, for loudness normalization.
+    pub fn load_loudness(&self, video_id: String) {
+        let events = self.events.clone();
+        let window = self.window.clone();
+        let http = self.artwork_http.clone();
+        let Some(runtime) = self.runtime.as_ref() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let result = match http.get_or_init(build_artwork_http_client) {
+                Ok(http) => fetch_loudness(http, &video_id).await,
+                Err(()) => Err("no web client".into()),
+            };
+            let _ = events.send(Event::LoudnessLoaded { video_id, result });
+            window.request_repaint();
+        });
+    }
+
     pub fn load_lyrics(&self, video_id: String, request: u64) {
         let events = self.events.clone();
         let window = self.window.clone();
@@ -2761,6 +2786,99 @@ const MUSIC_BROWSE_URL: &str = "https://music.youtube.com/youtubei/v1/browse?pre
 const ANDROID_MUSIC_VERSION: &str = "7.21.50";
 /// An answer is ~630 KB, nearly all of it unrelated `frameworkUpdates`.
 const MAX_LYRICS_BYTES: usize = 4 * 1024 * 1024;
+
+const MUSIC_PLAYER_URL: &str = "https://music.youtube.com/youtubei/v1/player?prettyPrint=false";
+/// The iOS app is told each stream's loudness without signing in.
+const IOS_VERSION: &str = "20.03.02";
+/// An answer is ~60-150 KB.
+const MAX_PLAYER_BYTES: usize = 2 * 1024 * 1024;
+
+/// How loud `video_id` is in dB above the target level, as YouTube's iOS
+/// app is told.
+async fn fetch_loudness(client: &reqwest::Client, video_id: &str) -> Result<Option<f32>, String> {
+    let body = serde_json::json!({
+        "context": {
+            "client": {
+                "clientName": "IOS",
+                "clientVersion": IOS_VERSION,
+                "deviceMake": "Apple",
+                "deviceModel": "iPhone16,2",
+                "osName": "iPhone",
+                "hl": "en",
+                "gl": "US",
+            }
+        },
+        "videoId": video_id,
+    });
+    let mut response = client
+        .post(MUSIC_PLAYER_URL)
+        .header(
+            reqwest::header::USER_AGENT,
+            format!(
+                "com.google.ios.youtube/{IOS_VERSION} (iPhone16,2; U; CPU iOS 18_2_1 like Mac OS X;)"
+            ),
+        )
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("the server answered {status}"));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_PLAYER_BYTES {
+            return Err("the answer was too large".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    parse_loudness(&bytes)
+}
+
+/// The loudness of the stream YumuZip plays (AAC, itag 140, else Opus 251),
+/// else of any audio stream.
+/// An answer that is not the player's (a gateway's error page or JSON
+/// error, say) is an error, so it is asked again later.
+fn parse_loudness(bytes: &[u8]) -> Result<Option<f32>, String> {
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Answer {
+        playability_status: Option<serde::de::IgnoredAny>,
+        streaming_data: Option<StreamingData>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StreamingData {
+        #[serde(default)]
+        adaptive_formats: Vec<Format>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Format {
+        itag: u32,
+        loudness_db: Option<f32>,
+    }
+    let answer = serde_json::from_slice::<Answer>(bytes).map_err(|e| e.to_string())?;
+    let Some(streaming) = answer.streaming_data else {
+        // The player says why it has no streams; anything else is not it.
+        return match answer.playability_status {
+            Some(_) => Ok(None),
+            None => Err("not a player answer".into()),
+        };
+    };
+    let formats = streaming.adaptive_formats;
+    let loudness = |itag: Option<u32>| {
+        formats
+            .iter()
+            .filter(|f| itag.is_none_or(|itag| f.itag == itag))
+            .find_map(|f| f.loudness_db.filter(|db| db.is_finite()))
+    };
+    Ok(loudness(Some(140))
+        .or_else(|| loudness(Some(251)))
+        .or_else(|| loudness(None)))
+}
 
 /// The lyrics behind `browse_id` (an `MPLY` id) as YouTube Music's Android
 /// app gets them, timed where Musixmatch has timings. `None` when the
@@ -5000,6 +5118,32 @@ pub fn search_failure(e: &rustypipe::error::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loudness_comes_from_the_stream_yumuzip_plays() {
+        let answer = br#"{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
+            {"itag":137,"mimeType":"video/mp4"},
+            {"itag":251,"loudnessDb":3.5},
+            {"itag":140,"loudnessDb":5.71}
+        ]},"playerConfig":{"audioConfig":{"perceptualLoudnessDb":-8.29}}}"#;
+        assert_eq!(parse_loudness(answer), Ok(Some(5.71)));
+        let opus_only =
+            br#"{"streamingData":{"adaptiveFormats":[{"itag":251,"loudnessDb":-1.5}]}}"#;
+        assert_eq!(parse_loudness(opus_only), Ok(Some(-1.5)));
+        let other = br#"{"streamingData":{"adaptiveFormats":[{"itag":139,"loudnessDb":2.0}]}}"#;
+        assert_eq!(parse_loudness(other), Ok(Some(2.0)));
+        let refused = br#"{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"#;
+        assert_eq!(parse_loudness(refused), Ok(None), "an answer without it");
+        assert!(
+            parse_loudness(b"<html>maintenance</html>").is_err(),
+            "not an answer: asked again later"
+        );
+        let gateway = br#"{"error":{"code":503,"message":"Service unavailable"}}"#;
+        assert!(
+            parse_loudness(gateway).is_err(),
+            "a JSON error is not one either"
+        );
+    }
 
     #[test]
     fn timed_lyrics_come_from_the_android_music_answer() {
