@@ -2833,12 +2833,14 @@ async fn fetch_loudness(client: &reqwest::Client, video_id: &str) -> Result<Opti
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(parse_loudness(&bytes))
+    parse_loudness(&bytes)
 }
 
 /// The loudness of the stream YumuZip plays (AAC, itag 140, else Opus 251),
 /// else of any audio stream.
-fn parse_loudness(bytes: &[u8]) -> Option<f32> {
+/// An answer that is not the player's JSON (a gateway's error page, say)
+/// is an error, so it is asked again later.
+fn parse_loudness(bytes: &[u8]) -> Result<Option<f32>, String> {
     use serde::Deserialize;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -2857,19 +2859,20 @@ fn parse_loudness(bytes: &[u8]) -> Option<f32> {
         itag: u32,
         loudness_db: Option<f32>,
     }
-    let formats = serde_json::from_slice::<Answer>(bytes)
-        .ok()?
-        .streaming_data?
-        .adaptive_formats;
+    let answer = serde_json::from_slice::<Answer>(bytes).map_err(|e| e.to_string())?;
+    let Some(streaming) = answer.streaming_data else {
+        return Ok(None);
+    };
+    let formats = streaming.adaptive_formats;
     let loudness = |itag: Option<u32>| {
         formats
             .iter()
             .filter(|f| itag.is_none_or(|itag| f.itag == itag))
             .find_map(|f| f.loudness_db.filter(|db| db.is_finite()))
     };
-    loudness(Some(140))
+    Ok(loudness(Some(140))
         .or_else(|| loudness(Some(251)))
-        .or_else(|| loudness(None))
+        .or_else(|| loudness(None)))
 }
 
 /// The lyrics behind `browse_id` (an `MPLY` id) as YouTube Music's Android
@@ -5118,15 +5121,18 @@ mod tests {
             {"itag":251,"loudnessDb":3.5},
             {"itag":140,"loudnessDb":5.71}
         ]},"playerConfig":{"audioConfig":{"perceptualLoudnessDb":-8.29}}}"#;
-        assert_eq!(parse_loudness(answer), Some(5.71));
+        assert_eq!(parse_loudness(answer), Ok(Some(5.71)));
         let opus_only =
             br#"{"streamingData":{"adaptiveFormats":[{"itag":251,"loudnessDb":-1.5}]}}"#;
-        assert_eq!(parse_loudness(opus_only), Some(-1.5));
+        assert_eq!(parse_loudness(opus_only), Ok(Some(-1.5)));
         let other = br#"{"streamingData":{"adaptiveFormats":[{"itag":139,"loudnessDb":2.0}]}}"#;
-        assert_eq!(parse_loudness(other), Some(2.0));
+        assert_eq!(parse_loudness(other), Ok(Some(2.0)));
         let refused = br#"{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}"#;
-        assert_eq!(parse_loudness(refused), None);
-        assert_eq!(parse_loudness(b"not json"), None);
+        assert_eq!(parse_loudness(refused), Ok(None), "an answer without it");
+        assert!(
+            parse_loudness(b"<html>maintenance</html>").is_err(),
+            "not an answer: asked again later"
+        );
     }
 
     #[test]
