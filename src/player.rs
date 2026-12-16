@@ -1082,6 +1082,10 @@ impl Drop for BufferedSource {
 struct ChainSlot {
     next: Option<BufferedSource>,
     spent: Option<BufferedSource>,
+    /// A seek holds the next song while it opens a new output; at its end
+    /// the song waits in silence rather than finish, in case the seek fails
+    /// and gives the next song back.
+    held: bool,
 }
 
 #[derive(Default)]
@@ -1121,7 +1125,13 @@ impl Iterator for Chain {
                     // keeps the callback from freeing it.
                     return None;
                 }
-                let next = slot.next.take()?;
+                let Some(next) = slot.next.take() else {
+                    if slot.held {
+                        self.silence_remaining = usize::from(self.current.channels.get()) - 1;
+                        return Some(0.0);
+                    }
+                    return None;
+                };
                 slot.spent = Some(std::mem::replace(&mut self.current, next));
                 // Under the lock, so whoever takes it next sees the switch.
                 self.link.advanced.store(true, Ordering::Release);
@@ -1443,6 +1453,7 @@ impl Playback {
                 return Err(PlayError::Seek("the song already ended".into()));
             }
             let held = slot.next.take();
+            slot.held = true;
             drop(slot);
             // Open the replacement output before dropping the old stream,
             // avoiding `Player::clear()` which can hang on device loss.
@@ -1450,7 +1461,9 @@ impl Playback {
                 Ok(next_output) => next_output,
                 Err(e) => {
                     // The old output plays on: give it its next song back.
-                    active.link.slot.lock().unwrap().next = held;
+                    let mut slot = active.link.slot.lock().unwrap();
+                    slot.next = held;
+                    slot.held = false;
                     return Err(e);
                 }
             };
@@ -2947,6 +2960,32 @@ mod tests {
         let (chain, link) = chain(&only, None);
         assert_eq!(chain.collect::<Vec<_>>(), [0.5, -0.5]);
         assert!(!link.advanced.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_song_held_by_a_seek_waits_in_silence_for_its_next_song() {
+        let first = finished_stream(0.5, 1);
+        let second = finished_stream(0.25, 1);
+        let (mut chain, link) = chain(&first, Some(&second));
+        // A seek takes the next song while it opens a new output.
+        let held = {
+            let mut slot = link.slot.lock().unwrap();
+            slot.held = true;
+            slot.next.take()
+        };
+        assert_eq!(chain.next(), Some(0.5));
+        assert_eq!(chain.next(), Some(-0.5));
+        // At its end the song does not finish, in whole silent frames.
+        let waiting: Vec<f32> = (0..4).map(|_| chain.next().unwrap()).collect();
+        assert_eq!(waiting, [0.0; 4]);
+        // The seek failed and gave the next song back: it follows.
+        {
+            let mut slot = link.slot.lock().unwrap();
+            slot.next = held;
+            slot.held = false;
+        }
+        assert_eq!(chain.collect::<Vec<_>>(), [0.25, -0.25]);
+        assert!(link.advanced.load(Ordering::Acquire));
     }
 
     #[test]
