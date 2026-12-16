@@ -630,9 +630,12 @@ fn section_card(
 /// The list of keyboard shortcuts, with Cmd or Ctrl as on this computer.
 fn shortcuts(ui: &mut egui::Ui) {
     ui.label(
-        RichText::new("Single keys work while you aren't typing in a field.")
-            .weak()
-            .small(),
+        RichText::new(
+            "Single keys work while you aren't typing in a field. Those marked * also need \
+             no button or slider selected: click an empty spot first.",
+        )
+        .weak()
+        .small(),
     );
     ui.add_space(6.0);
     let modifier = if cfg!(target_os = "macos") {

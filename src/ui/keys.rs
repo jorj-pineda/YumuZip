@@ -713,10 +713,9 @@ fn match_key(
         return None;
     }
 
-    // `+` is Shift+= on many layouts and a key of its own on others.
-    if key == Key::Plus
-        && (matches_exact(modifiers, Modifiers::NONE) || matches_exact(modifiers, Modifiers::SHIFT))
-    {
+    // `+` is Shift+= on many layouts and `=` is Shift+0 on others, so the
+    // like key works with or without Shift.
+    if matches!(key, Key::Plus | Key::Equals) && plain_or_shifted(modifiers) {
         return Some(Action::ToggleLike);
     }
     if matches_exact(modifiers, Modifiers::NONE) {
@@ -726,7 +725,6 @@ fn match_key(
             Key::L => Some(Action::ToggleLyrics),
             Key::S => Some(Action::ToggleShuffle),
             Key::R => Some(Action::CycleRepeat),
-            Key::Equals => Some(Action::ToggleLike),
             // A focused button, slider or menu uses Space and the arrows.
             Key::Space if !widget_focused => Some(Action::TogglePause),
             Key::ArrowLeft if !widget_focused => Some(seek_by(false)),
@@ -756,8 +754,10 @@ fn seek_by(forward: bool) -> Action {
 
 /// The character a plain-key shortcut also types, if any.
 fn typed_text(key: Key, modifiers: Modifiers) -> Option<&'static str> {
-    if key == Key::Plus {
-        return Some("+");
+    match key {
+        Key::Plus if plain_or_shifted(modifiers) => return Some("+"),
+        Key::Equals if plain_or_shifted(modifiers) => return Some("="),
+        _ => {}
     }
     if !matches_exact(modifiers, Modifiers::NONE) {
         return None;
@@ -769,16 +769,19 @@ fn typed_text(key: Key, modifiers: Modifiers) -> Option<&'static str> {
         Key::L => "l",
         Key::S => "s",
         Key::R => "r",
-        Key::Equals => "=",
         _ => return None,
     })
+}
+
+fn plain_or_shifted(modifiers: Modifiers) -> bool {
+    matches_exact(modifiers, Modifiers::NONE) || matches_exact(modifiers, Modifiers::SHIFT)
 }
 
 /// Every shortcut, for the list in Settings: the keys (with `{mod}` for Cmd
 /// or Ctrl) and what they do.
 pub const SHORTCUTS: &[(&str, &str)] = &[
-    ("Space", "Play or pause"),
-    ("← / →", "Back or forward 5 seconds"),
+    ("Space *", "Play or pause"),
+    ("← / → *", "Back or forward 5 seconds"),
     ("{mod}+← / {mod}+→", "Previous or next song"),
     ("{mod}+↑ / {mod}+↓", "Volume up or down"),
     ("M", "Mute or unmute"),
@@ -791,7 +794,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("{mod}+4", "Queue"),
     ("{mod}+[ / {mod}+], Alt+← / Alt+→", "Back or forward a page"),
     ("{mod}+Shift+M", "Mini player"),
-    ("{mod}+Plus, Minus or 0", "Zoom in, out or reset"),
+    ("{mod}+Plus or =, Minus or 0", "Zoom in, out or reset"),
     ("{mod}+W or {mod}+Q", "Close the window"),
 ];
 
@@ -880,6 +883,7 @@ mod tests {
             (Key::Equals, Modifiers::NONE, Action::ToggleLike),
             (Key::Plus, Modifiers::SHIFT, Action::ToggleLike),
             (Key::Plus, Modifiers::NONE, Action::ToggleLike),
+            (Key::Equals, Modifiers::SHIFT, Action::ToggleLike),
             (Key::ArrowLeft, Modifiers::NONE, seek_by(false)),
             (Key::ArrowRight, Modifiers::NONE, seek_by(true)),
         ];
@@ -912,6 +916,8 @@ mod tests {
             Event::Text("s".into()),
             press(Key::Plus, Modifiers::SHIFT),
             Event::Text("+".into()),
+            press(Key::Equals, Modifiers::SHIFT),
+            Event::Text("=".into()),
             Event::Text("q".into()),
         ];
         let (retained, _) = process_events(events, &Page::Home, &[], &[], focus, 0);
