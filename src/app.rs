@@ -1257,6 +1257,23 @@ impl App {
                     }
                 }
             }
+            Action::SeekBy { by, forward } => {
+                let to = if forward {
+                    self.playback.position + by
+                } else {
+                    self.playback.position.saturating_sub(by)
+                };
+                self.apply(Action::Seek(to));
+            }
+            Action::ToggleLike => {
+                if let Some(heart) = Self::heart(&self.playback, &self.auth, &self.likes) {
+                    let like = Action::SetLike {
+                        video_id: heart.video_id.to_string(),
+                        liked: !heart.liked,
+                    };
+                    self.apply(like);
+                }
+            }
             Action::SetLike { video_id, liked } => {
                 self.sync_like();
                 if !self.auth.is_signed_in() {
@@ -3078,14 +3095,7 @@ impl App {
                 self.apply(Action::Seek(to));
             }
             Command::SetPosition(_) => {}
-            Command::SeekBy(by, forward) => {
-                let to = if forward {
-                    self.playback.position + by
-                } else {
-                    self.playback.position.saturating_sub(by)
-                };
-                self.apply(Action::Seek(to));
-            }
+            Command::SeekBy(by, forward) => self.apply(Action::SeekBy { by, forward }),
             // A new generation, so the stopped track's last events (its end
             // arriving just now) cannot start the next one.
             Command::Stop if self.playback.current().is_some() => self.stop_playback(),
@@ -10360,6 +10370,64 @@ mod tests {
             egui::WindowLevel::Normal
         )));
         assert_eq!(app.page, Page::Search);
+    }
+
+    #[test]
+    fn keys_seek_from_where_the_song_is_and_like_the_playing_song() {
+        let mut app = App::new(Backend::offline("offline"));
+        let song = crate::backend::PlayTrack {
+            id: "v1".into(),
+            title: "Song".into(),
+            subtitle: "Artist".into(),
+            artists: vec![],
+            album: None,
+            duration_secs: Some(200),
+            artwork: None,
+        };
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        app.apply(Action::PlayQueue {
+            tracks: vec![song],
+            start_index: 0,
+            from: None,
+        });
+        app.playback.status = PlayStatus::Playing;
+        app.playback.position = Duration::from_secs(30);
+        let step = Duration::from_secs(5);
+        app.apply(Action::SeekBy {
+            by: step,
+            forward: true,
+        });
+        assert_eq!(app.playback.position, Duration::from_secs(35));
+        app.apply(Action::SeekBy {
+            by: Duration::from_secs(60),
+            forward: false,
+        });
+        assert_eq!(
+            app.playback.position,
+            Duration::ZERO,
+            "not before the start"
+        );
+        app.playback.position = Duration::from_secs(198);
+        app.apply(Action::SeekBy {
+            by: step,
+            forward: true,
+        });
+        assert_eq!(
+            app.playback.position,
+            Duration::from_secs(200),
+            "not past the end"
+        );
+
+        app.apply(Action::ToggleLike);
+        assert!(app.likes.liked("v1"), "liked at once");
+
+        // Signed out there is no heart, so the like key does nothing.
+        app.auth.status = AuthStatus::SignedOut;
+        app.apply(Action::ToggleLike);
+        assert!(app.likes.liked("v1"), "no unlike either");
     }
 
     #[test]

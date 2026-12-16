@@ -506,6 +506,12 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
 
             ui.add_space(12.0);
 
+            section_card(ui, palette, "Keyboard shortcuts", |ui| {
+                shortcuts(ui);
+            });
+
+            ui.add_space(12.0);
+
             // 5. About & Feedback
             section_card(ui, palette, "About & Feedback", |ui| {
                 ui.label(
@@ -529,12 +535,6 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                         ui.ctx().open_url(egui::OpenUrl::new_tab(FEATURE_REQUEST_URL));
                     }
                 });
-                ui.add_space(10.0);
-                coming_soon_row(
-                    ui,
-                    "Keyboard shortcuts",
-                    "View and customize global and window keyboard shortcuts.",
-                );
             });
 
             ui.add_space(16.0);
@@ -624,6 +624,34 @@ fn section_card(
             ui.label(RichText::new(title).size(15.0).strong());
             ui.add_space(8.0);
             add_contents(ui);
+        });
+}
+
+/// The list of keyboard shortcuts, with Cmd or Ctrl as on this computer.
+fn shortcuts(ui: &mut egui::Ui) {
+    ui.label(
+        RichText::new(
+            "Single keys work while you aren't typing in a field. Those marked * also need \
+             no button or slider selected: click an empty spot first.",
+        )
+        .weak()
+        .small(),
+    );
+    ui.add_space(6.0);
+    let modifier = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    egui::Grid::new("settings_shortcuts")
+        .num_columns(2)
+        .spacing([24.0, 6.0])
+        .show(ui, |ui| {
+            for (keys, what) in super::keys::SHORTCUTS {
+                ui.label(RichText::new(keys.replace("{mod}", modifier)).monospace());
+                ui.label(*what);
+                ui.end_row();
+            }
         });
 }
 

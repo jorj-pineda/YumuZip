@@ -36,6 +36,9 @@ browser, Electron or telemetry.
 - Like a track, save it to a playlist and revisit your library.
 - Read lyrics when available or switch to the Mini player with
   `Ctrl+Shift+M` (`Cmd+Shift+M` on macOS).
+- Control playback from the keyboard: Space, the arrow keys, `S` for
+  shuffle, `R` for repeat and `=` to like a song. Settings lists every
+  shortcut.
 
 You can search and browse without signing in. **Playback in the app requires
 YouTube Music Premium.**
