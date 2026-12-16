@@ -1442,11 +1442,18 @@ impl Playback {
             if active.link.advanced.load(Ordering::Acquire) {
                 return Err(PlayError::Seek("the song already ended".into()));
             }
-            slot.next.take();
+            let held = slot.next.take();
             drop(slot);
             // Open the replacement output before dropping the old stream,
             // avoiding `Player::clear()` which can hang on device loss.
-            let next_output = self.open_output(&new_stream)?;
+            let next_output = match self.open_output(&new_stream) {
+                Ok(next_output) => next_output,
+                Err(e) => {
+                    // The old output plays on: give it its next song back.
+                    active.link.slot.lock().unwrap().next = held;
+                    return Err(e);
+                }
+            };
             *output = Some(next_output);
         }
         // Replacing `self.stream` drops the previous `PcmStream`, stopping its
