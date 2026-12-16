@@ -500,12 +500,7 @@ impl App {
         match &self.setup {
             Setup::Ready if follows => {
                 self.player
-                    .play_following(self.playback.generation, video_id, next_id);
-                if paused {
-                    // Before the player takes the song over, so it never
-                    // plays a moment.
-                    self.player.pause(self.playback.generation);
-                }
+                    .play_following(self.playback.generation, video_id, next_id, paused);
             }
             Setup::Ready => self
                 .player
@@ -10049,7 +10044,7 @@ mod tests {
         let plays = |app: &App| app.player.test_plays.lock().unwrap().clone();
         assert_eq!(
             plays(&app),
-            [("a".to_owned(), false)],
+            [("a".to_owned(), false, false)],
             "chosen: from the start"
         );
 
@@ -10060,7 +10055,7 @@ mod tests {
         });
         assert_eq!(
             plays(&app).last(),
-            Some(&("b".to_owned(), true)),
+            Some(&("b".to_owned(), true, false)),
             "the next song carries on if it already took over"
         );
         assert!(app.player.test_stops.lock().unwrap().is_empty());
@@ -10081,7 +10076,11 @@ mod tests {
             generation,
             error: None,
         });
-        assert_eq!(plays(&app).last(), Some(&("b".to_owned(), true)));
+        assert_eq!(
+            plays(&app).last(),
+            Some(&("b".to_owned(), true, true)),
+            "asked to play paused, in the same command"
+        );
         assert_eq!(app.playback.status, PlayStatus::Loading { paused: true });
         assert!(
             app.player.desired_paused_for_test(),

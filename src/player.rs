@@ -1667,9 +1667,10 @@ pub struct PlayerController {
     tx: Option<mpsc::Sender<PlayerCommand>>,
     #[cfg(test)]
     test_events_tx: mpsc::Sender<PlayerEvent>,
-    /// Songs asked to play, and whether each follows one that ended.
+    /// Songs asked to play: whether each follows one that ended, and
+    /// whether it starts paused.
     #[cfg(test)]
-    pub test_plays: Mutex<Vec<(String, bool)>>,
+    pub test_plays: Mutex<Vec<(String, bool, bool)>>,
     /// Generations asked to stop.
     #[cfg(test)]
     pub test_stops: Mutex<Vec<u64>>,
@@ -1758,13 +1759,20 @@ impl PlayerController {
     }
 
     pub fn play(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
-        self.send_play(generation, video_id, next_video_id, false);
+        self.send_play(generation, video_id, next_video_id, false, false);
     }
 
-    /// Play the song that follows the one that just ended. If it already
-    /// took over with no gap, it carries on; [`Self::play`] starts it over.
-    pub fn play_following(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
-        self.send_play(generation, video_id, next_video_id, true);
+    /// Play the song that follows the one that just ended, `paused` if the
+    /// user paused as it ended. If it already took over with no gap, it
+    /// carries on; [`Self::play`] starts it over.
+    pub fn play_following(
+        &self,
+        generation: u64,
+        video_id: String,
+        next_video_id: Option<String>,
+        paused: bool,
+    ) {
+        self.send_play(generation, video_id, next_video_id, true, paused);
     }
 
     fn send_play(
@@ -1773,14 +1781,16 @@ impl PlayerController {
         video_id: String,
         next_video_id: Option<String>,
         continues: bool,
+        paused: bool,
     ) {
         #[cfg(test)]
         self.test_plays
             .lock()
             .unwrap()
-            .push((video_id.clone(), continues));
+            .push((video_id.clone(), continues, paused));
         self.latest_gen.store(generation, Ordering::Release);
-        self.desired_paused.store(false, Ordering::Release);
+        // Before the command, so the worker never sees it unpaused.
+        self.desired_paused.store(paused, Ordering::Release);
         self.cancel_wait();
         if let Some(tx) = &self.tx {
             let _ = tx.send(PlayerCommand::Play {
