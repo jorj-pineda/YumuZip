@@ -2989,6 +2989,19 @@ mod tests {
     }
 
     #[test]
+    fn a_held_song_with_nothing_after_it_ends_once_released() {
+        let only = finished_stream(0.5, 1);
+        let (mut chain, link) = chain(&only, None);
+        link.slot.lock().unwrap().held = true;
+        assert_eq!(chain.next(), Some(0.5));
+        assert_eq!(chain.next(), Some(-0.5));
+        assert_eq!(chain.next(), Some(0.0), "waits while held");
+        assert_eq!(chain.next(), Some(0.0));
+        link.slot.lock().unwrap().held = false;
+        assert_eq!(chain.next(), None, "ends once the seek lets go");
+    }
+
+    #[test]
     fn a_busy_slot_plays_a_whole_silent_frame_rather_than_wait() {
         let first = finished_stream(0.5, 1);
         let second = finished_stream(0.25, 1);
