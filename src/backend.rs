@@ -558,11 +558,12 @@ pub enum Event {
         request: u64,
         result: Result<(), String>,
     },
-    /// How loud a song is, in dB above YouTube Music's target level
-    /// (`None` when it could not be learned).
+    /// How loud a song is, in dB above YouTube Music's target level:
+    /// `Ok(None)` when YouTube Music gave none, an error when it could not be
+    /// asked (worth trying again later).
     LoudnessLoaded {
         video_id: String,
-        loudness_db: Option<f32>,
+        result: Result<Option<f32>, String>,
     },
     /// The words of a song loaded: `None` when YouTube Music has none.
     LyricsLoaded {
@@ -1280,14 +1281,11 @@ impl Backend {
             return;
         };
         runtime.spawn(async move {
-            let loudness_db = match http.get_or_init(build_artwork_http_client) {
+            let result = match http.get_or_init(build_artwork_http_client) {
                 Ok(http) => fetch_loudness(http, &video_id).await,
-                Err(_) => None,
+                Err(()) => Err("no web client".into()),
             };
-            let _ = events.send(Event::LoudnessLoaded {
-                video_id,
-                loudness_db,
-            });
+            let _ = events.send(Event::LoudnessLoaded { video_id, result });
             window.request_repaint();
         });
     }
@@ -2797,7 +2795,7 @@ const MAX_PLAYER_BYTES: usize = 2 * 1024 * 1024;
 
 /// How loud `video_id` is in dB above the target level, as YouTube's iOS
 /// app is told.
-async fn fetch_loudness(client: &reqwest::Client, video_id: &str) -> Option<f32> {
+async fn fetch_loudness(client: &reqwest::Client, video_id: &str) -> Result<Option<f32>, String> {
     let body = serde_json::json!({
         "context": {
             "client": {
@@ -2823,18 +2821,19 @@ async fn fetch_loudness(client: &reqwest::Client, video_id: &str) -> Option<f32>
         .json(&body)
         .send()
         .await
-        .ok()?;
-    if !response.status().is_success() {
-        return None;
+        .map_err(|e| e.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("the server answered {status}"));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.ok()? {
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
         if bytes.len().saturating_add(chunk.len()) > MAX_PLAYER_BYTES {
-            return None;
+            return Err("the answer was too large".into());
         }
         bytes.extend_from_slice(&chunk);
     }
-    parse_loudness(&bytes)
+    Ok(parse_loudness(&bytes))
 }
 
 /// The loudness of the stream YumuZip plays (AAC, itag 140, else Opus 251),

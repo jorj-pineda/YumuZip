@@ -37,7 +37,8 @@ pub struct LoudnessControl {
 
 #[derive(Debug, Default)]
 struct Known {
-    by_song: HashMap<String, f32>,
+    /// `None` for a song YouTube Music gave no loudness for.
+    by_song: HashMap<String, Option<f32>>,
     order: Vec<String>,
 }
 
@@ -47,8 +48,9 @@ impl LoudnessControl {
         self.version.fetch_add(1, Ordering::Release);
     }
 
-    /// Remember `video_id`'s loudness in dB relative to the target.
-    pub fn learn(&self, video_id: &str, loudness_db: f32) {
+    /// Remember `video_id`'s loudness in dB relative to the target, or that
+    /// it has none.
+    pub fn learn(&self, video_id: &str, loudness_db: Option<f32>) {
         let mut known = self.known.lock().unwrap();
         if known
             .by_song
@@ -69,6 +71,11 @@ impl LoudnessControl {
         self.version.load(Ordering::Acquire)
     }
 
+    /// Whether `video_id`'s loudness was learned and is still remembered.
+    pub fn knows(&self, video_id: &str) -> bool {
+        self.known.lock().unwrap().by_song.contains_key(video_id)
+    }
+
     /// The gain `video_id` plays at: 1.0 when normalization is off or its
     /// loudness is not known yet.
     pub fn gain(&self, video_id: &str) -> f32 {
@@ -81,6 +88,7 @@ impl LoudnessControl {
             .by_song
             .get(video_id)
             .copied()
+            .flatten()
             .map_or(1.0, gain_for)
     }
 }
@@ -91,16 +99,53 @@ impl LoudnessControl {
 pub struct Level(AtomicU32);
 
 impl Level {
-    pub fn new(gain: f32) -> Arc<Self> {
+    fn new(gain: f32) -> Arc<Self> {
         Arc::new(Self(AtomicU32::new(gain.to_bits())))
     }
 
-    pub fn set(&self, gain: f32) {
+    fn set(&self, gain: f32) {
         self.0.store(gain.to_bits(), Ordering::Relaxed);
     }
 
     fn get(&self) -> f32 {
         f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
+/// The gain one song plays at, read again from the control whenever its
+/// output opens, so a loudness learned while the song was loading or paused
+/// is there from the first sample.
+#[derive(Debug)]
+pub struct SongGain {
+    control: Arc<LoudnessControl>,
+    video_id: String,
+    level: Arc<Level>,
+}
+
+impl SongGain {
+    pub fn new(control: Arc<LoudnessControl>, video_id: String) -> Self {
+        let level = Level::new(control.gain(&video_id));
+        Self {
+            control,
+            video_id,
+            level,
+        }
+    }
+
+    /// Unity gain, for playback outside the app.
+    pub fn unity() -> Self {
+        Self::new(Arc::default(), String::new())
+    }
+
+    /// Look the gain up again; a playing output glides to it.
+    pub fn refresh(&self) {
+        self.level.set(self.control.gain(&self.video_id));
+    }
+
+    /// `source` played at this song's current gain.
+    pub fn leveled<S: Source>(&self, source: S) -> Leveled<S> {
+        self.refresh();
+        Leveled::new(source, self.level.clone())
     }
 }
 
@@ -120,7 +165,7 @@ pub struct Leveled<S> {
 
 impl<S: Source> Leveled<S> {
     /// Starts at the level's gain, with nothing to glide from.
-    pub fn new(inner: S, level: Arc<Level>) -> Self {
+    fn new(inner: S, level: Arc<Level>) -> Self {
         let channels = usize::from(inner.channels().get());
         let frames = GLIDE.as_secs_f32() * inner.sample_rate().get() as f32;
         Self {
@@ -190,13 +235,13 @@ mod tests {
     #[test]
     fn a_song_plays_at_its_gain_only_while_normalization_is_on() {
         let control = LoudnessControl::default();
-        control.learn("loud", 6.0);
+        control.learn("loud", Some(6.0));
         assert_eq!(control.gain("loud"), 1.0, "off");
         control.set_enabled(true);
         assert!((control.gain("loud") - 0.501).abs() < 0.001);
         assert_eq!(control.gain("unknown"), 1.0);
         let before = control.version();
-        control.learn("other", 1.0);
+        control.learn("other", Some(1.0));
         assert!(control.version() > before, "the player can tell it changed");
     }
 
@@ -205,9 +250,10 @@ mod tests {
         let control = LoudnessControl::default();
         control.set_enabled(true);
         for i in 0..=REMEMBERED {
-            control.learn(&format!("song{i}"), 6.0);
+            control.learn(&format!("song{i}"), Some(6.0));
         }
         assert_eq!(control.gain("song0"), 1.0, "the first was dropped");
+        assert!(!control.knows("song0"), "so the app asks again");
         assert!(control.gain(&format!("song{REMEMBERED}")) < 1.0);
         assert_eq!(control.known.lock().unwrap().by_song.len(), REMEMBERED);
     }
@@ -239,5 +285,31 @@ mod tests {
         );
         // Both channels of a frame get the same gain.
         assert!(after.chunks(2).all(|f| f[0] == f[1]));
+    }
+
+    #[test]
+    fn a_song_without_loudness_is_known_and_left_alone() {
+        let control = LoudnessControl::default();
+        control.set_enabled(true);
+        assert!(!control.knows("plain"));
+        control.learn("plain", None);
+        assert!(control.knows("plain"), "not asked again");
+        assert_eq!(control.gain("plain"), 1.0);
+    }
+
+    #[test]
+    fn loudness_learned_while_loading_applies_from_the_first_sample() {
+        let control = Arc::new(LoudnessControl::default());
+        control.set_enabled(true);
+        let gain = SongGain::new(control.clone(), "loud".into());
+        // Learned after the song was asked to play, before its output opens.
+        control.learn("loud", Some(6.0));
+        let source = SamplesBuffer::new(
+            NonZero::new(1).unwrap(),
+            NonZero::new(48_000).unwrap(),
+            vec![1.0; 4],
+        );
+        let first = gain.leveled(source).next().unwrap();
+        assert!((first - 0.501).abs() < 0.001, "first sample at {first}");
     }
 }

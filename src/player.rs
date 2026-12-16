@@ -10,7 +10,7 @@
 use eframe::egui;
 use rodio::Source;
 
-use crate::loudness::{Level, Leveled, LoudnessControl};
+use crate::loudness::{LoudnessControl, SongGain};
 use std::{
     cell::{Cell, RefCell},
     fmt,
@@ -1083,7 +1083,7 @@ struct ActiveOutput {
 }
 
 impl ActiveOutput {
-    fn open(stream: &PcmStream, volume: f32, level: &Arc<Level>) -> Result<Self, PlayError> {
+    fn open(stream: &PcmStream, volume: f32, gain: &SongGain) -> Result<Self, PlayError> {
         let mut sink = rodio::DeviceSinkBuilder::open_default_sink()
             .map_err(|e| PlayError::Output(e.to_string()))?;
         // Stopping is expected; do not print rodio's warning about it.
@@ -1091,7 +1091,7 @@ impl ActiveOutput {
         let out = rodio::Player::connect_new(sink.mixer());
         // Set volume before appending so the first sample plays at this level.
         out.set_volume(volume.clamp(0.0, 1.0));
-        out.append(Leveled::new(stream.consumer(), level.clone()));
+        out.append(gain.leveled(stream.consumer()));
         Ok(Self { _sink: sink, out })
     }
 }
@@ -1106,7 +1106,7 @@ pub struct Playback {
     duration: Option<Duration>,
     volume: Cell<f32>,
     /// This song's loudness normalization gain.
-    level: Arc<Level>,
+    gain: SongGain,
     /// Deferred seek target set while paused so paused seeks return
     /// immediately without waiting for the download.
     pending_paused_seek: Cell<Option<Duration>>,
@@ -1119,7 +1119,7 @@ impl Playback {
         Self::start_with_cancel(
             audio,
             volume,
-            Level::new(1.0),
+            SongGain::unity(),
             false,
             Arc::new(AtomicBool::new(false)),
         )
@@ -1130,7 +1130,7 @@ impl Playback {
     fn start_with_cancel(
         audio: Audio,
         volume: f32,
-        level: Arc<Level>,
+        gain: SongGain,
         start_paused: bool,
         cancel_reader: Arc<AtomicBool>,
     ) -> Result<Self, PlayError> {
@@ -1156,7 +1156,7 @@ impl Playback {
         let output = if start_paused {
             None
         } else {
-            Some(ActiveOutput::open(&stream, volume, &level)?)
+            Some(ActiveOutput::open(&stream, volume, &gain)?)
         };
         Ok(Self {
             output: RefCell::new(output),
@@ -1164,7 +1164,7 @@ impl Playback {
             audio,
             duration,
             volume: Cell::new(volume),
-            level,
+            gain,
             pending_paused_seek: Cell::new(None),
         })
     }
@@ -1222,7 +1222,7 @@ impl Playback {
                     Duration::ZERO,
                     Some((cancel.clone(), self.audio.download.clone())),
                 )?;
-                let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.level)?;
+                let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.gain)?;
                 *self.stream.borrow_mut() = new_stream;
                 *self.output.borrow_mut() = Some(next_output);
                 self.pending_paused_seek.set(None);
@@ -1240,7 +1240,7 @@ impl Playback {
                 return Ok(false);
             }
             let new_stream = self.build_seeked_stream(target, len)?;
-            let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.level)?;
+            let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.gain)?;
             *self.stream.borrow_mut() = new_stream;
             *self.output.borrow_mut() = Some(next_output);
             self.pending_paused_seek.set(None);
@@ -1250,7 +1250,7 @@ impl Playback {
             return Ok(false);
         }
         let stream = self.stream.borrow();
-        let next_output = ActiveOutput::open(&stream, self.volume.get(), &self.level)?;
+        let next_output = ActiveOutput::open(&stream, self.volume.get(), &self.gain)?;
         *self.output.borrow_mut() = Some(next_output);
         Ok(true)
     }
@@ -1328,7 +1328,7 @@ impl Playback {
         if output.is_some() {
             // Open the replacement output before dropping the old stream,
             // avoiding `Player::clear()` which can hang on device loss.
-            let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.level)?;
+            let next_output = ActiveOutput::open(&new_stream, self.volume.get(), &self.gain)?;
             *output = Some(next_output);
         }
         // Replacing `self.stream` drops the previous `PcmStream`, stopping its
@@ -1513,9 +1513,15 @@ impl PlayerController {
         self.loudness.set_enabled(enabled);
     }
 
-    /// Tell the player how loud a song is, in dB above the target level.
-    pub fn learn_loudness(&self, video_id: &str, loudness_db: f32) {
+    /// Tell the player how loud a song is, in dB above the target level, or
+    /// that YouTube Music gave none.
+    pub fn learn_loudness(&self, video_id: &str, loudness_db: Option<f32>) {
         self.loudness.learn(video_id, loudness_db);
+    }
+
+    /// Whether the player still remembers `video_id`'s loudness.
+    pub fn knows_loudness(&self, video_id: &str) -> bool {
+        self.loudness.knows(video_id)
     }
 
     pub fn play(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
@@ -1644,9 +1650,8 @@ fn player_worker(
         volume: desired_volume,
         loudness,
     } = desired;
-    // The playing song and its gain, followed when the app learns its
-    // loudness or turns normalization on or off.
-    let mut playing_level: Option<(String, Arc<Level>)> = None;
+    // The playing song's gain follows when the app learns its loudness or
+    // turns normalization on or off.
     let mut loudness_seen = loudness.version();
     let send = |event: PlayerEvent| {
         let _ = ev_tx.send(event);
@@ -1984,12 +1989,10 @@ fn player_worker(
                     }
                     let start_paused = desired_paused.load(Ordering::Acquire);
                     let start_volume = f32::from_bits(desired_volume.load(Ordering::Acquire));
-                    let level = Level::new(loudness.gain(&video_id));
-                    playing_level = Some((video_id.clone(), level.clone()));
                     let started = Playback::start_with_cancel(
                         audio,
                         start_volume,
-                        level,
+                        SongGain::new(loudness.clone(), video_id),
                         start_paused,
                         cancel_flag,
                     );
@@ -2047,8 +2050,8 @@ fn player_worker(
 
         if loudness.version() != loudness_seen {
             loudness_seen = loudness.version();
-            if let Some((video_id, level)) = &playing_level {
-                level.set(loudness.gain(video_id));
+            if let Some((_, pb)) = &current {
+                pb.gain.refresh();
             }
         }
 

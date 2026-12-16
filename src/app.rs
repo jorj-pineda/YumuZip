@@ -56,6 +56,8 @@ enum Setup {
 /// Music lists the change within seconds; after this, its pages are trusted
 /// again, so a change made in another app shows.
 const PLAYLIST_EDIT_LIFETIME: Duration = Duration::from_secs(120);
+/// How long after a failed loudness ask the song is asked about again.
+const LOUDNESS_RETRY: Duration = Duration::from_secs(60);
 
 /// A song added to or removed from a playlist this sign-in, as its pages
 /// should show it.
@@ -184,8 +186,12 @@ pub struct App {
     color_from_art: bool,
     /// Whether loud songs are turned down to a common level.
     normalize_volume: bool,
-    /// Songs whose loudness was asked for, so each is asked once.
-    loudness_asked: HashSet<String>,
+    /// Songs whose loudness is being asked for. Answers live in the
+    /// player, which remembers them.
+    loudness_asking: HashSet<String>,
+    /// Songs whose loudness could not be asked for, and when, so a failure
+    /// is tried again later but not on every frame.
+    loudness_failed: HashMap<String, Instant>,
     /// How Autoplay and Start radio pick follow-up songs.
     radio_mode: RadioMode,
     /// The radio request Autoplay started, cancelled if Autoplay is turned off.
@@ -323,7 +329,8 @@ impl App {
             autoplay: settings.autoplay,
             color_from_art: settings.color_from_art,
             normalize_volume: settings.normalize_volume,
-            loudness_asked: HashSet::new(),
+            loudness_asking: HashSet::new(),
+            loudness_failed: HashMap::new(),
             radio_mode: settings.radio_mode,
             autoplay_request: None,
             radio_declined: None,
@@ -1813,12 +1820,19 @@ impl App {
                     }
                 }
             }
-            Event::LoudnessLoaded {
-                video_id,
-                loudness_db,
-            } => {
-                if let Some(db) = loudness_db {
-                    self.player.learn_loudness(&video_id, db);
+            Event::LoudnessLoaded { video_id, result } => {
+                self.loudness_asking.remove(&video_id);
+                match result {
+                    Ok(db) => {
+                        self.loudness_failed.remove(&video_id);
+                        self.player.learn_loudness(&video_id, db);
+                    }
+                    Err(_) => {
+                        if self.loudness_failed.len() >= 1024 {
+                            self.loudness_failed.clear();
+                        }
+                        self.loudness_failed.insert(video_id, Instant::now());
+                    }
                 }
             }
             Event::LyricsLoaded { request, result } => {
@@ -3057,9 +3071,14 @@ impl App {
             .load_for_you(self.auth.attempt, self.home.for_you_request);
     }
 
-    /// Asks how loud the playing and the next song are, once each, so the
-    /// player knows before they start.
+    /// Asks how loud the playing and the next song are, so the player knows
+    /// before they start: once each while the player remembers the answer,
+    /// and again a while after a failed ask.
     fn sync_loudness(&mut self) {
+        self.sync_loudness_at(Instant::now());
+    }
+
+    fn sync_loudness_at(&mut self, now: Instant) {
         if !self.normalize_volume {
             return;
         }
@@ -3072,13 +3091,18 @@ impl App {
             next.map(|item| item.track.id.as_str()),
         ];
         for video_id in wanted.into_iter().flatten() {
-            if !self.loudness_asked.contains(video_id) {
-                if self.loudness_asked.len() >= 1024 {
-                    self.loudness_asked.clear();
-                }
-                self.loudness_asked.insert(video_id.to_owned());
-                self.backend.load_loudness(video_id.to_owned());
+            let failed_lately = self
+                .loudness_failed
+                .get(video_id)
+                .is_some_and(|at| now.saturating_duration_since(*at) < LOUDNESS_RETRY);
+            if self.loudness_asking.contains(video_id)
+                || failed_lately
+                || self.player.knows_loudness(video_id)
+            {
+                continue;
             }
+            self.loudness_asking.insert(video_id.to_owned());
+            self.backend.load_loudness(video_id.to_owned());
         }
     }
 
@@ -10046,27 +10070,50 @@ mod tests {
             start_index: 0,
             from: None,
         });
-        app.sync_loudness();
-        let asked = |app: &App| {
-            let mut ids: Vec<_> = app.loudness_asked.iter().cloned().collect();
+        let asking = |app: &App| {
+            let mut ids: Vec<_> = app.loudness_asking.iter().cloned().collect();
             ids.sort();
             ids
         };
-        assert_eq!(asked(&app), ["a", "b"], "the playing song and the next");
-        app.sync_loudness();
-        assert_eq!(asked(&app).len(), 2, "not asked again");
+        let answer = |app: &mut App, id: &str, result| {
+            app.handle(Event::LoudnessLoaded {
+                video_id: id.into(),
+                result,
+            });
+        };
+        let start = Instant::now();
+        app.sync_loudness_at(start);
+        assert_eq!(asking(&app), ["a", "b"], "the playing song and the next");
+        answer(&mut app, "a", Ok(Some(6.0)));
+        answer(&mut app, "b", Ok(None));
+        app.sync_loudness_at(start);
+        assert!(
+            asking(&app).is_empty(),
+            "answered songs are not asked again"
+        );
+
+        // Forgotten by the player (it keeps only so many): asked again.
+        app.player = PlayerController::noop(1.0);
+        app.sync_loudness_at(start);
+        assert_eq!(asking(&app), ["a", "b"]);
+
+        // A failed ask waits a while, then is tried again.
+        answer(&mut app, "a", Err("offline".into()));
+        answer(&mut app, "b", Ok(None));
+        app.sync_loudness_at(start + Duration::from_secs(1));
+        assert!(asking(&app).is_empty(), "not on every frame");
+        app.sync_loudness_at(start + LOUDNESS_RETRY + Duration::from_secs(1));
+        assert_eq!(asking(&app), ["a"], "tried again later");
+        answer(&mut app, "a", Ok(Some(6.0)));
 
         app.apply(Action::ToggleNormalizeVolume);
         assert!(!app.current_settings().normalize_volume, "saved off");
         app.apply(Action::NextTrack);
-        app.sync_loudness();
-        assert!(!asked(&app).contains(&"c".to_owned()), "off asks nothing");
+        app.sync_loudness_at(start);
+        assert!(asking(&app).is_empty(), "off asks nothing");
         app.apply(Action::ToggleNormalizeVolume);
-        app.sync_loudness();
-        assert!(
-            asked(&app).contains(&"c".to_owned()),
-            "back on, the next is asked"
-        );
+        app.sync_loudness_at(start);
+        assert_eq!(asking(&app), ["c"], "back on, the next is asked");
     }
 
     #[test]
