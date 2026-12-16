@@ -2838,13 +2838,14 @@ async fn fetch_loudness(client: &reqwest::Client, video_id: &str) -> Result<Opti
 
 /// The loudness of the stream YumuZip plays (AAC, itag 140, else Opus 251),
 /// else of any audio stream.
-/// An answer that is not the player's JSON (a gateway's error page, say)
-/// is an error, so it is asked again later.
+/// An answer that is not the player's (a gateway's error page or JSON
+/// error, say) is an error, so it is asked again later.
 fn parse_loudness(bytes: &[u8]) -> Result<Option<f32>, String> {
     use serde::Deserialize;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Answer {
+        playability_status: Option<serde::de::IgnoredAny>,
         streaming_data: Option<StreamingData>,
     }
     #[derive(Deserialize)]
@@ -2861,7 +2862,11 @@ fn parse_loudness(bytes: &[u8]) -> Result<Option<f32>, String> {
     }
     let answer = serde_json::from_slice::<Answer>(bytes).map_err(|e| e.to_string())?;
     let Some(streaming) = answer.streaming_data else {
-        return Ok(None);
+        // The player says why it has no streams; anything else is not it.
+        return match answer.playability_status {
+            Some(_) => Ok(None),
+            None => Err("not a player answer".into()),
+        };
     };
     let formats = streaming.adaptive_formats;
     let loudness = |itag: Option<u32>| {
@@ -5132,6 +5137,11 @@ mod tests {
         assert!(
             parse_loudness(b"<html>maintenance</html>").is_err(),
             "not an answer: asked again later"
+        );
+        let gateway = br#"{"error":{"code":503,"message":"Service unavailable"}}"#;
+        assert!(
+            parse_loudness(gateway).is_err(),
+            "a JSON error is not one either"
         );
     }
 
