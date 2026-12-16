@@ -287,7 +287,7 @@ impl<S: Source> Equalized<S> {
     }
 
     /// The highest point of the whole curve, sampled every twelfth of an
-    /// octave from 20 Hz and at Nyquist, where a high shelf peaks.
+    /// octave from 20 Hz, and at DC and Nyquist, where the shelves peak.
     fn peak_gain(&self) -> f32 {
         let gain_at = |w: f32| -> f32 {
             self.stages
@@ -297,7 +297,7 @@ impl<S: Source> Equalized<S> {
                 .product()
         };
         let nyquist = self.sample_rate / 2.0;
-        let mut peak = gain_at(std::f32::consts::PI);
+        let mut peak = gain_at(0.0).max(gain_at(std::f32::consts::PI));
         let mut freq = 20.0f32;
         while freq < nyquist {
             peak = peak.max(gain_at(std::f32::consts::TAU * freq / self.sample_rate));
@@ -464,7 +464,10 @@ mod tests {
         middle[4..7].copy_from_slice(&[12.0; 3]);
         let mut top = [0.0; 10];
         top[9] = 12.0;
+        let mut bottom = [0.0; 10];
+        bottom[0] = 12.0;
         let cases = [
+            (bottom, vec![10.0, 16.0, 32.0]),
             (middle, vec![400.0, 700.0, 1000.0, 1400.0, 2500.0]),
             (top, vec![16_000.0, 20_000.0, 22_000.0, 23_500.0]),
         ];
