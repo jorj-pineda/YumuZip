@@ -544,31 +544,39 @@ mod tests {
                 response.bytes().await.unwrap().to_vec()
             })
         };
+        let has_file = |release: &serde_json::Value, name: &str| {
+            release["assets"].as_array().unwrap().iter().any(|asset| {
+                asset["name"].as_str() == Some(name) && asset["state"].as_str() == Some("uploaded")
+            })
+        };
+        // What the in-app update downloads on each platform (src/self_update.rs
+        // asset_name), checked against the release's SHA256SUMS.txt.
         let has_files = |release: &serde_json::Value, version: &str, suffixes: &[&str]| {
             for suffix in suffixes {
                 let name = format!("YumuZip-{version}-{suffix}");
-                let uploaded = release["assets"].as_array().unwrap().iter().any(|asset| {
-                    asset["name"].as_str() == Some(name.as_str())
-                        && asset["state"].as_str() == Some("uploaded")
-                });
-                assert!(uploaded, "v{version} has no {name}");
+                assert!(has_file(release, &name), "v{version} has no {name}");
             }
+            assert!(
+                has_file(release, "SHA256SUMS.txt"),
+                "v{version} has no SHA256SUMS.txt"
+            );
         };
+        let self_update = [
+            "windows-x86_64.zip",
+            "macos-universal.app.zip",
+            "linux-x86_64.tar.gz",
+        ];
 
         // Stable, which the website and new installs use: a stable release
-        // with a download for every platform.
+        // with the website's macOS disk image and every in-app update file.
         let latest = get(LATEST_RELEASE_API);
         let latest: serde_json::Value = serde_json::from_slice(&latest).unwrap();
         let tag = latest["tag_name"].as_str().unwrap();
         let (major, minor, patch) = parse_stable_version(tag).expect("latest is vX.Y.Z");
         assert_eq!(latest["prerelease"].as_bool(), Some(false));
         let stable = format!("{major}.{minor}.{patch}");
-        let website = [
-            "windows-x86_64.zip",
-            "macos-universal.dmg",
-            "linux-x86_64.tar.gz",
-        ];
-        has_files(&latest, &stable, &website);
+        has_files(&latest, &stable, &["macos-universal.dmg"]);
+        has_files(&latest, &stable, &self_update);
 
         // Nightly: an old copy finds the newest release, and that release
         // has the file each platform's in-app update installs.
@@ -583,22 +591,22 @@ mod tests {
             .iter()
             .find(|release| release["tag_name"].as_str() == Some(&format!("v{}", newest.version)))
             .unwrap();
-        has_files(
-            newest_release,
-            &newest.version,
-            &[
-                "windows-x86_64.zip",
-                "macos-universal.app.zip",
-                "linux-x86_64.tar.gz",
-            ],
-        );
+        has_files(newest_release, &newest.version, &self_update);
 
-        // 0.1.1 and older look for one release tagged `nightly` on their
-        // Nightly channel and call a missing one "up to date". It stays
-        // published, pointing at the downloads, so those copies find it.
+        // 0.1.1 and 0.1.2 look for one release tagged `nightly` on their
+        // Nightly channel, call a missing one "up to date", and open its page
+        // for an update. It stays published and sends them to the releases
+        // list, whose newest entry is checked above.
         let legacy = get("https://api.github.com/repos/jorj-pineda/YumuZip/releases/tags/nightly");
         let legacy: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
         assert_eq!(legacy["draft"].as_bool(), Some(false));
         assert_eq!(legacy["prerelease"].as_bool(), Some(true));
+        assert!(
+            legacy["body"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("(https://github.com/jorj-pineda/YumuZip/releases)"),
+            "the nightly release page does not link the releases list"
+        );
     }
 }
