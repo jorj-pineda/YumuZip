@@ -1998,6 +1998,10 @@ fn player_worker(
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
+        } else if current.as_ref().is_some_and(|(_, pb)| pb.advanced()) {
+            // Paused just after the next song took over: tell the app before
+            // idling, or it would wait on the old song until the next command.
+            None
         } else {
             // Idle (stopped or paused): block with 0% CPU until a command arrives.
             match cmd_rx.recv() {
