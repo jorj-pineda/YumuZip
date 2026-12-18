@@ -34,6 +34,7 @@ browser, Electron or telemetry.
 - Open the queue beside the page you're browsing, start a radio station
   from a song or let autoplay pick what comes next.
 - Like a track, save it to a playlist and revisit your library.
+- Find songs you played again under History, kept on your computer.
 - Read lyrics when available or switch to the Mini player with
   `Ctrl+Shift+M` (`Cmd+Shift+M` on macOS).
 - Control playback from the keyboard: Space, the arrow keys, `S` for
