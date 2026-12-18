@@ -57,6 +57,28 @@ impl History {
         self.tracks.truncate(MAX_HISTORY);
         true
     }
+
+    /// Applies `changes` to the history saved at `path` and writes it back,
+    /// so the file keeps what another open window saved in the meantime.
+    pub fn apply_to_file(changes: &[HistoryChange], path: &Path) -> io::Result<()> {
+        let mut history = Self::load_from(path);
+        for change in changes {
+            match change {
+                HistoryChange::Played(track) => {
+                    history.record(track);
+                }
+                HistoryChange::Cleared => history.tracks.clear(),
+            }
+        }
+        history.save_to(path)
+    }
+}
+
+/// One change to the saved history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HistoryChange {
+    Played(PlayTrack),
+    Cleared,
 }
 
 #[cfg(test)]
@@ -102,6 +124,31 @@ mod tests {
         }
         assert_eq!(history.tracks.len(), MAX_HISTORY);
         assert_eq!(history.tracks[0].id, (MAX_HISTORY + 4).to_string());
+    }
+
+    #[test]
+    fn changes_apply_on_top_of_what_another_window_saved() {
+        let dir = std::env::temp_dir().join(format!("yumu-history-merge-{}", std::process::id()));
+        let path = dir.join("history.json");
+        // Another window saved "a" since this one loaded.
+        History::apply_to_file(&[HistoryChange::Played(track("a"))], &path).unwrap();
+        History::apply_to_file(&[HistoryChange::Played(track("b"))], &path).unwrap();
+        let ids: Vec<_> = History::load_from(&path)
+            .tracks
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        assert_eq!(ids, ["b", "a"]);
+        // A clear in one window is not undone by a later play in another.
+        History::apply_to_file(&[HistoryChange::Cleared], &path).unwrap();
+        History::apply_to_file(&[HistoryChange::Played(track("c"))], &path).unwrap();
+        let ids: Vec<_> = History::load_from(&path)
+            .tracks
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        assert_eq!(ids, ["c"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

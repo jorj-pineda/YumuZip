@@ -255,6 +255,8 @@ pub struct App {
     radio_request: u64,
     /// Songs played in YumuZip, newest first, for the History page.
     history: crate::history::History,
+    /// The playback generation last put in History, so a song counts once.
+    history_generation: Option<u64>,
     /// The lyrics panel and the words it holds.
     lyrics: LyricsView,
     /// Whether the Queue panel is open at the right. Only one of it and the
@@ -379,6 +381,7 @@ impl App {
             player,
             radio_request: 0,
             history: crate::history::History::default(),
+            history_generation: None,
             lyrics: LyricsView::default(),
             queue_open: false,
             likes: ui::likes::Likes::default(),
@@ -661,15 +664,22 @@ impl App {
     }
 
     /// Puts the song whose audio just started at the top of History.
+    /// Only once it is heard: a song that loads paused counts when resumed,
+    /// and one skipped before that never counts.
     fn record_history(&mut self) {
-        if self.playback.status == PlayStatus::Stopped {
+        let generation = self.playback.generation;
+        if self.playback.status != PlayStatus::Playing
+            || self.history_generation == Some(generation)
+        {
             return;
         }
         let Some(item) = self.playback.index.and_then(|i| self.playback.queue.get(i)) else {
             return;
         };
+        self.history_generation = Some(generation);
         if self.history.record(&item.track) {
-            self.backend.save_history(self.history.clone());
+            self.backend
+                .save_history(crate::history::HistoryChange::Played(item.track.clone()));
         }
     }
 
@@ -710,6 +720,7 @@ impl App {
                             self.playback.error = None;
                             self.playback.needs_sign_in_prompt = false;
                             self.playback.status = PlayStatus::Playing;
+                            self.record_history();
                         }
                         Err(error) => {
                             self.playback.error = Some(error);
@@ -1609,7 +1620,8 @@ impl App {
             }
             Action::ClearHistory => {
                 self.history = crate::history::History::default();
-                self.backend.save_history(self.history.clone());
+                self.backend
+                    .save_history(crate::history::HistoryChange::Cleared);
             }
             Action::SetUpdateChannel(channel) => {
                 // The channel stays put while an update is on its way in
@@ -12275,18 +12287,54 @@ mod tests {
             sign_out_error: None,
         };
         app.apply(Action::PlayQueue {
-            tracks: vec![song("t1", "First Song"), song("t2", "Second Song")],
+            tracks: vec![
+                song("t0", "Skipped Song"),
+                song("t1", "First Song"),
+                song("t2", "Second Song"),
+            ],
             start_index: 0,
             from: None,
         });
-        assert!(
-            app.history.tracks.is_empty(),
-            "nothing is recorded before audio starts"
-        );
+        // Paused while loading, then skipped: never heard, never recorded.
+        app.apply(Action::TogglePause);
         app.handle_player_event(PlayerEvent::Started {
             generation: app.playback.generation,
             duration: None,
         });
+        assert_eq!(app.playback.status, PlayStatus::Paused);
+        assert!(
+            app.history.tracks.is_empty(),
+            "a song that loaded paused is not recorded yet"
+        );
+        app.apply(Action::NextTrack);
+        app.handle_player_event(PlayerEvent::Started {
+            generation: app.playback.generation,
+            duration: None,
+        });
+        if app.playback.status == PlayStatus::Paused {
+            // Still paused: it counts once it is resumed.
+            assert!(app.history.tracks.is_empty());
+            app.apply(Action::TogglePause);
+            let resume_id = app.playback.pending_resume.expect("resume is tracked");
+            app.handle_player_event(PlayerEvent::Resumed {
+                generation: app.playback.generation,
+                resume_id,
+                result: Ok(()),
+            });
+        }
+        let ids: Vec<_> = app.history.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["t1"]);
+        // Pausing and resuming the same song does not record it again.
+        app.apply(Action::TogglePause);
+        app.apply(Action::TogglePause);
+        if let Some(resume_id) = app.playback.pending_resume {
+            app.handle_player_event(PlayerEvent::Resumed {
+                generation: app.playback.generation,
+                resume_id,
+                result: Ok(()),
+            });
+        }
+        assert_eq!(app.history.tracks.len(), 1);
         app.apply(Action::NextTrack);
         app.handle_player_event(PlayerEvent::Started {
             generation: app.playback.generation,

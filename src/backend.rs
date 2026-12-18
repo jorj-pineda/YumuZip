@@ -633,8 +633,8 @@ struct AuthContext {
 }
 
 /// Latest-wins background writer for `settings.json`, never held across disk I/O.
-/// Writes the newest value it was given off the UI thread. Values handed in
-/// while a write runs coalesce, so only the latest reaches the disk, in order.
+/// Writes what it was given off the UI thread, in order. Values handed in
+/// while a write runs are merged into one, so a burst costs one write.
 struct LatestSaver<T> {
     latest: Option<T>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -651,16 +651,19 @@ impl<T> Default for LatestSaver<T> {
 
 type SettingsSaver = LatestSaver<Settings>;
 
-/// Hands `value` to `saver`, starting its writer on `runtime` if none runs.
+/// Hands `value` to `saver`, merged with any value still waiting, and starts
+/// its writer on `runtime` if none runs.
 fn save_latest<T: Send + 'static>(
     runtime: &tokio::runtime::Runtime,
     saver: &Arc<Mutex<LatestSaver<T>>>,
     path: PathBuf,
     value: T,
+    merge: fn(Option<T>, T) -> T,
     write: fn(&T, &Path) -> io::Result<()>,
 ) {
     let mut guard = saver.lock().unwrap();
-    guard.latest = Some(value);
+    let waiting = guard.latest.take();
+    guard.latest = Some(merge(waiting, value));
     if guard.task.is_some() {
         return;
     }
@@ -699,7 +702,7 @@ pub struct Backend {
     settings_path: Option<PathBuf>,
     settings_saver: Arc<Mutex<SettingsSaver>>,
     /// Writes the play history beside the settings.
-    history_saver: Arc<Mutex<LatestSaver<crate::history::History>>>,
+    history_saver: Arc<Mutex<LatestSaver<Vec<crate::history::HistoryChange>>>>,
     /// Dedicated HTTPS client and concurrency limit for cover artwork fetches.
     artwork_http: Arc<OnceLock<Result<reqwest::Client, ()>>>,
     artwork_permits: Arc<tokio::sync::Semaphore>,
@@ -2365,13 +2368,15 @@ impl Backend {
             &self.settings_saver,
             path,
             settings,
+            |_, newest| newest,
             Settings::save_to,
         );
     }
 
-    /// Save the play history atomically off the UI thread, beside the
-    /// settings (`history.json`). Rapid updates coalesce like settings.
-    pub fn save_history(&self, history: crate::history::History) {
+    /// Apply a change to the saved play history (`history.json`, beside the
+    /// settings) off the UI thread. Each write reads the file first, so
+    /// another open window's plays and clears are kept.
+    pub fn save_history(&self, change: crate::history::HistoryChange) {
         let Some(path) = self
             .settings_path
             .as_ref()
@@ -2384,8 +2389,13 @@ impl Backend {
             runtime,
             &self.history_saver,
             path,
-            history,
-            crate::history::History::save_to,
+            vec![change],
+            |waiting, mut newest| {
+                let mut changes = waiting.unwrap_or_default();
+                changes.append(&mut newest);
+                changes
+            },
+            |changes, path| crate::history::History::apply_to_file(changes, path),
         );
     }
 
