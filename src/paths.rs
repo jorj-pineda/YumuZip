@@ -55,6 +55,11 @@ pub fn settings_file() -> PathBuf {
     state_dir().join("settings.json")
 }
 
+/// The songs played in YumuZip, newest first.
+pub fn history_file() -> PathBuf {
+    state_dir().join("history.json")
+}
+
 /// rustypipe's cache for searching and browsing, kept apart from sign-in.
 pub fn metadata_file() -> PathBuf {
     state_dir().join("metadata.json")

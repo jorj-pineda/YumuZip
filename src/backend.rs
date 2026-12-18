@@ -94,14 +94,14 @@ impl DetailKind {
 }
 
 /// An artist credit that can be opened when its channel ID is known.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArtistRef {
     pub id: Option<String>,
     pub name: String,
 }
 
 /// An album credit that can be opened when its browse ID is known.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AlbumRef {
     pub id: Option<String>,
     pub name: String,
@@ -126,14 +126,19 @@ pub struct TrackRow {
 }
 
 /// Metadata for a playable song in the playback queue and Now Playing bar.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PlayTrack {
     pub id: String,
     pub title: String,
+    #[serde(default)]
     pub subtitle: String,
+    #[serde(default)]
     pub artists: Vec<ArtistRef>,
+    #[serde(default)]
     pub album: Option<AlbumRef>,
+    #[serde(default)]
     pub duration_secs: Option<u32>,
+    #[serde(default)]
     pub artwork: Option<String>,
 }
 
@@ -628,10 +633,57 @@ struct AuthContext {
 }
 
 /// Latest-wins background writer for `settings.json`, never held across disk I/O.
-#[derive(Default)]
-struct SettingsSaver {
-    latest: Option<Settings>,
+/// Writes what it was given off the UI thread, in order. Values handed in
+/// while a write runs are merged into one, so a burst costs one write.
+struct LatestSaver<T> {
+    latest: Option<T>,
     task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl<T> Default for LatestSaver<T> {
+    fn default() -> Self {
+        Self {
+            latest: None,
+            task: None,
+        }
+    }
+}
+
+type SettingsSaver = LatestSaver<Settings>;
+
+/// Hands `value` to `saver`, merged with any value still waiting, and starts
+/// its writer on `runtime` if none runs.
+fn save_latest<T: Send + 'static>(
+    runtime: &tokio::runtime::Runtime,
+    saver: &Arc<Mutex<LatestSaver<T>>>,
+    path: PathBuf,
+    value: T,
+    merge: fn(Option<T>, T) -> T,
+    write: fn(&T, &Path) -> io::Result<()>,
+) {
+    let mut guard = saver.lock().unwrap();
+    let waiting = guard.latest.take();
+    guard.latest = Some(merge(waiting, value));
+    if guard.task.is_some() {
+        return;
+    }
+    let saver = saver.clone();
+    guard.task = Some(runtime.spawn(async move {
+        loop {
+            let next = {
+                let mut guard = saver.lock().unwrap();
+                match guard.latest.take() {
+                    Some(next) => next,
+                    None => {
+                        guard.task = None;
+                        return;
+                    }
+                }
+            };
+            let path = path.clone();
+            let _ = tokio::task::spawn_blocking(move || write(&next, &path)).await;
+        }
+    }));
 }
 
 pub struct Backend {
@@ -649,6 +701,8 @@ pub struct Backend {
     /// Where the GUI persists user settings (`None` in offline unit tests).
     settings_path: Option<PathBuf>,
     settings_saver: Arc<Mutex<SettingsSaver>>,
+    /// Writes the play history beside the settings.
+    history_saver: Arc<Mutex<LatestSaver<Vec<crate::history::HistoryChange>>>>,
     /// Dedicated HTTPS client and concurrency limit for cover artwork fetches.
     artwork_http: Arc<OnceLock<Result<reqwest::Client, ()>>>,
     artwork_permits: Arc<tokio::sync::Semaphore>,
@@ -693,6 +747,7 @@ impl Backend {
             auth_io: Arc::new(tokio::sync::Mutex::new(())),
             settings_path,
             settings_saver: Arc::new(Mutex::new(SettingsSaver::default())),
+            history_saver: Arc::new(Mutex::new(LatestSaver::default())),
             artwork_http: Arc::new(OnceLock::new()),
             artwork_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_ARTWORK)),
             suggest_task: Mutex::new(None),
@@ -2307,28 +2362,41 @@ impl Backend {
         let Some(path) = self.settings_path.clone() else {
             return;
         };
-        let mut saver = self.settings_saver.lock().unwrap();
-        saver.latest = Some(settings);
-        if saver.task.is_none() {
-            let saver_arc = self.settings_saver.clone();
-            let runtime = self.runtime.as_ref().expect("runtime lives until drop");
-            saver.task = Some(runtime.spawn(async move {
-                loop {
-                    let next = {
-                        let mut guard = saver_arc.lock().unwrap();
-                        match guard.latest.take() {
-                            Some(next) => next,
-                            None => {
-                                guard.task = None;
-                                return;
-                            }
-                        }
-                    };
-                    let path = path.clone();
-                    let _ = tokio::task::spawn_blocking(move || next.save_to(&path)).await;
-                }
-            }));
-        }
+        let runtime = self.runtime.as_ref().expect("runtime lives until drop");
+        save_latest(
+            runtime,
+            &self.settings_saver,
+            path,
+            settings,
+            |_, newest| newest,
+            Settings::save_to,
+        );
+    }
+
+    /// Apply a change to the saved play history (`history.json`, beside the
+    /// settings) off the UI thread. Each write reads the file first, so
+    /// another open window's plays and clears are kept.
+    pub fn save_history(&self, change: crate::history::HistoryChange) {
+        let Some(path) = self
+            .settings_path
+            .as_ref()
+            .map(|p| p.with_file_name("history.json"))
+        else {
+            return;
+        };
+        let runtime = self.runtime.as_ref().expect("runtime lives until drop");
+        save_latest(
+            runtime,
+            &self.history_saver,
+            path,
+            vec![change],
+            |waiting, mut newest| {
+                let mut changes = waiting.unwrap_or_default();
+                changes.append(&mut newest);
+                changes
+            },
+            |changes, path| crate::history::History::apply_to_file(changes, path),
+        );
     }
 
     /// Fetch and decode one cover artwork thumbnail off the UI thread if a
@@ -2408,9 +2476,10 @@ impl Drop for Backend {
             std::mem::take(&mut gate.io_tasks)
         };
         let settings_task = self.settings_saver.lock().unwrap().task.take();
+        let history_task = self.history_saver.lock().unwrap().task.take();
         if let Some(runtime) = self.runtime.take() {
             if tokio::runtime::Handle::try_current().is_err() {
-                if let Some(task) = settings_task {
+                for task in [settings_task, history_task].into_iter().flatten() {
                     runtime.block_on(async {
                         let _ = task.await;
                     });

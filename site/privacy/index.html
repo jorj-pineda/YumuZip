@@ -23,7 +23,7 @@
     <p>YumuZip is an independent desktop client for YouTube Music. I don’t run a server for the app, collect listening statistics, sell personal data or include advertising or analytics trackers in the app or on this site.</p>
 
     <h2>What stays on your computer</h2>
-    <p>YumuZip saves your preferences, such as theme and volume, and caches metadata for browsing. If you sign in, it saves tokens that let the app reconnect to your account. Keep the data folder private, especially <code>auth.json</code>. These files can remain after you remove the app.</p>
+    <p>YumuZip saves your preferences, such as theme and volume, caches metadata for browsing, and keeps a list of the last 200 songs you played for the History page (<code>history.json</code>). It never leaves your computer; <strong>Clear history</strong> on that page empties it. If you sign in, it saves tokens that let the app reconnect to your account. Keep the data folder private, especially <code>auth.json</code>. These files can remain after you remove the app.</p>
     <p>Your operating system may display the current song, artist and artwork in media controls, including on the lock screen.</p>
 
     <h2>What goes online</h2>
@@ -36,7 +36,7 @@
     <p>While online, choose <strong>Sign out</strong> in YumuZip and wait for confirmation. This asks Google to revoke the session and removes the local sign-in on success. If you can’t open the app or sign out, review <a href="https://myaccount.google.com/connections">your Google account connections</a> and remove the relevant access there. You can manage your listening history and library separately on YouTube.</p>
 
     <h2 id="uninstall">Uninstall YumuZip</h2>
-    <p>Sign out if you connected an account, then quit YumuZip completely. Follow the instructions for your computer. Deleting the data folder is optional and clears saved settings, cached metadata, sign-in files and the app’s copies of playback tools.</p>
+    <p>Sign out if you connected an account, then quit YumuZip completely. Follow the instructions for your computer. Deleting the data folder is optional and clears saved settings, play history, cached metadata, sign-in files and the app’s copies of playback tools.</p>
     <h3>Windows</h3>
     <p>Delete <code>yumuzip.exe</code> and any shortcuts you created for it. Delete the entire extraction folder only if you used it exclusively for YumuZip. To remove your data, paste <code>%LOCALAPPDATA%\Yumu</code> into File Explorer’s address bar. Check its contents, then go up one level and delete that <code>Yumu</code> folder.</p>
     <h3>Mac</h3>

@@ -195,6 +195,75 @@ pub fn show(
     }
 }
 
+/// The History page: songs played in YumuZip, newest first.
+pub fn show_history(
+    ui: &mut egui::Ui,
+    tracks: &[PlayTrack],
+    playing_id: Option<&str>,
+    artwork: &ArtworkCache,
+    palette: &Palette,
+    actions: &mut Vec<Action>,
+) {
+    let confirm_id = ui.id().with("history_confirm_clear");
+    let mut confirming = ui.data(|d| d.get_temp::<bool>(confirm_id).unwrap_or(false));
+    ui.heading("History");
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("Songs you played in YumuZip, newest first. Kept on this computer.").weak(),
+    );
+    let rows: Vec<TrackRow> = tracks.iter().map(TrackRow::from_play_track).collect();
+    if !rows.is_empty() {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let play = egui::Button::new(RichText::new("Play").color(palette.on_accent))
+                .fill(palette.accent);
+            if super::clicked(&ui.add(play)) {
+                emit_play_tracks(&rows, 0, &[], None, None, None, actions);
+            }
+            if confirming {
+                ui.label(format!("Clear {} songs from History?", rows.len()));
+                if super::clicked(&ui.button("Clear")) {
+                    actions.push(Action::ClearHistory);
+                    confirming = false;
+                }
+                if super::clicked(&ui.button("Cancel")) {
+                    confirming = false;
+                }
+            } else if super::clicked(&ui.button("Clear history")) {
+                confirming = true;
+            }
+        });
+    } else {
+        confirming = false;
+    }
+    ui.data_mut(|d| d.insert_temp(confirm_id, confirming));
+    ui.add_space(12.0);
+    ui.separator();
+    ui.add_space(4.0);
+    if rows.is_empty() {
+        ui.label(RichText::new("Songs you play will show up here.").weak());
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("history")
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            for (i, (row, track)) in rows.iter().zip(tracks).enumerate() {
+                if draw_track_row(
+                    ui,
+                    row,
+                    playing_id == Some(row.id.as_str()),
+                    &|| track.clone(),
+                    artwork,
+                    palette,
+                    actions,
+                ) {
+                    emit_play_tracks(&rows, i, &[], None, None, None, actions);
+                }
+            }
+        });
+}
+
 fn emit_play_tracks(
     tracks: &[TrackRow],
     start: usize,
