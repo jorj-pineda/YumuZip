@@ -69,6 +69,7 @@ pub enum Page {
     Home,
     Search,
     Library,
+    History,
     Settings,
     Detail {
         kind: DetailKind,
@@ -105,6 +106,7 @@ impl Page {
             Self::Home => "Home",
             Self::Search => "Search",
             Self::Library => "Library",
+            Self::History => "History",
             Self::Settings => "Settings",
             Self::Detail { title, .. } => title,
         }
@@ -306,4 +308,6 @@ pub enum Action {
     RestartToUpdate,
     /// Switch between Stable and Nightly update channels.
     SetUpdateChannel(crate::settings::UpdateChannel),
+    /// Empty the History page and its file.
+    ClearHistory,
 }

@@ -33,6 +33,7 @@ pub enum Icon {
     Repeat,
     RepeatOne,
     Refresh,
+    History,
 }
 
 /// Pixels per side of the masks build.rs makes from the SVG files.
@@ -70,6 +71,7 @@ impl Icon {
             Self::Repeat => mask!("repeat"),
             Self::RepeatOne => mask!("repeat-1"),
             Self::Refresh => mask!("refresh-cw"),
+            Self::History => mask!("history"),
         }
     }
 
@@ -270,6 +272,7 @@ mod tests {
             Icon::Repeat,
             Icon::RepeatOne,
             Icon::Refresh,
+            Icon::History,
         ] {
             let mask = icon.mask();
             assert_eq!(mask.len(), SIDE * SIDE, "{icon:?}");

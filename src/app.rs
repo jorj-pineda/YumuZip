@@ -133,6 +133,7 @@ fn app_icon() -> egui::IconData {
 /// Open the app window and run until it is closed.
 pub fn run() -> eframe::Result {
     let settings = Settings::load_from(&crate::paths::settings_file());
+    let history = crate::history::History::load_from(&crate::paths::history_file());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("YumuZip")
@@ -151,6 +152,7 @@ pub fn run() -> eframe::Result {
                 PlayerController::new(cc.egui_ctx.clone(), settings.effective_volume()),
                 settings,
             );
+            app.history = history;
             let ctx = cc.egui_ctx.clone();
             app.media = crate::media_keys::open(cc, move || ctx.request_repaint());
             // Fonts first, so the fonts thread hears about every title.
@@ -251,6 +253,8 @@ pub struct App {
     player: PlayerController,
     /// Numbers each "Start radio", so a late answer is known.
     radio_request: u64,
+    /// Songs played in YumuZip, newest first, for the History page.
+    history: crate::history::History,
     /// The lyrics panel and the words it holds.
     lyrics: LyricsView,
     /// Whether the Queue panel is open at the right. Only one of it and the
@@ -374,6 +378,7 @@ impl App {
             backend,
             player,
             radio_request: 0,
+            history: crate::history::History::default(),
             lyrics: LyricsView::default(),
             queue_open: false,
             likes: ui::likes::Likes::default(),
@@ -655,6 +660,19 @@ impl App {
         self.player.stop(self.playback.generation);
     }
 
+    /// Puts the song whose audio just started at the top of History.
+    fn record_history(&mut self) {
+        if self.playback.status == PlayStatus::Stopped {
+            return;
+        }
+        let Some(item) = self.playback.index.and_then(|i| self.playback.queue.get(i)) else {
+            return;
+        };
+        if self.history.record(&item.track) {
+            self.backend.save_history(self.history.clone());
+        }
+    }
+
     fn handle_player_event(&mut self, event: PlayerEvent) {
         match event {
             PlayerEvent::Started {
@@ -678,6 +696,7 @@ impl App {
                     PlayStatus::Paused => PlayStatus::Paused,
                     PlayStatus::Stopped => PlayStatus::Stopped,
                 };
+                self.record_history();
             }
             PlayerEvent::Resumed {
                 generation,
@@ -1587,6 +1606,10 @@ impl App {
             }
             Action::CheckForUpdates => {
                 self.check_for_updates(true);
+            }
+            Action::ClearHistory => {
+                self.history = crate::history::History::default();
+                self.backend.save_history(self.history.clone());
             }
             Action::SetUpdateChannel(channel) => {
                 // The channel stays put while an update is on its way in
@@ -2611,6 +2634,14 @@ impl App {
                             playing_id,
                         },
                         &self.detail,
+                        &self.artwork,
+                        &self.palette,
+                        &mut self.actions,
+                    ),
+                    Page::History => ui::detail::show_history(
+                        ui,
+                        &self.history.tracks,
+                        playing_id,
                         &self.artwork,
                         &self.palette,
                         &mut self.actions,
@@ -12215,5 +12246,105 @@ mod tests {
         assert!(app.playback.shuffle);
         assert_eq!(app.playback.queue[0].track.id, "s0");
         assert_eq!(app.playback.queue[1].track.id, "PN");
+    }
+
+    #[test]
+    fn songs_that_start_go_to_the_top_of_history_and_clear_empties_it() {
+        use crate::backend::PlayTrack;
+
+        let dir = std::env::temp_dir().join(format!("yumu-history-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let settings_path = dir.join("settings.json");
+        let history_path = dir.join("history.json");
+        let song = |id: &str, title: &str| PlayTrack {
+            id: id.into(),
+            title: title.into(),
+            subtitle: "Artist".into(),
+            artists: vec![],
+            album: None,
+            duration_secs: Some(200),
+            artwork: None,
+        };
+        let mut app = App::with_settings(
+            Backend::offline_with_settings_path("offline", settings_path.clone()),
+            PlayerController::noop(0.5),
+            Settings::default(),
+        );
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        app.apply(Action::PlayQueue {
+            tracks: vec![song("t1", "First Song"), song("t2", "Second Song")],
+            start_index: 0,
+            from: None,
+        });
+        assert!(
+            app.history.tracks.is_empty(),
+            "nothing is recorded before audio starts"
+        );
+        app.handle_player_event(PlayerEvent::Started {
+            generation: app.playback.generation,
+            duration: None,
+        });
+        app.apply(Action::NextTrack);
+        app.handle_player_event(PlayerEvent::Started {
+            generation: app.playback.generation,
+            duration: None,
+        });
+        let ids: Vec<_> = app.history.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["t2", "t1"]);
+
+        // The page lists them, newest first.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        app.apply(Action::Open(Page::History));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.draw_frame(ui),
+        );
+        out.textures_delta.clear();
+        let labels: Vec<String> = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit is on")
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().map(str::to_string))
+            .collect();
+        let second = labels.iter().position(|l| l == "Second Song");
+        let first = labels.iter().position(|l| l == "First Song");
+        assert!(
+            second.is_some() && first.is_some() && second < first,
+            "History lists both songs, newest first: {labels:?}"
+        );
+
+        // Dropping the app finishes the pending write.
+        drop(app);
+        let saved = crate::history::History::load_from(&history_path);
+        let ids: Vec<_> = saved.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["t2", "t1"]);
+
+        let mut app = App::with_settings(
+            Backend::offline_with_settings_path("offline", settings_path),
+            PlayerController::noop(0.5),
+            Settings::default(),
+        );
+        app.history = saved;
+        app.apply(Action::ClearHistory);
+        assert!(app.history.tracks.is_empty());
+        drop(app);
+        assert!(
+            crate::history::History::load_from(&history_path)
+                .tracks
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -34,6 +34,7 @@ pub fn show(
         (Page::Home, super::icons::Icon::Home),
         (Page::Search, super::icons::Icon::Search),
         (Page::Library, super::icons::Icon::Library),
+        (Page::History, super::icons::Icon::History),
     ] {
         let active = *current == page;
         let color = if active {
