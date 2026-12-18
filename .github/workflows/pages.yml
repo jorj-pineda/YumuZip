@@ -29,9 +29,10 @@ jobs:
           cp assets/{app-icon.svg,home-dark.png,home-light.png,social-preview.png} site/assets/
           cp assets/fonts/{Inter-Regular.ttf,Inter-SemiBold.ttf,Inter-LICENSE.txt} site/assets/fonts/
       - name: Render favicons from the app icon
-        # Search engines want /favicon.ico or a PNG in a multiple of 48 px;
-        # an SVG alone shows as a blank globe in Google results. Crop the
-        # Dock padding off the tile, as build.rs does for the Windows icon.
+        # Give search engines and browsers the raster icons they ask for: a
+        # /favicon.ico fallback and PNGs (Google recommends larger than
+        # 48x48). Crop the Dock padding off the tile, as build.rs does for
+        # the Windows icon.
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends librsvg2-bin icoutils
