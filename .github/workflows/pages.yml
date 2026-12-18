@@ -28,6 +28,24 @@ jobs:
           mkdir -p site/assets/fonts
           cp assets/{app-icon.svg,home-dark.png,home-light.png,social-preview.png} site/assets/
           cp assets/fonts/{Inter-Regular.ttf,Inter-SemiBold.ttf,Inter-LICENSE.txt} site/assets/fonts/
+      - name: Render favicons from the app icon
+        # Give search engines and browsers the raster icons they ask for: a
+        # /favicon.ico fallback and PNGs (Google recommends larger than
+        # 48x48). Crop the Dock padding off the tile, as build.rs does for
+        # the Windows icon.
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends librsvg2-bin icoutils
+          sed -e 's/viewBox="0 0 1024 1024" width="1024" height="1024"/viewBox="92 92 840 840" width="840" height="840"/' assets/app-icon.svg > tile.svg
+          grep -q 'viewBox="92 92 840 840"' tile.svg
+          for side in 16 32 48 180 192; do
+            rsvg-convert -w "$side" -h "$side" tile.svg -o "icon-$side.png"
+          done
+          icotool -c -o site/favicon.ico icon-16.png icon-32.png icon-48.png
+          cp icon-48.png site/assets/favicon-48.png
+          cp icon-192.png site/assets/favicon-192.png
+          cp icon-180.png site/apple-touch-icon.png
+          rm tile.svg icon-*.png
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
