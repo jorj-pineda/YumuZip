@@ -812,10 +812,13 @@ impl App {
                 self.playback.pending_seek = None;
                 self.playback.pending_resume = None;
                 let sleep = &mut self.playback.sleep;
-                if sleep.take_if(|s| *s == SleepTimer::EndOfSong).is_some() && error.is_none() {
-                    self.playback.error = None;
-                    self.stop_playback();
-                    return;
+                if sleep.take_if(|s| *s == SleepTimer::EndOfSong).is_some() {
+                    self.player.set_end_after_song(false);
+                    if error.is_none() {
+                        self.playback.error = None;
+                        self.stop_playback();
+                        return;
+                    }
                 }
                 let goes_on = error.is_none()
                     && self.auth.has_premium()
@@ -1489,6 +1492,8 @@ impl App {
             }
             Action::SetSleep(sleep) => {
                 self.playback.sleep = sleep;
+                self.player
+                    .set_end_after_song(sleep == Some(SleepTimer::EndOfSong));
                 self.sync_player_next();
             }
             Action::ToggleShuffle => {
@@ -1836,6 +1841,7 @@ impl App {
                                     && self.auth.has_premium()
                                     && self.playback.status == PlayStatus::Stopped
                                     && self.playback.error.is_none()
+                                    && self.playback.sleep != Some(SleepTimer::EndOfSong)
                                     && i + 1 < self.playback.queue.len() =>
                             {
                                 self.start_queue_index(i + 1);
@@ -10313,6 +10319,25 @@ mod tests {
             error: None,
         });
         assert_eq!(app.playback.radio, Radio::None);
+
+        // Set once the queue has ended, it holds back a radio on its way.
+        let mut app = playing(["a"]);
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::TrackEnded {
+            generation,
+            error: None,
+        });
+        let Radio::Loading { request, .. } = app.playback.radio else {
+            panic!("Autoplay looks for more songs");
+        };
+        app.apply(Action::SetSleep(Some(SleepTimer::EndOfSong)));
+        let more = playing(["b"]).playback.queue.remove(0).track;
+        app.handle(Event::RadioLoaded {
+            request,
+            result: Ok(vec![more]),
+        });
+        assert_eq!(app.playback.queue.len(), 2);
+        assert_eq!(app.playback.status, PlayStatus::Stopped);
     }
 
     /// An app with a Premium account playing the first of these songs.
