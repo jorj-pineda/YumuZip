@@ -7,6 +7,8 @@
 use eframe::egui::{self, Color32, CornerRadius, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 
+use crate::art_color::{contrast, from_hsl, hsl};
+
 /// Which appearance the user picked, saved by name in settings.json.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -203,6 +205,49 @@ impl Palette {
             shadow: Color32::from_black_alpha(50),
         }
     }
+
+    /// This palette with the accent the user picked, or unchanged without
+    /// one. The pick keeps its hue, and is made lighter (on dark themes) or
+    /// darker only as far as it takes to stay readable.
+    pub fn with_accent(self, picked: Option<[u8; 3]>) -> Self {
+        let Some(picked) = picked else {
+            return self;
+        };
+        let readable = |backgrounds: &[Color32], ratio: f32| {
+            let readable = |c: &Color32| backgrounds.iter().all(|&b| contrast(*c, b) >= ratio);
+            let [r, g, b] = picked;
+            let (hue, saturation, lightness) = hsl(picked.map(f32::from));
+            let end = if self.dark { 1.0 } else { 0.0 };
+            std::iter::once(Color32::from_rgb(r, g, b))
+                .chain((1..=100).map(|step| {
+                    let toward = lightness + (end - lightness) * step as f32 / 100.0;
+                    from_hsl(hue, saturation, toward)
+                }))
+                .find(readable)
+                .unwrap_or(self.text)
+        };
+        // Readable as text too: the playing song's title is drawn in it.
+        let accent = readable(&[self.window, self.panel], 4.5);
+        Self {
+            accent,
+            on_accent: if contrast(Color32::WHITE, accent) >= 4.5 {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            },
+            accent_text: readable(
+                &[
+                    self.window,
+                    self.panel,
+                    self.surface,
+                    self.surface_hover,
+                    self.surface_active,
+                ],
+                4.5,
+            ),
+            ..self
+        }
+    }
 }
 
 impl Default for Palette {
@@ -229,9 +274,9 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
 /// Applies the user's choice. Match system gives egui both a dark and a light
 /// style and lets it follow the operating system, so a change there shows on
 /// the next frame with nothing for the app to watch.
-pub fn apply_mode(ctx: &egui::Context, mode: ThemeMode) {
+pub fn apply_mode(ctx: &egui::Context, mode: ThemeMode, accent: Option<[u8; 3]>) {
     if mode != ThemeMode::System {
-        apply(ctx, &mode.palette());
+        apply(ctx, &mode.palette().with_accent(accent));
         return;
     }
     let heading = crate::fonts::heading_family(ctx);
@@ -240,7 +285,7 @@ pub fn apply_mode(ctx: &egui::Context, mode: ThemeMode) {
         (egui::Theme::Light, Palette::light()),
     ] {
         let mut style = egui::Style::default();
-        apply_to_style(&mut style, &palette, heading.clone());
+        apply_to_style(&mut style, &palette.with_accent(accent), heading.clone());
         ctx.set_style_of(theme, style);
     }
     ctx.set_theme(egui::ThemePreference::System);
@@ -316,26 +361,26 @@ fn apply_to_style(style: &mut egui::Style, palette: &Palette, heading: egui::Fon
 mod tests {
     use super::*;
 
-    /// WCAG contrast ratio between two colours, from 1 (same) to 21.
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        fn luminance(c: Color32) -> f32 {
-            let channel = |v: u8| {
-                let v = f32::from(v) / 255.0;
-                if v <= 0.04045 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
-        }
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
+    /// Accents hard to read on some theme: near its backgrounds, or with
+    /// white text on them.
+    const HARD_ACCENTS: [[u8; 3]; 8] = [
+        [0, 0, 0],
+        [255, 255, 255],
+        [0x77, 0x77, 0x77],
+        [255, 255, 0],
+        [0, 0, 255],
+        [0, 255, 0],
+        [20, 20, 40],
+        [250, 240, 250],
+    ];
 
     #[test]
     fn text_is_readable_on_every_background_in_dark_and_light() {
-        for p in ThemeMode::ALL.map(ThemeMode::palette) {
+        let themes = ThemeMode::ALL.map(ThemeMode::palette);
+        let custom = themes
+            .iter()
+            .flat_map(|theme| HARD_ACCENTS.map(|accent| theme.with_accent(Some(accent))));
+        for p in themes.into_iter().chain(custom) {
             for background in [
                 p.window,
                 p.panel,
@@ -364,8 +409,34 @@ mod tests {
             // filled part differs from it by hue, which this ratio ignores.)
             assert!(contrast(p.track, p.panel) >= 1.5, "{p:?}");
             // Text on a red button, and the red itself against the window.
-            assert!(contrast(p.on_accent, p.accent) >= 4.5);
-            assert!(contrast(p.accent, p.window) >= 3.0);
+            assert!(contrast(p.on_accent, p.accent) >= 4.5, "{p:?}");
+            assert!(contrast(p.accent, p.window) >= 3.0, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_readable_accent_is_used_as_picked_and_none_keeps_the_theme() {
+        for theme in ThemeMode::ALL.map(ThemeMode::palette) {
+            assert_eq!(theme.with_accent(None), theme);
+            let [r, g, b] = if theme.dark {
+                [0x4f, 0xc3, 0xf7]
+            } else {
+                [0x0b, 0x5a, 0x8a]
+            };
+            let picked = theme.with_accent(Some([r, g, b]));
+            assert_eq!(picked.accent, Color32::from_rgb(r, g, b));
+            assert_eq!(picked.window, theme.window);
+        }
+    }
+
+    #[test]
+    fn the_playing_songs_title_is_readable_in_any_picked_accent() {
+        for theme in ThemeMode::ALL.map(ThemeMode::palette) {
+            for accent in HARD_ACCENTS {
+                let p = theme.with_accent(Some(accent));
+                assert!(contrast(p.accent, p.window) >= 4.5, "{accent:?} {p:?}");
+                assert!(contrast(p.accent, p.panel) >= 4.5, "{accent:?} {p:?}");
+            }
         }
     }
 

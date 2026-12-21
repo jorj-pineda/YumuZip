@@ -34,7 +34,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use backend::{NO_CONNECTION, metadata_client, search_failure};
+use backend::{Backend, Event, NO_CONNECTION, metadata_client, search_failure};
 
 fn main() {
     quiet_rustypipe_panics();
@@ -57,8 +57,9 @@ fn main() {
         eprintln!("usage: yumuzip [search terms]");
         std::process::exit(2);
     } else {
-        tokio::runtime::Runtime::new()
+        check_premium(&Backend::new(Default::default()), PREMIUM_CHECK_TIMEOUT)
             .map_err(Into::into)
+            .and_then(|()| tokio::runtime::Runtime::new().map_err(Into::into))
             .and_then(|runtime| runtime.block_on(run_cli(query)))
     };
     // Print errors as plain sentences, not Rust's debug format.
@@ -93,6 +94,39 @@ fn attach_terminal() {
 
 #[cfg(not(windows))]
 fn attach_terminal() {}
+
+/// How long each step of the terminal player's Premium check may take.
+const PREMIUM_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Playing needs YouTube Music Premium in the terminal as in the window: the
+/// same saved sign-in, asked the same question.
+fn check_premium(backend: &Backend, timeout: Duration) -> Result<(), String> {
+    const NO_ANSWER: &str = "Could not check your YouTube Music Premium status. Try again.";
+    let (attempt, request) = (1, 1);
+    backend.check_auth(attempt);
+    loop {
+        match backend.wait(timeout).ok_or(NO_ANSWER)? {
+            Event::AuthChecked { result, .. } => {
+                if !result? {
+                    return Err(
+                        "Playing needs YouTube Music Premium. Open YumuZip and sign in \
+                         with a Premium account first."
+                            .into(),
+                    );
+                }
+                backend.check_premium(attempt, request);
+            }
+            Event::PremiumChecked { result, .. } => {
+                return if result? {
+                    Ok(())
+                } else {
+                    Err("Playback in YumuZip requires YouTube Music Premium.".into())
+                };
+            }
+            _ => {}
+        }
+    }
+}
 
 async fn run_cli(query: String) -> Result<(), Box<dyn Error>> {
     // Search only, with its own metadata cache separate from GUI sign-in.
@@ -342,6 +376,13 @@ fn clock(at: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_terminal_player_needs_a_sign_in() {
+        let backend = Backend::offline("offline");
+        let refused = check_premium(&backend, Duration::from_secs(5)).unwrap_err();
+        assert!(refused.contains("sign in"), "{refused}");
+    }
 
     #[test]
     fn parses_controls() {

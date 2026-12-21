@@ -283,6 +283,8 @@ pub enum Action {
     ClearUpNext,
     /// Switch to a theme from the Settings menu.
     SetTheme(crate::theme::ThemeMode),
+    /// Picks an accent color, or goes back to the theme's own.
+    SetAccent(Option<[u8; 3]>),
     /// Draw the interface at this zoom (1.0 = 100%).
     SetZoom(f32),
     /// Turn Color from album art on or off.
