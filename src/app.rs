@@ -201,6 +201,10 @@ pub struct App {
     /// is tried again later but not on every frame.
     loudness_failed: HashMap<String, Instant>,
     equalizer: EqSettings,
+    /// The speakers or headphones chosen in Settings.
+    output: Option<crate::output::OutputDevice>,
+    /// The connected ones, once looked up for Settings.
+    outputs: Option<Vec<crate::output::OutputDevice>>,
     /// How Autoplay and Start radio pick follow-up songs.
     radio_mode: RadioMode,
     /// The radio request Autoplay started, cancelled if Autoplay is turned off.
@@ -327,6 +331,7 @@ impl App {
             color_from_art: self.color_from_art,
             normalize_volume: self.normalize_volume,
             equalizer: self.equalizer,
+            output: self.output.clone(),
         }
     }
 
@@ -334,6 +339,7 @@ impl App {
         let theme = settings.theme;
         player.set_normalize(settings.normalize_volume);
         player.set_equalizer(&settings.equalizer);
+        player.choose_output(settings.output.as_ref().map(|output| output.id.clone()));
         Self {
             page: Page::default(),
             back: Vec::new(),
@@ -351,6 +357,8 @@ impl App {
             loudness_asking: HashSet::new(),
             loudness_failed: HashMap::new(),
             equalizer: settings.equalizer,
+            output: settings.output,
+            outputs: None,
             radio_mode: settings.radio_mode,
             autoplay_request: None,
             radio_declined: None,
@@ -891,6 +899,15 @@ impl App {
                     self.playback.stop_loading();
                 }
             }
+            PlayerEvent::OutputsListed(outputs) => self.outputs = Some(outputs),
+            PlayerEvent::OutputLost { generation, error }
+                if generation == self.playback.generation
+                    && self.playback.status == PlayStatus::Playing =>
+            {
+                self.playback.status = PlayStatus::Paused;
+                self.playback.error = Some(error);
+                self.playback.needs_sign_in_prompt = false;
+            }
             PlayerEvent::TrackEnded { generation, error }
                 if generation == self.playback.generation =>
             {
@@ -1005,6 +1022,10 @@ impl App {
         }
         self.back.push(previous);
         self.forward.clear();
+        if self.page == Page::Settings {
+            // Before the output menu opens: it keeps the height it opens at.
+            self.player.list_outputs();
+        }
         if self.page == Page::Search {
             self.search.focus = FocusChange::Focus;
         } else {
@@ -1563,6 +1584,16 @@ impl App {
                 self.color_from_art = !self.color_from_art;
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
+            }
+            Action::ListOutputs => self.player.list_outputs(),
+            Action::SetOutput(output) => {
+                if output != self.output {
+                    self.player
+                        .choose_output(output.as_ref().map(|output| output.id.clone()));
+                    self.output = output;
+                    self.volume_dirty = false;
+                    self.backend.save_settings(self.current_settings());
+                }
             }
             Action::SetEqualizer(equalizer) => {
                 let equalizer = equalizer.clamped();
@@ -2811,6 +2842,8 @@ impl App {
                             color_from_art: self.color_from_art,
                             normalize_volume: self.normalize_volume,
                             equalizer: self.equalizer,
+                            output: self.output.as_ref(),
+                            outputs: self.outputs.as_deref(),
                             shuffle: self.playback.shuffle,
                             radio_mode: self.radio_mode,
                             update_channel: self.update_channel,
@@ -8655,6 +8688,7 @@ mod tests {
             color_from_art: false,
             normalize_volume: true,
             equalizer: EqSettings::default(),
+            output: None,
         };
         let mut app = App::with_settings(
             Backend::offline_with_settings_path("offline", settings_path.clone()),
@@ -10719,6 +10753,33 @@ mod tests {
     }
 
     #[test]
+    fn the_chosen_output_is_saved_and_a_lost_one_pauses_in_place() {
+        let mut app = App::new(Backend::offline("offline"));
+        let headphones = crate::output::OutputDevice {
+            id: "coreaudio:headphones".into(),
+            name: "Headphones".into(),
+        };
+        app.apply(Action::SetOutput(Some(headphones.clone())));
+        assert_eq!(app.current_settings().output, Some(headphones));
+        app.apply(Action::SetOutput(None));
+        assert_eq!(app.current_settings().output, None);
+
+        app.playback.generation = 7;
+        app.playback.status = PlayStatus::Playing;
+        app.playback.position = Duration::from_secs(42);
+        let lost = |generation| PlayerEvent::OutputLost {
+            generation,
+            error: "no output".into(),
+        };
+        app.handle_player_event(lost(6));
+        assert_eq!(app.playback.status, PlayStatus::Playing, "an earlier song");
+        app.handle_player_event(lost(7));
+        assert_eq!(app.playback.status, PlayStatus::Paused);
+        assert_eq!(app.playback.position, Duration::from_secs(42));
+        assert_eq!(app.playback.error.as_deref(), Some("no output"));
+    }
+
+    #[test]
     fn the_equalizer_is_saved_and_restored() {
         let settings = Settings::default();
         let mut app = App::with_settings(
@@ -11933,6 +11994,8 @@ mod tests {
                         color_from_art: false,
                         normalize_volume: true,
                         equalizer: EqSettings::default(),
+                        output: None,
+                        outputs: None,
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,
@@ -12111,6 +12174,8 @@ mod tests {
                         color_from_art: false,
                         normalize_volume: true,
                         equalizer: EqSettings::default(),
+                        output: None,
+                        outputs: None,
                         shuffle: false,
                         radio_mode: RadioMode::SimilarArtists,
                         update_channel: UpdateChannel::Stable,
