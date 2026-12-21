@@ -1709,6 +1709,10 @@ enum PlayerCommand {
         /// The song that follows one that ended, so one already playing on
         /// from it is kept rather than started over.
         continues: bool,
+        /// Start this far into the song instead of at its beginning. It is
+        /// silent until downloaded that far; [`PlayerEvent::Resumed`] with
+        /// this id says it plays, or why not.
+        from: Option<(Duration, u64)>,
     },
     Pause {
         generation: u64,
@@ -1756,6 +1760,9 @@ pub struct PlayerController {
     /// whether it starts paused.
     #[cfg(test)]
     pub test_plays: Mutex<Vec<(String, bool, bool)>>,
+    /// Where each of those plays starts, and its resume id.
+    #[cfg(test)]
+    pub test_froms: Mutex<Vec<Option<(Duration, u64)>>>,
     /// Generations asked to stop.
     #[cfg(test)]
     pub test_stops: Mutex<Vec<u64>>,
@@ -1818,6 +1825,8 @@ impl PlayerController {
             #[cfg(test)]
             test_plays: Mutex::default(),
             #[cfg(test)]
+            test_froms: Mutex::default(),
+            #[cfg(test)]
             test_stops: Mutex::default(),
             rx: ev_rx,
             latest_gen,
@@ -1840,6 +1849,7 @@ impl PlayerController {
             tx: None,
             test_events_tx: ev_tx,
             test_plays: Mutex::default(),
+            test_froms: Mutex::default(),
             test_stops: Mutex::default(),
             rx: ev_rx,
             latest_gen: Arc::new(AtomicU64::new(0)),
@@ -1891,7 +1901,20 @@ impl PlayerController {
     }
 
     pub fn play(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
-        self.send_play(generation, video_id, next_video_id, false, false);
+        self.send_play(generation, video_id, next_video_id, false, false, None);
+    }
+
+    /// Play a song from `at` on, reported as the resume `resume_id`.
+    pub fn play_from(
+        &self,
+        generation: u64,
+        video_id: String,
+        next_video_id: Option<String>,
+        at: Duration,
+        resume_id: u64,
+    ) {
+        let from = Some((at, resume_id));
+        self.send_play(generation, video_id, next_video_id, false, false, from);
     }
 
     /// Play the song that follows the one that just ended, `paused` if the
@@ -1904,7 +1927,7 @@ impl PlayerController {
         next_video_id: Option<String>,
         paused: bool,
     ) {
-        self.send_play(generation, video_id, next_video_id, true, paused);
+        self.send_play(generation, video_id, next_video_id, true, paused, None);
     }
 
     fn send_play(
@@ -1914,7 +1937,10 @@ impl PlayerController {
         next_video_id: Option<String>,
         continues: bool,
         paused: bool,
+        from: Option<(Duration, u64)>,
     ) {
+        #[cfg(test)]
+        self.test_froms.lock().unwrap().push(from);
         #[cfg(test)]
         self.test_plays
             .lock()
@@ -1930,6 +1956,7 @@ impl PlayerController {
                 video_id,
                 next_video_id,
                 continues,
+                from,
             });
         }
     }
@@ -2079,7 +2106,9 @@ fn player_worker(
             Ok(len) => pb.seek_with_len(ps.to, len).map(|()| pb.position()),
             Err(why) => Err(PlayError::Seek(why)),
         };
-        let should_play = !desired_paused.load(Ordering::Acquire);
+        // Finding the place takes a moment: a song skipped meanwhile stays silent.
+        let should_play = !desired_paused.load(Ordering::Acquire)
+            && ps.generation == latest_gen.load(Ordering::Acquire);
         // If a standalone seek failed, try to keep playing from the existing
         // stream; if a paused-seek resume failed (no separate seek_id), leave
         // playback paused rather than playing from the wrong position.
@@ -2405,6 +2434,7 @@ fn player_worker(
                     video_id,
                     next_video_id,
                     continues,
+                    from,
                 } => {
                     if generation != latest_gen.load(Ordering::Acquire) {
                         continue;
@@ -2496,7 +2526,7 @@ fn player_worker(
                         startup_cancel.lock().unwrap().take();
                         continue;
                     }
-                    let start_paused = desired_paused.load(Ordering::Acquire);
+                    let start_paused = from.is_some() || desired_paused.load(Ordering::Acquire);
                     let start_volume = f32::from_bits(desired_volume.load(Ordering::Acquire));
                     let started = Playback::start_with_cancel(
                         audio,
@@ -2516,7 +2546,20 @@ fn player_worker(
                         Ok(pb) => {
                             // Apply any volume or pause/resume update that arrived during startup.
                             pb.set_volume(f32::from_bits(desired_volume.load(Ordering::Acquire)));
-                            if desired_paused.load(Ordering::Acquire) {
+                            if let Some((to, resume_id)) = from {
+                                // Never opened an output, so nothing of the
+                                // start is heard. The seek waits for the
+                                // download in the main loop.
+                                pb.set_paused_seek(to);
+                                if !desired_paused.load(Ordering::Acquire) {
+                                    pending_seek = Some(PendingSeek {
+                                        generation,
+                                        seek_id: None,
+                                        resume_id: Some(resume_id),
+                                        to,
+                                    });
+                                }
+                            } else if desired_paused.load(Ordering::Acquire) {
                                 pb.pause();
                             } else if pb.is_paused()
                                 && let Err(e) = pb.resume()

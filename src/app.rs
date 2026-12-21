@@ -2,6 +2,7 @@
 //! applies the actions the views asked for once drawing is done.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -134,6 +135,7 @@ fn app_icon() -> egui::IconData {
 pub fn run() -> eframe::Result {
     let settings = Settings::load_from(&crate::paths::settings_file());
     let history = crate::history::History::load_from(&crate::paths::history_file());
+    let session = crate::session::Session::load_from(&crate::paths::session_file());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("YumuZip")
@@ -153,6 +155,7 @@ pub fn run() -> eframe::Result {
                 settings,
             );
             app.history = history;
+            app.restore_session(session);
             let ctx = cc.egui_ctx.clone();
             app.media = crate::media_keys::open(cc, move || ctx.request_repaint());
             // Fonts first, so the fonts thread hears about every title.
@@ -259,6 +262,8 @@ pub struct App {
     history: crate::history::History,
     /// The playback generation last put in History, so a song counts once.
     history_generation: Option<u64>,
+    /// What the saved session was last written for, to notice a change.
+    session_seen: Option<u64>,
     /// The lyrics panel and the words it holds.
     lyrics: LyricsView,
     /// Whether the Queue panel is open at the right. Only one of it and the
@@ -386,6 +391,7 @@ impl App {
             radio_request: 0,
             history: crate::history::History::default(),
             history_generation: None,
+            session_seen: None,
             lyrics: LyricsView::default(),
             queue_open: false,
             likes: ui::likes::Likes::default(),
@@ -500,12 +506,13 @@ impl App {
     }
 
     fn start_queue_index(&mut self, index: usize) {
-        self.start_queue_at(index, false);
+        self.start_queue_at(index, false, Duration::ZERO);
     }
 
     /// Start the queue at `index`; `follows` when it comes after the song
-    /// that just ended, so one already playing on from it carries on.
-    fn start_queue_at(&mut self, index: usize, follows: bool) {
+    /// that just ended, so one already playing on from it carries on. `at`
+    /// is how far into the song to start.
+    fn start_queue_at(&mut self, index: usize, follows: bool, at: Duration) {
         let Some(item) = self.playback.queue.get(index) else {
             return;
         };
@@ -526,7 +533,8 @@ impl App {
             .and_then(|i| self.playback.queue.get(i))
             .map(|next| next.track.id.clone());
         self.playback.status = PlayStatus::Loading { paused };
-        self.playback.position = Duration::ZERO;
+        self.playback.unloaded = false;
+        self.playback.position = at;
         self.playback.error = None;
         self.playback.needs_sign_in_prompt = false;
         match &self.setup {
@@ -534,13 +542,20 @@ impl App {
                 self.player
                     .play_following(self.playback.generation, video_id, next_id, paused);
             }
+            Setup::Ready if !at.is_zero() => {
+                self.playback.resume_seq += 1;
+                let resume_id = self.playback.resume_seq;
+                self.playback.pending_resume = Some(resume_id);
+                self.player
+                    .play_from(self.playback.generation, video_id, next_id, at, resume_id);
+            }
             Setup::Ready => self
                 .player
                 .play(self.playback.generation, video_id, next_id),
             // Shown as the playing song at once; it starts when yt-dlp is in.
             Setup::Waiting(_) => self.waiting_for_setup = true,
             Setup::Failed(why) => {
-                self.playback.status = PlayStatus::Stopped;
+                self.playback.stop_loading();
                 self.playback.error = Some(format!("Playback is not set up: {why}"));
                 self.waiting_for_setup = true;
             }
@@ -610,11 +625,14 @@ impl App {
                 // and was tried again, starts now.
                 if std::mem::take(&mut self.waiting_for_setup)
                     && let Some(index) = self.playback.index
-                    && let PlayStatus::Loading { paused: _ } | PlayStatus::Stopped =
-                        self.playback.status
+                    && (self.playback.unloaded
+                        || matches!(
+                            self.playback.status,
+                            PlayStatus::Loading { .. } | PlayStatus::Stopped
+                        ))
                 {
                     let paused = self.playback.status == PlayStatus::Loading { paused: true };
-                    self.start_queue_index(index);
+                    self.start_queue_at(index, false, self.playback.position);
                     if paused {
                         self.playback.status = PlayStatus::Loading { paused: true };
                         self.player.pause(self.playback.generation);
@@ -626,7 +644,7 @@ impl App {
                 if self.waiting_for_setup
                     && matches!(self.playback.status, PlayStatus::Loading { .. })
                 {
-                    self.playback.status = PlayStatus::Stopped;
+                    self.playback.stop_loading();
                     self.playback.error = Some(format!("Playback is not set up: {why}"));
                 }
             }
@@ -661,6 +679,7 @@ impl App {
         self.playback.pending_seek = None;
         self.playback.pending_resume = None;
         self.playback.status = PlayStatus::Stopped;
+        self.playback.unloaded = false;
         self.playback.position = Duration::ZERO;
         // A radio still loading would start playing again when it lands.
         self.playback.radio = Radio::None;
@@ -692,12 +711,74 @@ impl App {
         Some(Duration::ZERO)
     }
 
+    /// Moves the playing or paused song to `to`.
+    fn seek_to(&mut self, to: Duration) {
+        self.playback.position = to;
+        // Nothing to seek in yet; Play starts there.
+        if self.playback.unloaded {
+            return;
+        }
+        self.playback.seek_seq += 1;
+        let seek_id = self.playback.seek_seq;
+        self.playback.pending_seek = Some(seek_id);
+        self.player.seek(self.playback.generation, seek_id, to);
+    }
+
+    /// Opens with the queue and position the app was last closed with,
+    /// paused. Nothing is fetched until the user plays it.
+    fn restore_session(&mut self, session: crate::session::Session) {
+        if session.queue.is_empty() {
+            return;
+        }
+        self.playback.replace_queue(session.queue, None);
+        self.playback.index = Some(session.index);
+        self.playback.position = Duration::from_secs(session.position_secs);
+        self.playback.status = PlayStatus::Paused;
+        self.playback.unloaded = true;
+    }
+
+    /// Saves the queue when it, the current song or playing or not changes.
+    /// The position goes with it, and is saved again on exit, so nothing is
+    /// written while a song just plays.
+    fn sync_session(&mut self) {
+        let playback = &self.playback;
+        let mut hasher = std::hash::DefaultHasher::new();
+        for item in &playback.queue {
+            item.uid.hash(&mut hasher);
+        }
+        playback.index.hash(&mut hasher);
+        playback.is_playing().hash(&mut hasher);
+        let key = hasher.finish();
+        if self
+            .session_seen
+            .replace(key)
+            .is_some_and(|seen| seen != key)
+        {
+            self.save_session();
+        }
+    }
+
+    fn save_session(&self) {
+        let playback = &self.playback;
+        let session = match playback.index {
+            Some(index) if index < playback.queue.len() => crate::session::Session::new(
+                playback.queue.iter().map(|item| &item.track),
+                index,
+                playback.position.as_secs(),
+            ),
+            _ => crate::session::Session::default(),
+        };
+        self.backend.save_session(session);
+    }
+
     /// Puts the song whose audio just started at the top of History.
     /// Only once it is heard: a song that loads paused counts when resumed,
     /// and one skipped before that never counts.
     fn record_history(&mut self) {
         let generation = self.playback.generation;
         if self.playback.status != PlayStatus::Playing
+            // Started, but silent until it resumes further in.
+            || self.playback.pending_resume.is_some()
             || self.history_generation == Some(generation)
         {
             return;
@@ -807,7 +888,7 @@ impl App {
                 self.playback.error = Some(error);
                 self.playback.needs_sign_in_prompt = false;
                 if matches!(self.playback.status, PlayStatus::Loading { .. }) {
-                    self.playback.status = PlayStatus::Stopped;
+                    self.playback.stop_loading();
                 }
             }
             PlayerEvent::TrackEnded { generation, error }
@@ -840,7 +921,7 @@ impl App {
                 } else if let Some(i) = self.playback.follow_index()
                     && self.auth.has_premium()
                 {
-                    self.start_queue_at(i, true);
+                    self.start_queue_at(i, true, Duration::ZERO);
                 } else {
                     self.playback.status = PlayStatus::Stopped;
                     self.playback.position = Duration::ZERO;
@@ -1200,6 +1281,13 @@ impl App {
                     self.playback.status = PlayStatus::Paused;
                     self.player.pause(self.playback.generation);
                 }
+                PlayStatus::Paused if self.playback.unloaded => {
+                    if let Some(i) = self.playback.index
+                        && self.require_premium()
+                    {
+                        self.start_queue_at(i, false, self.playback.position);
+                    }
+                }
                 PlayStatus::Paused => {
                     self.playback.resume_seq += 1;
                     let resume_id = self.playback.resume_seq;
@@ -1243,12 +1331,7 @@ impl App {
                             self.playback.status,
                             PlayStatus::Playing | PlayStatus::Paused
                         ) {
-                            self.playback.seek_seq += 1;
-                            let seek_id = self.playback.seek_seq;
-                            self.playback.pending_seek = Some(seek_id);
-                            self.playback.position = Duration::ZERO;
-                            self.player
-                                .seek(self.playback.generation, seek_id, Duration::ZERO);
+                            self.seek_to(Duration::ZERO);
                         } else {
                             self.start_queue_index(i);
                         }
@@ -1268,11 +1351,7 @@ impl App {
                     let clamped = track
                         .duration_secs
                         .map_or(to, |total| to.min(Duration::from_secs(u64::from(total))));
-                    self.playback.seek_seq += 1;
-                    let seek_id = self.playback.seek_seq;
-                    self.playback.pending_seek = Some(seek_id);
-                    self.playback.position = clamped;
-                    self.player.seek(self.playback.generation, seek_id, clamped);
+                    self.seek_to(clamped);
                 }
             }
             Action::SetVolume { volume, commit } => {
@@ -2923,6 +3002,7 @@ impl App {
         self.sync_lyrics();
         self.sync_loudness();
         self.sync_like();
+        self.sync_session();
         self.publish_now_playing();
     }
 
@@ -3237,7 +3317,8 @@ impl App {
     }
 
     fn sync_loudness_at(&mut self, now: Instant) {
-        if !self.normalize_volume {
+        // A queue kept from last time asks once it is played.
+        if !self.normalize_volume || self.playback.unloaded {
             return;
         }
         let next = self
@@ -3290,6 +3371,7 @@ impl App {
         if std::mem::take(&mut self.close_requested) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        self.sync_session();
         self.publish_now_playing();
     }
 
@@ -3329,6 +3411,9 @@ impl App {
             .and_then(|i| self.playback.queue.get(i))
             .map(|item| (item.uid, &item.track));
         let state = match self.playback.status {
+            // A song kept from last time leaves the panel to whatever is
+            // playing now.
+            _ if self.playback.unloaded => MediaState::Stopped,
             PlayStatus::Stopped => MediaState::Stopped,
             PlayStatus::Playing | PlayStatus::Loading { paused: false } => MediaState::Playing,
             PlayStatus::Paused | PlayStatus::Loading { paused: true } => MediaState::Paused,
@@ -3362,6 +3447,10 @@ impl eframe::App for App {
         if self.volume_dirty {
             self.volume_dirty = false;
             self.backend.save_settings(self.current_settings());
+        }
+        // An empty queue here may be a second window's; keep the other's.
+        if self.playback.index.is_some() {
+            self.save_session();
         }
     }
 }
@@ -10412,6 +10501,113 @@ mod tests {
         });
         app.playback.status = PlayStatus::Playing;
         app
+    }
+
+    #[test]
+    fn the_app_opens_with_the_queue_and_position_it_was_closed_with() {
+        use eframe::App as _;
+        let dir = std::env::temp_dir().join(format!("yumu-session-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open = || {
+            let mut app = App::with_settings(
+                Backend::offline_with_settings_path("offline", dir.join("settings.json")),
+                PlayerController::noop(0.5),
+                Settings::default(),
+            );
+            app.restore_session(crate::session::Session::load_from(
+                &dir.join("session.json"),
+            ));
+            app.auth.status = AuthStatus::SignedIn {
+                premium: PremiumStatus::Premium,
+                sign_out_error: None,
+            };
+            app.sync_session();
+            app
+        };
+        let song = |id: &str| crate::backend::PlayTrack {
+            id: id.to_string(),
+            title: format!("Song {id}"),
+            subtitle: "Artist".to_string(),
+            artists: Vec::new(),
+            album: None,
+            duration_secs: Some(200),
+            artwork: None,
+        };
+        let mut app = open();
+        assert_eq!(app.playback.status, PlayStatus::Stopped, "first run");
+        app.apply(Action::PlayQueue {
+            tracks: vec![song("a"), song("b"), song("c")],
+            start_index: 1,
+            from: None,
+        });
+        app.playback.status = PlayStatus::Playing;
+        app.sync_session();
+        app.playback.position = Duration::from_millis(61_500);
+        app.on_exit(None);
+        drop(app);
+
+        let mut app = open();
+        assert_eq!(app.playback.status, PlayStatus::Paused);
+        assert_eq!(app.playback.current_id(), Some("b"));
+        assert_eq!(app.playback.position, Duration::from_secs(61));
+        assert!(app.player.test_plays.lock().unwrap().is_empty());
+        // Adding a song leaves it paused where it was.
+        app.apply(Action::PlayNext(song("d")));
+        assert_eq!(app.playback.status, PlayStatus::Paused);
+        // Seeking moves where Play starts; the player has nothing to seek.
+        app.apply(Action::Seek(Duration::from_secs(90)));
+        assert_eq!(app.playback.pending_seek, None);
+        app.apply(Action::TogglePause);
+        assert_eq!(app.playback.status, PlayStatus::Loading { paused: false });
+        let resume_id = app.playback.pending_resume.unwrap();
+        assert_eq!(
+            app.player.test_froms.lock().unwrap().as_slice(),
+            [Some((Duration::from_secs(90), resume_id))]
+        );
+        // It could not load: Play tries again from the same place.
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::Failed {
+            generation,
+            error: "offline".into(),
+        });
+        app.apply(Action::TogglePause);
+        let froms = app.player.test_froms.lock().unwrap().clone();
+        assert_eq!(froms[1].unwrap().0, Duration::from_secs(90));
+
+        // Setup failed meanwhile: the same, by itself once it is retried.
+        app.setup = Setup::Failed("no disk space".into());
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::Failed {
+            generation,
+            error: "offline".into(),
+        });
+        app.apply(Action::TogglePause);
+        assert_eq!(app.playback.position, Duration::from_secs(90));
+        app.handle_setup(SetupUpdate::Ready);
+        let froms = app.player.test_froms.lock().unwrap().clone();
+        assert_eq!(froms[2].unwrap().0, Duration::from_secs(90));
+        // It counts for History once it is heard, not once it is loaded.
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::Started {
+            generation,
+            duration: None,
+        });
+        assert!(app.history.tracks.is_empty());
+        app.handle_player_event(PlayerEvent::Resumed {
+            generation,
+            resume_id: froms[2].unwrap().1,
+            result: Ok(()),
+        });
+        assert_eq!(app.history.tracks.len(), 1);
+
+        // Signing out leaves nothing behind.
+        app.clear_signed_in_session_data();
+        app.sync_session();
+        app.on_exit(None);
+        drop(app);
+        let saved = crate::session::Session::load_from(&dir.join("session.json"));
+        assert_eq!(saved, crate::session::Session::default());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
