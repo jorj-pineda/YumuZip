@@ -551,7 +551,7 @@ impl App {
             // Shown as the playing song at once; it starts when yt-dlp is in.
             Setup::Waiting(_) => self.waiting_for_setup = true,
             Setup::Failed(why) => {
-                self.playback.status = PlayStatus::Stopped;
+                self.playback.stop_loading();
                 self.playback.error = Some(format!("Playback is not set up: {why}"));
                 self.waiting_for_setup = true;
             }
@@ -621,8 +621,11 @@ impl App {
                 // and was tried again, starts now.
                 if std::mem::take(&mut self.waiting_for_setup)
                     && let Some(index) = self.playback.index
-                    && let PlayStatus::Loading { paused: _ } | PlayStatus::Stopped =
-                        self.playback.status
+                    && (self.playback.unloaded
+                        || matches!(
+                            self.playback.status,
+                            PlayStatus::Loading { .. } | PlayStatus::Stopped
+                        ))
                 {
                     let paused = self.playback.status == PlayStatus::Loading { paused: true };
                     self.start_queue_at(index, false, self.playback.position);
@@ -637,7 +640,7 @@ impl App {
                 if self.waiting_for_setup
                     && matches!(self.playback.status, PlayStatus::Loading { .. })
                 {
-                    self.playback.status = PlayStatus::Stopped;
+                    self.playback.stop_loading();
                     self.playback.error = Some(format!("Playback is not set up: {why}"));
                 }
             }
@@ -745,6 +748,8 @@ impl App {
     fn record_history(&mut self) {
         let generation = self.playback.generation;
         if self.playback.status != PlayStatus::Playing
+            // Started, but silent until it resumes further in.
+            || self.playback.pending_resume.is_some()
             || self.history_generation == Some(generation)
         {
             return;
@@ -854,13 +859,7 @@ impl App {
                 self.playback.error = Some(error);
                 self.playback.needs_sign_in_prompt = false;
                 if matches!(self.playback.status, PlayStatus::Loading { .. }) {
-                    // A song that was to carry on from the middle still can.
-                    self.playback.unloaded = !self.playback.position.is_zero();
-                    self.playback.status = if self.playback.unloaded {
-                        PlayStatus::Paused
-                    } else {
-                        PlayStatus::Stopped
-                    };
+                    self.playback.stop_loading();
                 }
             }
             PlayerEvent::TrackEnded { generation, error }
@@ -3259,7 +3258,8 @@ impl App {
     }
 
     fn sync_loudness_at(&mut self, now: Instant) {
-        if !self.normalize_volume {
+        // A queue kept from last time asks once it is played.
+        if !self.normalize_volume || self.playback.unloaded {
             return;
         }
         let next = self
@@ -10373,6 +10373,32 @@ mod tests {
         app.apply(Action::TogglePause);
         let froms = app.player.test_froms.lock().unwrap().clone();
         assert_eq!(froms[1].unwrap().0, Duration::from_secs(90));
+
+        // Setup failed meanwhile: the same, by itself once it is retried.
+        app.setup = Setup::Failed("no disk space".into());
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::Failed {
+            generation,
+            error: "offline".into(),
+        });
+        app.apply(Action::TogglePause);
+        assert_eq!(app.playback.position, Duration::from_secs(90));
+        app.handle_setup(SetupUpdate::Ready);
+        let froms = app.player.test_froms.lock().unwrap().clone();
+        assert_eq!(froms[2].unwrap().0, Duration::from_secs(90));
+        // It counts for History once it is heard, not once it is loaded.
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::Started {
+            generation,
+            duration: None,
+        });
+        assert!(app.history.tracks.is_empty());
+        app.handle_player_event(PlayerEvent::Resumed {
+            generation,
+            resume_id: froms[2].unwrap().1,
+            result: Ok(()),
+        });
+        assert_eq!(app.history.tracks.len(), 1);
 
         // Signing out leaves nothing behind.
         app.clear_signed_in_session_data();
