@@ -157,7 +157,7 @@ pub fn run() -> eframe::Result {
             app.media = crate::media_keys::open(cc, move || ctx.request_repaint());
             // Fonts first, so the fonts thread hears about every title.
             crate::fonts::install(&cc.egui_ctx);
-            theme::apply_mode(&cc.egui_ctx, app.theme);
+            theme::apply_mode(&cc.egui_ctx, app.theme, app.accent);
             crate::fonts::install_fallback(&cc.egui_ctx);
             app.check_auth();
             app.load_home();
@@ -173,6 +173,8 @@ pub struct App {
     back: Vec<Page>,
     forward: Vec<Page>,
     theme: ThemeMode,
+    /// The accent color picked in Settings; none uses the theme's own.
+    accent: Option<[u8; 3]>,
     palette: Palette,
     theme_dirty: bool,
     /// How large the interface is drawn (1.0 = 100%), as saved.
@@ -304,6 +306,7 @@ impl App {
     fn current_settings(&self) -> Settings {
         Settings {
             theme: self.theme,
+            accent: self.accent,
             volume: if self.playback.muted {
                 self.playback.unmuted_volume
             } else {
@@ -331,7 +334,8 @@ impl App {
             back: Vec::new(),
             forward: Vec::new(),
             theme,
-            palette: theme.palette(),
+            accent: settings.accent,
+            palette: theme.palette().with_accent(settings.accent),
             theme_dirty: false,
             zoom: settings.zoom,
             zoom_pending: (settings.zoom != 1.0).then_some(settings.zoom),
@@ -1580,7 +1584,14 @@ impl App {
             }
             Action::SetTheme(theme) => {
                 self.theme = theme;
-                self.palette = self.theme.palette();
+                self.palette = self.theme.palette().with_accent(self.accent);
+                self.theme_dirty = true;
+                self.volume_dirty = false;
+                self.backend.save_settings(self.current_settings());
+            }
+            Action::SetAccent(accent) => {
+                self.accent = accent;
+                self.palette = self.theme.palette().with_accent(accent);
                 self.theme_dirty = true;
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
@@ -2366,7 +2377,10 @@ impl App {
     fn draw_frame(&mut self, ui: &mut egui::Ui) {
         // Match system follows the appearance egui resolved for this frame.
         if self.theme == ThemeMode::System {
-            self.palette = self.theme.palette_for(ui.ctx().theme());
+            self.palette = self
+                .theme
+                .palette_for(ui.ctx().theme())
+                .with_accent(self.accent);
         }
         for command in self.media.poll() {
             self.media_command(ui.ctx(), command);
@@ -2669,6 +2683,7 @@ impl App {
                         ui,
                         ui::settings::SettingsView {
                             theme: self.theme,
+                            accent: self.accent,
                             autoplay: self.autoplay,
                             color_from_art: self.color_from_art,
                             normalize_volume: self.normalize_volume,
@@ -2842,7 +2857,7 @@ impl App {
         }
         self.finish_mini_resize(ui.ctx());
         if std::mem::take(&mut self.theme_dirty) {
-            theme::apply_mode(ui.ctx(), self.theme);
+            theme::apply_mode(ui.ctx(), self.theme, self.accent);
         }
         self.sync_zoom(ui.ctx());
         if had_actions {
@@ -5146,7 +5161,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::new(Backend::offline("offline"));
         app.apply(Action::SetTheme(ThemeMode::System));
-        theme::apply_mode(&ctx, app.theme);
+        theme::apply_mode(&ctx, app.theme, app.accent);
         for system_theme in [egui::Theme::Light, egui::Theme::Dark, egui::Theme::Light] {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -8492,6 +8507,7 @@ mod tests {
         let _ = std::fs::remove_file(&settings_path);
         let initial = Settings {
             theme: ThemeMode::Dark,
+            accent: None,
             volume: 0.75,
             muted: false,
             autoplay: true,
@@ -10215,6 +10231,38 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_accent_shows_at_once_is_kept_across_themes_and_resets() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(Backend::offline("offline"));
+        let teal = [0x14, 0x8a, 0x8a];
+        app.apply(Action::SetAccent(Some(teal)));
+        app.apply(Action::SetTheme(ThemeMode::System));
+        for (system_theme, theme) in [
+            (egui::Theme::Light, Palette::light()),
+            (egui::Theme::Dark, Palette::dark()),
+        ] {
+            // The first frame applies the change, the next draws with it.
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    system_theme: Some(system_theme),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+                output.textures_delta.clear();
+            }
+            assert_eq!(app.palette, theme.with_accent(Some(teal)));
+            let selected = ctx.global_style().visuals.selection.bg_fill;
+            assert_eq!(selected, app.palette.accent, "egui's own widgets too");
+        }
+        assert_eq!(app.current_settings().accent, Some(teal));
+
+        app.apply(Action::SetTheme(ThemeMode::Lilac));
+        app.apply(Action::SetAccent(None));
+        assert_eq!(app.palette, Palette::lilac());
+        assert_eq!(app.current_settings().accent, None);
+    }
+
+    #[test]
     fn color_from_art_is_saved_and_restored() {
         let settings = Settings::default();
         let mut app = App::with_settings(
@@ -11532,6 +11580,7 @@ mod tests {
                     ui,
                     ui::settings::SettingsView {
                         theme: ThemeMode::Dark,
+                        accent: None,
                         autoplay: true,
                         color_from_art: false,
                         normalize_volume: true,
@@ -11709,6 +11758,7 @@ mod tests {
                     ui,
                     ui::settings::SettingsView {
                         theme: ThemeMode::Dark,
+                        accent: None,
                         autoplay: true,
                         color_from_art: false,
                         normalize_volume: true,

@@ -131,6 +131,9 @@ pub struct Settings {
     /// the default rather than discarding the other settings.
     #[serde(deserialize_with = "theme_or_default")]
     pub theme: ThemeMode,
+    /// The accent color picked instead of the theme's own, as "#rrggbb".
+    #[serde(default, with = "hex_color")]
+    pub accent: Option<[u8; 3]>,
     /// Remembered listening volume from `0.0` to `1.0`.
     #[serde(default = "default_volume")]
     pub volume: f32,
@@ -180,6 +183,28 @@ fn equalizer_or_default<'de, D: serde::Deserializer<'de>>(
         .clamped())
 }
 
+/// A color as "#rrggbb", or null. Anything else reads as none.
+mod hex_color {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(color: &Option<[u8; 3]>, out: S) -> Result<S::Ok, S::Error> {
+        color
+            .map(|[r, g, b]| format!("#{r:02x}{g:02x}{b:02x}"))
+            .serialize(out)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(value: D) -> Result<Option<[u8; 3]>, D::Error> {
+        let value = serde_json::Value::deserialize(value)?;
+        Ok(value.as_str().and_then(|text| {
+            let digits = text
+                .strip_prefix('#')
+                .filter(|d| d.len() == 6 && !d.starts_with('+'))?;
+            let [_, r, g, b] = u32::from_str_radix(digits, 16).ok()?.to_be_bytes();
+            Some([r, g, b])
+        }))
+    }
+}
+
 fn theme_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<ThemeMode, D::Error> {
     let value = serde_json::Value::deserialize(value)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
@@ -208,6 +233,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::default(),
+            accent: None,
             volume: default_volume(),
             muted: false,
             autoplay: default_autoplay(),
@@ -320,6 +346,7 @@ mod tests {
 
         let light = Settings {
             theme: ThemeMode::Light,
+            accent: Some([0x0a, 0x8a, 0xff]),
             volume: 0.75,
             muted: false,
             autoplay: true,
@@ -340,10 +367,12 @@ mod tests {
 
         let raw = fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"theme\": \"light\""));
+        assert!(raw.contains("\"accent\": \"#0a8aff\""));
         assert!(raw.ends_with('\n'));
 
         let dark_muted = Settings {
             theme: ThemeMode::Dark,
+            accent: None,
             volume: 0.2,
             muted: true,
             autoplay: false,
@@ -381,6 +410,18 @@ mod tests {
 
         fs::write(&path, r#"{"theme": "dark", "repeat": "forever"}"#).unwrap();
         assert_eq!(Settings::load_from(&path).repeat, RepeatMode::Off);
+        for accent in [
+            r##""#12345""##,
+            r##""#gggggg""##,
+            r##""#+12345""##,
+            r#""red""#,
+            "7",
+        ] {
+            let json = format!(r#"{{"theme": "light", "accent": {accent}}}"#);
+            fs::write(&path, json).unwrap();
+            let loaded = Settings::load_from(&path);
+            assert_eq!((loaded.theme, loaded.accent), (ThemeMode::Light, None));
+        }
         fs::write(&path, r#"{"theme": "dark", "zoom": 9.0}"#).unwrap();
         assert_eq!(Settings::load_from(&path).zoom, ZOOM_MAX);
         fs::write(&path, r#"{"theme": "dark", "zoom": 1.26}"#).unwrap();
@@ -412,6 +453,7 @@ mod tests {
             Settings::load_from(&path),
             Settings {
                 theme: ThemeMode::Light,
+                accent: None,
                 volume: 1.0,
                 muted: false,
                 autoplay: true,
