@@ -12,6 +12,7 @@ use rodio::Source;
 
 use crate::equalizer::{EqControl, EqSettings, Equalized};
 use crate::loudness::{Leveled, LoudnessControl, SongGain};
+use crate::output::{OpenOutput, OutputControl};
 use std::{
     cell::{Cell, RefCell},
     fmt,
@@ -35,6 +36,11 @@ const AUDIO_FORMAT: &str = "140/251";
 /// for it. Past this it waits paused, where it got to: the app may only be
 /// slow, and asks for it later, or it chose something else and says so.
 const HANDOFF_WAIT: Duration = Duration::from_secs(3);
+
+/// How often, and how far apart, to try again to open an output after one
+/// went away.
+const REOPEN_TRIES: u32 = 4;
+const REOPEN_WAIT: Duration = Duration::from_millis(250);
 
 /// A track's decoder: rodio's for AAC, ours for Opus.
 enum Track {
@@ -1175,7 +1181,7 @@ struct ActiveOutput {
     // Drop the CPAL device sink before `out` so teardown stops the callback
     // directly without waiting on a potentially disconnected audio device;
     // never call `out.clear()`.
-    _sink: rodio::MixerDeviceSink,
+    opened: OpenOutput,
     out: rodio::Player,
     link: Arc<ChainLink>,
 }
@@ -1187,12 +1193,12 @@ impl ActiveOutput {
         next: Option<(&PcmStream, &SongGain)>,
         volume: f32,
         eq: &Arc<EqControl>,
+        device: &OutputControl,
     ) -> Result<Self, PlayError> {
-        let mut sink = rodio::DeviceSinkBuilder::open_default_sink()
+        let opened = device
+            .open()
             .map_err(|e| PlayError::Output(e.to_string()))?;
-        // Stopping is expected; do not print rodio's warning about it.
-        sink.log_on_drop(false);
-        let out = rodio::Player::connect_new(sink.mixer());
+        let out = rodio::Player::connect_new(opened.sink.mixer());
         // Set volume before appending so the first sample plays at this level.
         out.set_volume(volume.clamp(0.0, 1.0));
         let link = Arc::new(ChainLink::default());
@@ -1207,11 +1213,7 @@ impl ActiveOutput {
             silence_remaining: 0,
         };
         out.append(Equalized::new(chain, eq.clone()));
-        Ok(Self {
-            _sink: sink,
-            out,
-            link,
-        })
+        Ok(Self { opened, out, link })
     }
 }
 
@@ -1224,7 +1226,7 @@ struct Queued {
     duration: Option<Duration>,
 }
 
-/// A track playing on the default output device, with its controls.
+/// A track playing on an output device, with its controls.
 pub struct Playback {
     // Declared in teardown order: stop the audio callback first, then stop
     // the decode worker, then kill yt-dlp.
@@ -1239,6 +1241,7 @@ pub struct Playback {
     /// This song's loudness normalization gain.
     gain: SongGain,
     eq: Arc<EqControl>,
+    device: Arc<OutputControl>,
     /// Deferred seek target set while paused so paused seeks return
     /// immediately without waiting for the download.
     pending_paused_seek: Cell<Option<Duration>>,
@@ -1253,6 +1256,7 @@ impl Playback {
             volume,
             SongGain::unity(),
             Arc::new(EqControl::default()),
+            Arc::default(),
             false,
             Arc::new(AtomicBool::new(false)),
         )
@@ -1265,6 +1269,7 @@ impl Playback {
         volume: f32,
         gain: SongGain,
         eq: Arc<EqControl>,
+        device: Arc<OutputControl>,
         start_paused: bool,
         cancel_reader: Arc<AtomicBool>,
     ) -> Result<Self, PlayError> {
@@ -1290,7 +1295,9 @@ impl Playback {
         let output = if start_paused {
             None
         } else {
-            Some(ActiveOutput::open(&stream, &gain, None, volume, &eq)?)
+            Some(ActiveOutput::open(
+                &stream, &gain, None, volume, &eq, &device,
+            )?)
         };
         Ok(Self {
             output: RefCell::new(output),
@@ -1302,6 +1309,7 @@ impl Playback {
             volume: Cell::new(volume),
             gain,
             eq,
+            device,
             pending_paused_seek: Cell::new(None),
         })
     }
@@ -1400,6 +1408,35 @@ impl Playback {
         let next_output = self.open_output(&stream)?;
         *self.output.borrow_mut() = Some(next_output);
         Ok(true)
+    }
+
+    /// Whether the playing output went away or is no longer the chosen one.
+    fn output_is_stale(&self) -> bool {
+        self.output
+            .borrow()
+            .as_ref()
+            .is_some_and(|active| active.opened.is_stale(&self.device))
+    }
+
+    /// Carry on from the same place on an output opened afresh. The system
+    /// takes a moment to settle on another one when one goes away, so this
+    /// tries again while the song is still `wanted`.
+    fn reopen_output(&self, wanted: impl Fn() -> bool) -> Result<(), PlayError> {
+        self.pause();
+        if self.advanced() {
+            // The next song had just taken over: playing it opens the output.
+            return Ok(());
+        }
+        let mut tries = 0;
+        loop {
+            match self.resume() {
+                Err(_) if tries < REOPEN_TRIES && wanted() => {
+                    tries += 1;
+                    thread::sleep(REOPEN_WAIT);
+                }
+                result => return result,
+            }
+        }
     }
 
     pub fn is_paused(&self) -> bool {
@@ -1513,6 +1550,7 @@ impl Playback {
             next.as_ref().map(|queued| (&queued.stream, &queued.gain)),
             self.volume.get(),
             &self.eq,
+            &self.device,
         )
     }
 
@@ -1608,6 +1646,7 @@ impl Playback {
             volume,
             gain: _,
             eq,
+            device,
             pending_paused_seek: _,
         } = self;
         let queued = next.into_inner().expect("only called once advanced");
@@ -1630,6 +1669,7 @@ impl Playback {
                 volume,
                 gain: queued.gain,
                 eq,
+                device,
                 pending_paused_seek: Cell::new(None),
             },
             queued.video_id,
@@ -1678,6 +1718,9 @@ pub enum PlayerEvent {
     },
     /// Track could not start or resume.
     Failed { generation: u64, error: String },
+    /// The output went away and no other could be opened, so the song is
+    /// paused where it was.
+    OutputLost { generation: u64, error: String },
     /// Track reached the end (with an optional early-stop failure reason).
     TrackEnded {
         generation: u64,
@@ -1749,6 +1792,7 @@ pub struct PlayerController {
     desired_volume: Arc<AtomicU32>,
     loudness: Arc<LoudnessControl>,
     eq: Arc<EqControl>,
+    device: Arc<OutputControl>,
     startup_cancel: Arc<Mutex<Option<StartupCancel>>>,
     thread: Option<thread::JoinHandle<()>>,
 }
@@ -1770,6 +1814,8 @@ impl PlayerController {
         let worker_loudness = loudness.clone();
         let eq = Arc::new(EqControl::default());
         let worker_eq = eq.clone();
+        let device = Arc::new(OutputControl::default());
+        let worker_device = device.clone();
         let worker_cancel = startup_cancel.clone();
         let worker_tx = ev_tx.clone();
         let thread = thread::Builder::new()
@@ -1785,6 +1831,7 @@ impl PlayerController {
                         volume: worker_volume,
                         loudness: worker_loudness,
                         eq: worker_eq,
+                        device: worker_device,
                     },
                     worker_cancel,
                 );
@@ -1805,6 +1852,7 @@ impl PlayerController {
             desired_volume,
             loudness,
             eq,
+            device,
             startup_cancel,
             thread: Some(thread),
         }
@@ -1826,6 +1874,7 @@ impl PlayerController {
             desired_volume: Arc::new(AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits())),
             loudness: Arc::new(LoudnessControl::default()),
             eq: Arc::new(EqControl::default()),
+            device: Arc::default(),
             startup_cancel: Arc::new(Mutex::new(None)),
             thread: None,
         }
@@ -1860,6 +1909,12 @@ impl PlayerController {
     /// Apply the equalizer to the playing song and every later one.
     pub fn set_equalizer(&self, settings: &EqSettings) {
         self.eq.set(settings);
+    }
+
+    /// Play through the output with this id, or the system's default. A
+    /// playing song moves there on the player thread.
+    pub fn choose_output(&self, id: Option<String>) {
+        self.device.choose(id);
     }
 
     pub fn play(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
@@ -2007,6 +2062,7 @@ struct Desired {
     paused: Arc<AtomicBool>,
     volume: Arc<AtomicU32>,
     eq: Arc<EqControl>,
+    device: Arc<OutputControl>,
     loudness: Arc<LoudnessControl>,
 }
 
@@ -2022,6 +2078,7 @@ fn player_worker(
         paused: desired_paused,
         volume: desired_volume,
         eq,
+        device,
         loudness,
     } = desired;
     // The playing song's gain follows when the app learns its loudness or
@@ -2473,6 +2530,7 @@ fn player_worker(
                         start_volume,
                         SongGain::new(loudness.clone(), video_id),
                         eq.clone(),
+                        device.clone(),
                         start_paused,
                         cancel_flag,
                     );
@@ -2532,6 +2590,26 @@ fn player_worker(
             loudness_seen = loudness.version();
             if let Some((_, pb)) = &current {
                 pb.refresh_gains();
+            }
+        }
+
+        if pending_seek.is_none()
+            && let Some((generation, pb)) = &current
+            && pb.output_is_stale()
+        {
+            let wanted = || {
+                *generation == latest_gen.load(Ordering::Acquire)
+                    && !desired_paused.load(Ordering::Acquire)
+            };
+            // Otherwise a pause or another song is on its way.
+            if wanted() {
+                if let Err(e) = pb.reopen_output(wanted) {
+                    send(PlayerEvent::OutputLost {
+                        generation: *generation,
+                        error: e.to_string(),
+                    });
+                }
+                continue;
             }
         }
 

@@ -17,6 +17,7 @@ mod history;
 mod loudness;
 mod media_keys;
 mod opus;
+mod output;
 mod paths;
 mod player;
 mod self_update;

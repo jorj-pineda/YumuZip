@@ -10,6 +10,7 @@ use super::Action;
 use super::auth::{Auth, AuthStatus};
 use crate::backend::PremiumStatus;
 use crate::equalizer::{BAND_LABELS, BANDS, EqSettings, MAX_GAIN_DB, Preset};
+use crate::output::OutputDevice;
 use crate::settings::{RadioMode, UpdateChannel, ZOOM_MAX, ZOOM_MIN};
 use crate::theme::{Palette, ThemeMode};
 use crate::update::{BUILD_COMMIT, CURRENT_VERSION, UpdateStatus, short_commit};
@@ -27,6 +28,10 @@ pub struct SettingsView<'a> {
     pub color_from_art: bool,
     pub normalize_volume: bool,
     pub equalizer: EqSettings,
+    /// The chosen speakers or headphones; the system's default without.
+    pub output: Option<&'a OutputDevice>,
+    /// The connected ones, once looked up.
+    pub outputs: Option<&'a [OutputDevice]>,
     pub shuffle: bool,
     pub radio_mode: RadioMode,
     pub update_channel: UpdateChannel,
@@ -197,11 +202,15 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                 ui.add_space(2.0);
                 ui.label(RichText::new(view.radio_mode.description()).weak().small());
                 ui.add_space(10.0);
-                coming_soon_row(
+                setting_row(
                     ui,
-                    "Audio output device & crossfade",
-                    "Choose a specific output device and configure crossfade.",
+                    "Audio output",
+                    "If these speakers or headphones disconnect, the system default plays on.",
+                    OUTPUT_MENU_WIDTH,
+                    |ui| output_menu(ui, view.output, view.outputs, actions),
                 );
+                ui.add_space(10.0);
+                coming_soon_row(ui, "Crossfade", "Blend the end of a song into the next.");
             });
 
             ui.add_space(12.0);
@@ -568,6 +577,9 @@ fn scroll_if_focused(response: egui::Response) -> egui::Response {
 
 /// The theme menu's width, and the room set aside for it.
 const THEME_MENU_WIDTH: f32 = 200.0;
+/// The audio output menu's width.
+const OUTPUT_MENU_WIDTH: f32 = 200.0;
+const SYSTEM_DEFAULT: &str = "System default";
 /// Room for the Color from album art checkbox.
 const COLOR_FROM_ART_WIDTH: f32 = 24.0;
 /// The equalizer preset menu's width.
@@ -786,6 +798,47 @@ fn band_name(band: usize, hz: &str, khz: &str) -> String {
     } else {
         format!("{freq} {hz}")
     }
+}
+
+/// Picks the speakers or headphones. Opening it looks up what is connected.
+fn output_menu(
+    ui: &mut egui::Ui,
+    chosen: Option<&OutputDevice>,
+    connected: Option<&[OutputDevice]>,
+    actions: &mut Vec<Action>,
+) {
+    let current = chosen.map_or(SYSTEM_DEFAULT, |output| output.name.as_str());
+    let combo = egui::ComboBox::from_id_salt("settings_output")
+        .selected_text(current)
+        .width(OUTPUT_MENU_WIDTH)
+        .truncate()
+        .show_ui(ui, |ui| {
+            let item = ui.selectable_label(chosen.is_none(), SYSTEM_DEFAULT);
+            if super::clicked(&item) {
+                actions.push(Action::SetOutput(None));
+            }
+            if let Some(output) = chosen
+                && let Some(connected) = connected
+                && !connected.iter().any(|other| other.id == output.id)
+            {
+                let _ = ui.selectable_label(true, format!("{} (not connected)", output.name));
+            }
+            for output in connected.unwrap_or_default() {
+                let active = chosen.is_some_and(|chosen| chosen.id == output.id);
+                if super::clicked(&ui.selectable_label(active, &output.name)) {
+                    actions.push(Action::SetOutput(Some(output.clone())));
+                }
+            }
+        });
+    if super::clicked(&combo.response) {
+        actions.push(Action::ListOutputs);
+    }
+    combo.response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Audio output");
+        info.current_text_value = Some(current.to_owned());
+        info
+    });
+    scroll_if_focused(combo.response);
 }
 
 fn coming_soon_row(ui: &mut egui::Ui, title: &str, description: &str) {

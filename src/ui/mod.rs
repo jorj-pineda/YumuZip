@@ -289,6 +289,10 @@ pub enum Action {
     ToggleNormalizeVolume,
     /// Turn the equalizer on or off, or change its bands.
     SetEqualizer(crate::equalizer::EqSettings),
+    /// See which speakers and headphones are connected, for Settings.
+    ListOutputs,
+    /// Play through these speakers or headphones, or the system's default.
+    SetOutput(Option<crate::output::OutputDevice>),
     /// Close the app window (Cmd/Ctrl+W or Cmd/Ctrl+Q).
     CloseWindow,
     /// Fetch and decode a visible cover thumbnail off the UI thread.

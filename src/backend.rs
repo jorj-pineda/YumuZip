@@ -581,6 +581,8 @@ pub enum Event {
         key: ArtworkKey,
         image: Option<DecodedImage>,
     },
+    /// The speakers and headphones that are connected.
+    OutputsListed(Vec<crate::output::OutputDevice>),
     /// A check against GitHub Releases for a newer stable YumuZip finished.
     UpdateChecked {
         request: u64,
@@ -1341,6 +1343,17 @@ impl Backend {
                 Err(()) => Err("no web client".into()),
             };
             let _ = events.send(Event::LoudnessLoaded { video_id, result });
+            window.request_repaint();
+        });
+    }
+
+    /// Look up the connected speakers and headphones.
+    pub fn list_outputs(&self) {
+        let events = self.events.clone();
+        let window = self.window.clone();
+        let runtime = self.runtime.as_ref().expect("runtime lives until drop");
+        runtime.spawn_blocking(move || {
+            let _ = events.send(Event::OutputsListed(crate::output::devices()));
             window.request_repaint();
         });
     }

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::write_file_atomic;
 use crate::equalizer::EqSettings;
+use crate::output::OutputDevice;
 use crate::theme::ThemeMode;
 
 fn default_volume() -> f32 {
@@ -124,7 +125,7 @@ impl UpdateChannel {
 }
 
 /// Saved user preferences for the app window.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// A theme this version does not know (saved by a newer one) reads as
@@ -165,6 +166,9 @@ pub struct Settings {
     /// Whether the equalizer is on and its band gains.
     #[serde(default, deserialize_with = "equalizer_or_default")]
     pub equalizer: EqSettings,
+    /// The speakers or headphones to play through, or the system's default.
+    #[serde(deserialize_with = "output_or_default")]
+    pub output: Option<OutputDevice>,
 }
 
 fn default_normalize_volume() -> bool {
@@ -178,6 +182,13 @@ fn equalizer_or_default<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value::<EqSettings>(value)
         .unwrap_or_default()
         .clamped())
+}
+
+fn output_or_default<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> Result<Option<OutputDevice>, D::Error> {
+    let value = serde_json::Value::deserialize(value)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn theme_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<ThemeMode, D::Error> {
@@ -219,6 +230,7 @@ impl Default for Settings {
             color_from_art: false,
             normalize_volume: default_normalize_volume(),
             equalizer: EqSettings::default(),
+            output: None,
         }
     }
 }
@@ -334,6 +346,10 @@ mod tests {
                 enabled: true,
                 gains: [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, -1.5, 0.0, 0.0],
             },
+            output: Some(OutputDevice {
+                id: "coreaudio:headphones".into(),
+                name: "Headphones".into(),
+            }),
         };
         light.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), light);
@@ -355,6 +371,7 @@ mod tests {
             color_from_art: false,
             normalize_volume: false,
             equalizer: EqSettings::default(),
+            output: None,
         };
         dark_muted.save_to(&path).unwrap();
         let loaded = Settings::load_from(&path);
@@ -398,6 +415,9 @@ mod tests {
         )
         .unwrap();
         let equalizer = Settings::load_from(&path).equalizer;
+        fs::write(&path, r#"{"volume": 0.5, "output": 3}"#).unwrap();
+        let loaded = Settings::load_from(&path);
+        assert_eq!((loaded.volume, loaded.output), (0.5, None));
         assert!(equalizer.enabled);
         assert_eq!((equalizer.gains[0], equalizer.gains[9]), (12.0, -12.0));
     }
@@ -423,6 +443,7 @@ mod tests {
                 color_from_art: false,
                 normalize_volume: true,
                 equalizer: EqSettings::default(),
+                output: None,
             }
         );
 
