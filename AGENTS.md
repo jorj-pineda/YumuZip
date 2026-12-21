@@ -7,7 +7,8 @@ or an Electron wrapper around the website.
 
 Status: early development. `yumuzip` opens the egui app window. Search
 and browsing work without signing in. Window playback requires a signed-in
-Premium account. `yumuzip artist song` runs the command-line prototype.
+Premium account. `yumuzip artist song` runs the command-line prototype, which
+needs the same sign-in.
 
 ## Read first
 
