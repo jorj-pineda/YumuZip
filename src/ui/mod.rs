@@ -265,6 +265,8 @@ pub enum Action {
     RadioFromCurrent,
     /// Turn on or off carrying on with a radio when the queue ends.
     ToggleAutoplay,
+    /// Set the sleep timer, or turn it off.
+    SetSleep(Option<player_bar::SleepTimer>),
     /// Turn shuffle on or off for the playback queue.
     ToggleShuffle,
     /// Move Repeat on to its next mode: off, the whole queue, one song.
@@ -281,6 +283,8 @@ pub enum Action {
     ClearUpNext,
     /// Switch to a theme from the Settings menu.
     SetTheme(crate::theme::ThemeMode),
+    /// Picks an accent color, or goes back to the theme's own.
+    SetAccent(Option<[u8; 3]>),
     /// Draw the interface at this zoom (1.0 = 100%).
     SetZoom(f32),
     /// Turn Color from album art on or off.

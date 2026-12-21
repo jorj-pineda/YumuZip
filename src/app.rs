@@ -22,7 +22,7 @@ use crate::ui::detail::{DetailLoad, DetailTarget, DetailView};
 use crate::ui::home::{HomeLoad, HomeView};
 use crate::ui::library::{LibraryLoad, LibraryTab, LibraryView};
 use crate::ui::lyrics::{LyricsLoad, LyricsView};
-use crate::ui::player_bar::{PlayStatus, PlaybackState, Radio};
+use crate::ui::player_bar::{PlayStatus, PlaybackState, Radio, SleepTimer};
 use crate::ui::search::{FocusChange, Results, Search};
 use crate::ui::{self, Action, Page};
 
@@ -160,7 +160,7 @@ pub fn run() -> eframe::Result {
             app.media = crate::media_keys::open(cc, move || ctx.request_repaint());
             // Fonts first, so the fonts thread hears about every title.
             crate::fonts::install(&cc.egui_ctx);
-            theme::apply_mode(&cc.egui_ctx, app.theme);
+            theme::apply_mode(&cc.egui_ctx, app.theme, app.accent);
             crate::fonts::install_fallback(&cc.egui_ctx);
             app.check_auth();
             app.load_home();
@@ -176,6 +176,8 @@ pub struct App {
     back: Vec<Page>,
     forward: Vec<Page>,
     theme: ThemeMode,
+    /// The accent color picked in Settings; none uses the theme's own.
+    accent: Option<[u8; 3]>,
     palette: Palette,
     theme_dirty: bool,
     /// How large the interface is drawn (1.0 = 100%), as saved.
@@ -309,6 +311,7 @@ impl App {
     fn current_settings(&self) -> Settings {
         Settings {
             theme: self.theme,
+            accent: self.accent,
             volume: if self.playback.muted {
                 self.playback.unmuted_volume
             } else {
@@ -336,7 +339,8 @@ impl App {
             back: Vec::new(),
             forward: Vec::new(),
             theme,
-            palette: theme.palette(),
+            accent: settings.accent,
+            palette: theme.palette().with_accent(settings.accent),
             theme_dirty: false,
             zoom: settings.zoom,
             zoom_pending: (settings.zoom != 1.0).then_some(settings.zoom),
@@ -682,6 +686,31 @@ impl App {
         self.player.stop(self.playback.generation);
     }
 
+    /// Stops playback once the sleep timer runs out. Returns how long until
+    /// the timer needs another look: when its minutes left change, so the
+    /// Queue panel shows them right.
+    fn sync_sleep(&mut self, now: Instant) -> Option<Duration> {
+        const MINUTE: Duration = Duration::from_secs(60);
+        let Some(SleepTimer::At(at)) = self.playback.sleep else {
+            return None;
+        };
+        let left = at.saturating_duration_since(now);
+        if !left.is_zero() {
+            let whole_minutes = (left.as_nanos() - 1) / MINUTE.as_nanos();
+            return Some(left - MINUTE * whole_minutes as u32);
+        }
+        self.playback.sleep = None;
+        match self.playback.status {
+            PlayStatus::Playing | PlayStatus::Loading { paused: false } => {
+                self.apply(Action::TogglePause);
+            }
+            // Between songs: a radio still loading must not start playing.
+            PlayStatus::Stopped => self.stop_playback(),
+            PlayStatus::Paused | PlayStatus::Loading { paused: true } => {}
+        }
+        Some(Duration::ZERO)
+    }
+
     /// Moves the playing or paused song to `to`.
     fn seek_to(&mut self, to: Duration) {
         self.playback.position = to;
@@ -867,6 +896,15 @@ impl App {
             {
                 self.playback.pending_seek = None;
                 self.playback.pending_resume = None;
+                let sleep = &mut self.playback.sleep;
+                if sleep.take_if(|s| *s == SleepTimer::EndOfSong).is_some() {
+                    self.player.set_end_after_song(false);
+                    if error.is_none() {
+                        self.playback.error = None;
+                        self.stop_playback();
+                        return;
+                    }
+                }
                 let goes_on = error.is_none()
                     && self.auth.has_premium()
                     && self.playback.follow_index().is_some();
@@ -1535,6 +1573,12 @@ impl App {
                     self.backend.save_settings(self.current_settings());
                 }
             }
+            Action::SetSleep(sleep) => {
+                self.playback.sleep = sleep;
+                self.player
+                    .set_end_after_song(sleep == Some(SleepTimer::EndOfSong));
+                self.sync_player_next();
+            }
             Action::ToggleShuffle => {
                 self.playback.set_shuffle(!self.playback.shuffle);
                 self.sync_player_next();
@@ -1659,7 +1703,14 @@ impl App {
             }
             Action::SetTheme(theme) => {
                 self.theme = theme;
-                self.palette = self.theme.palette();
+                self.palette = self.theme.palette().with_accent(self.accent);
+                self.theme_dirty = true;
+                self.volume_dirty = false;
+                self.backend.save_settings(self.current_settings());
+            }
+            Action::SetAccent(accent) => {
+                self.accent = accent;
+                self.palette = self.theme.palette().with_accent(accent);
                 self.theme_dirty = true;
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
@@ -1880,6 +1931,7 @@ impl App {
                                     && self.auth.has_premium()
                                     && self.playback.status == PlayStatus::Stopped
                                     && self.playback.error.is_none()
+                                    && self.playback.sleep != Some(SleepTimer::EndOfSong)
                                     && i + 1 < self.playback.queue.len() =>
                             {
                                 self.start_queue_index(i + 1);
@@ -2445,12 +2497,18 @@ impl App {
     fn draw_frame(&mut self, ui: &mut egui::Ui) {
         // Match system follows the appearance egui resolved for this frame.
         if self.theme == ThemeMode::System {
-            self.palette = self.theme.palette_for(ui.ctx().theme());
+            self.palette = self
+                .theme
+                .palette_for(ui.ctx().theme())
+                .with_accent(self.accent);
         }
         for command in self.media.poll() {
             self.media_command(ui.ctx(), command);
         }
         self.zoom_keys(ui.ctx());
+        if let Some(next) = self.sync_sleep(Instant::now()) {
+            ui.ctx().request_repaint_after(next);
+        }
         // Replay any focused Search text captured after a click on the previous
         // frame. When the previous frame also carried leaving actions after
         // that text (e.g. `[click, Cmd+2, text, Cmd+1]`), flush the carried
@@ -2748,6 +2806,7 @@ impl App {
                         ui,
                         ui::settings::SettingsView {
                             theme: self.theme,
+                            accent: self.accent,
                             autoplay: self.autoplay,
                             color_from_art: self.color_from_art,
                             normalize_volume: self.normalize_volume,
@@ -2921,7 +2980,7 @@ impl App {
         }
         self.finish_mini_resize(ui.ctx());
         if std::mem::take(&mut self.theme_dirty) {
-            theme::apply_mode(ui.ctx(), self.theme);
+            theme::apply_mode(ui.ctx(), self.theme, self.accent);
         }
         self.sync_zoom(ui.ctx());
         if had_actions {
@@ -3304,6 +3363,9 @@ impl App {
         }
         while let Some(event) = self.player.poll() {
             self.handle_player_event(event);
+        }
+        if let Some(next) = self.sync_sleep(Instant::now()) {
+            ctx.request_repaint_after(next);
         }
         self.apply_actions();
         if std::mem::take(&mut self.close_requested) {
@@ -5235,7 +5297,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::new(Backend::offline("offline"));
         app.apply(Action::SetTheme(ThemeMode::System));
-        theme::apply_mode(&ctx, app.theme);
+        theme::apply_mode(&ctx, app.theme, app.accent);
         for system_theme in [egui::Theme::Light, egui::Theme::Dark, egui::Theme::Light] {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -8581,6 +8643,7 @@ mod tests {
         let _ = std::fs::remove_file(&settings_path);
         let initial = Settings {
             theme: ThemeMode::Dark,
+            accent: None,
             volume: 0.75,
             muted: false,
             autoplay: true,
@@ -10304,6 +10367,143 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_accent_shows_at_once_is_kept_across_themes_and_resets() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(Backend::offline("offline"));
+        let teal = [0x14, 0x8a, 0x8a];
+        app.apply(Action::SetAccent(Some(teal)));
+        app.apply(Action::SetTheme(ThemeMode::System));
+        for (system_theme, theme) in [
+            (egui::Theme::Light, Palette::light()),
+            (egui::Theme::Dark, Palette::dark()),
+        ] {
+            // The first frame applies the change, the next draws with it.
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    system_theme: Some(system_theme),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+                output.textures_delta.clear();
+            }
+            assert_eq!(app.palette, theme.with_accent(Some(teal)));
+            let selected = ctx.global_style().visuals.selection.bg_fill;
+            assert_eq!(selected, app.palette.accent, "egui's own widgets too");
+        }
+        assert_eq!(app.current_settings().accent, Some(teal));
+
+        app.apply(Action::SetTheme(ThemeMode::Lilac));
+        app.apply(Action::SetAccent(None));
+        assert_eq!(app.palette, Palette::lilac());
+        assert_eq!(app.current_settings().accent, None);
+    }
+
+    #[test]
+    fn the_sleep_timer_pauses_when_it_runs_out() {
+        let mut app = playing(["a", "b"]);
+        let now = Instant::now();
+        let minutes = |m: u64| Duration::from_secs(m * 60);
+        app.apply(Action::SetSleep(Some(SleepTimer::At(now + minutes(15)))));
+        assert_eq!(app.sync_sleep(now), Some(minutes(1)));
+        assert_eq!(
+            app.sync_sleep(now + Duration::from_secs(70)),
+            Some(Duration::from_secs(50)),
+            "looked at again when the minutes left change"
+        );
+        assert_eq!(app.playback.status, PlayStatus::Playing);
+
+        app.sync_sleep(now + minutes(15));
+        assert_eq!(app.playback.status, PlayStatus::Paused);
+        assert_eq!(app.playback.sleep, None, "once only");
+
+        // Already paused, it stays paused rather than starting to play.
+        app.apply(Action::SetSleep(Some(SleepTimer::At(now))));
+        app.sync_sleep(now);
+        assert_eq!(app.playback.status, PlayStatus::Paused);
+    }
+
+    #[test]
+    fn the_sleep_timer_works_while_the_window_is_hidden() {
+        let mut app = playing(["a", "b"]);
+        app.apply(Action::SetSleep(Some(SleepTimer::At(Instant::now()))));
+        app.tick_hidden(&egui::Context::default());
+        assert_eq!(app.playback.status, PlayStatus::Paused);
+    }
+
+    #[test]
+    fn sleeping_after_the_song_plays_nothing_more() {
+        let mut app = playing(["a", "b"]);
+        app.apply(Action::SetSleep(Some(SleepTimer::EndOfSong)));
+        assert_eq!(app.playback.follow_index(), None, "nothing is lined up");
+        let plays = app.player.test_plays.lock().unwrap().len();
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::TrackEnded {
+            generation,
+            error: None,
+        });
+        assert_eq!(app.playback.status, PlayStatus::Stopped);
+        assert_eq!(app.player.test_plays.lock().unwrap().len(), plays);
+        assert!(!app.player.test_stops.lock().unwrap().is_empty());
+        assert_eq!(app.playback.sleep, None);
+        assert_eq!(app.playback.follow_index(), Some(1), "back to normal");
+
+        // At the end of the queue, Autoplay adds nothing either.
+        let mut app = playing(["a"]);
+        app.apply(Action::SetSleep(Some(SleepTimer::EndOfSong)));
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::TrackEnded {
+            generation,
+            error: None,
+        });
+        assert_eq!(app.playback.radio, Radio::None);
+
+        // Set once the queue has ended, it holds back a radio on its way.
+        let mut app = playing(["a"]);
+        let generation = app.playback.generation;
+        app.handle_player_event(PlayerEvent::TrackEnded {
+            generation,
+            error: None,
+        });
+        let Radio::Loading { request, .. } = app.playback.radio else {
+            panic!("Autoplay looks for more songs");
+        };
+        app.apply(Action::SetSleep(Some(SleepTimer::EndOfSong)));
+        let more = playing(["b"]).playback.queue.remove(0).track;
+        app.handle(Event::RadioLoaded {
+            request,
+            result: Ok(vec![more]),
+        });
+        assert_eq!(app.playback.queue.len(), 2);
+        assert_eq!(app.playback.status, PlayStatus::Stopped);
+    }
+
+    /// An app with a Premium account playing the first of these songs.
+    fn playing<const N: usize>(ids: [&str; N]) -> App {
+        let mut app = App::new(Backend::offline("offline"));
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        app.apply(Action::PlayQueue {
+            tracks: ids
+                .map(|id| crate::backend::PlayTrack {
+                    id: id.to_string(),
+                    title: format!("Song {id}"),
+                    subtitle: "Artist".to_string(),
+                    artists: Vec::new(),
+                    album: None,
+                    duration_secs: Some(200),
+                    artwork: None,
+                })
+                .into(),
+            start_index: 0,
+            from: None,
+        });
+        app.playback.status = PlayStatus::Playing;
+        app
+    }
+
+    #[test]
     fn the_app_opens_with_the_queue_and_position_it_was_closed_with() {
         use eframe::App as _;
         let dir = std::env::temp_dir().join(format!("yumu-session-app-{}", std::process::id()));
@@ -11728,6 +11928,7 @@ mod tests {
                     ui,
                     ui::settings::SettingsView {
                         theme: ThemeMode::Dark,
+                        accent: None,
                         autoplay: true,
                         color_from_art: false,
                         normalize_volume: true,
@@ -11905,6 +12106,7 @@ mod tests {
                     ui,
                     ui::settings::SettingsView {
                         theme: ThemeMode::Dark,
+                        accent: None,
                         autoplay: true,
                         color_from_art: false,
                         normalize_volume: true,

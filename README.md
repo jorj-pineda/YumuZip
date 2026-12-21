@@ -96,7 +96,8 @@ Then double-click a song to play it and queue the results that follow.
 
 The command-line prototype skips tool setup. Let the desktop app finish
 setup first, or install yt-dlp and Deno on your PATH. Then run `cargo run --release --locked -- "artist song"`
-to search and play the top results in the terminal.
+to search and play the top results in the terminal. It uses the desktop app's
+sign-in, so sign in there first with your Premium account.
 
 ## Performance
 

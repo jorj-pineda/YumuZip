@@ -2479,6 +2479,12 @@ impl Backend {
     pub fn poll(&self) -> Option<Event> {
         self.received.try_recv().ok()
     }
+
+    /// The next piece of news, waiting up to `timeout` for it. For the
+    /// terminal player; the window polls.
+    pub fn wait(&self, timeout: Duration) -> Option<Event> {
+        self.received.recv_timeout(timeout).ok()
+    }
 }
 
 impl Drop for Backend {

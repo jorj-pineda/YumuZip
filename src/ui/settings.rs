@@ -23,6 +23,8 @@ const FEATURE_REQUEST_URL: &str =
 /// State drawn by the Settings page.
 pub struct SettingsView<'a> {
     pub theme: ThemeMode,
+    /// The picked accent color; none uses the theme's own.
+    pub accent: Option<[u8; 3]>,
     pub autoplay: bool,
     pub color_from_art: bool,
     pub normalize_volume: bool,
@@ -78,6 +80,36 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                             info
                         });
                         scroll_if_focused(combo.response);
+                    },
+                );
+                ui.add_space(8.0);
+                setting_row(
+                    ui,
+                    "Accent color",
+                    "For buttons and the playing song. Made lighter or darker when a theme needs it.",
+                    ACCENT_WIDTH,
+                    |ui| {
+                        // Right to left: the color comes first, Reset beside it.
+                        let [r, g, b, _] = palette.accent.to_array();
+                        let mut color = view.accent.unwrap_or([r, g, b]);
+                        let picker = scroll_if_focused(ui.color_edit_button_srgb(&mut color))
+                            .on_hover_text("Choose the accent color");
+                        picker.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::ColorButton,
+                                true,
+                                "Accent color",
+                            )
+                        });
+                        if picker.changed() {
+                            actions.push(Action::SetAccent(Some(color)));
+                        }
+                        let reset = ui
+                            .add_enabled(view.accent.is_some(), egui::Button::new("Reset"))
+                            .on_hover_text("Go back to the theme's own accent color");
+                        if super::clicked(&scroll_if_focused(reset)) {
+                            actions.push(Action::SetAccent(None));
+                        }
                     },
                 );
                 ui.add_space(8.0);
@@ -568,6 +600,8 @@ fn scroll_if_focused(response: egui::Response) -> egui::Response {
 
 /// The theme menu's width, and the room set aside for it.
 const THEME_MENU_WIDTH: f32 = 200.0;
+/// Room for the accent color button and Reset.
+const ACCENT_WIDTH: f32 = 130.0;
 /// Room for the Color from album art checkbox.
 const COLOR_FROM_ART_WIDTH: f32 = 24.0;
 /// The equalizer preset menu's width.

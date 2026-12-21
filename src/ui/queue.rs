@@ -4,13 +4,15 @@
 // Layout follows Spotifast (MIT), src/ui/queue.rs, whose queue is a panel at
 // the window's right edge.
 
+use std::time::{Duration, Instant};
+
 use eframe::egui::{self, Align, CornerRadius, Label, Layout, RichText};
 
 use super::Action;
 use super::artwork::{self, ArtStyle, ArtworkCache};
 use super::detail::{draw_track_credits, register_offscreen_track_credits};
 use super::icons::{Icon, icon_button};
-use super::player_bar::{PlayStatus, PlaybackState, Radio};
+use super::player_bar::{PlayStatus, PlaybackState, Radio, SleepTimer};
 use crate::backend::{self, PlayTrack};
 use crate::theme::Palette;
 
@@ -63,6 +65,45 @@ pub fn panel(
                 ui, playback, autoplay, radio_mode, artwork, palette, actions,
             );
         });
+}
+
+/// The sleep timer's button, which says what it is set to, and its menu.
+fn sleep_menu(
+    ui: &mut egui::Ui,
+    sleep: Option<SleepTimer>,
+    palette: &Palette,
+    actions: &mut Vec<Action>,
+) {
+    let label = match sleep {
+        None => RichText::new("Sleep timer"),
+        Some(SleepTimer::At(at)) => {
+            let left = at.saturating_duration_since(Instant::now());
+            let minutes = left.as_secs_f32() / 60.0;
+            RichText::new(format!("Sleep in {} min", minutes.ceil())).color(palette.accent_text)
+        }
+        Some(SleepTimer::EndOfSong) => {
+            RichText::new("Sleep after this song").color(palette.accent_text)
+        }
+    };
+    let menu = ui.menu_button(label, |ui| {
+        for minutes in [15, 30, 45, 60] {
+            if super::clicked(&ui.button(format!("{minutes} minutes"))) {
+                let at = Instant::now() + Duration::from_secs(minutes * 60);
+                actions.push(Action::SetSleep(Some(SleepTimer::At(at))));
+                ui.close();
+            }
+        }
+        if super::clicked(&ui.button("End of song")) {
+            actions.push(Action::SetSleep(Some(SleepTimer::EndOfSong)));
+            ui.close();
+        }
+        if sleep.is_some() && super::clicked(&ui.button("Turn off")) {
+            actions.push(Action::SetSleep(None));
+            ui.close();
+        }
+    });
+    menu.response
+        .on_hover_text("Pause the music after a while, or when this song ends");
 }
 
 fn contents(
@@ -118,6 +159,7 @@ fn contents(
         if super::clicked(&clear) {
             actions.push(Action::ClearUpNext);
         }
+        sleep_menu(ui, playback.sleep, palette, actions);
     });
     ui.add_space(8.0);
     match &playback.radio {
