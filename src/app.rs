@@ -902,6 +902,10 @@ impl App {
         }
         self.back.push(previous);
         self.forward.clear();
+        if self.page == Page::Settings {
+            // Before the output menu opens: it keeps the height it opens at.
+            self.backend.list_outputs();
+        }
         if self.page == Page::Search {
             self.search.focus = FocusChange::Focus;
         } else {

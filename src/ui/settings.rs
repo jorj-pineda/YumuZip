@@ -205,7 +205,7 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                 setting_row(
                     ui,
                     "Audio output",
-                    "If these speakers or headphones disconnect, the system default plays on.",
+                    "Speakers or headphones to play through. If they disconnect, the system default takes over.",
                     OUTPUT_MENU_WIDTH,
                     |ui| output_menu(ui, view.output, view.outputs, actions),
                 );

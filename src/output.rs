@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
-use rodio::cpal::{self, Device, DeviceId, ErrorKind};
+use rodio::cpal::{self, Device, DeviceId, ErrorKind, Host};
 use rodio::stream::{DeviceSinkBuilder, DeviceSinkError, MixerDeviceSink};
 use serde::{Deserialize, Serialize};
 
@@ -18,10 +18,7 @@ pub struct OutputDevice {
 
 /// Every connected output. Asks the system, so not for the UI thread.
 pub fn devices() -> Vec<OutputDevice> {
-    let Ok(devices) = cpal::default_host().output_devices() else {
-        return Vec::new();
-    };
-    devices
+    outputs(&cpal::default_host())
         .filter_map(|device| {
             Some(OutputDevice {
                 id: device.id().ok()?.to_string(),
@@ -29,6 +26,18 @@ pub fn devices() -> Vec<OutputDevice> {
             })
         })
         .collect()
+}
+
+fn outputs(host: &Host) -> impl Iterator<Item = Device> {
+    host.output_devices()
+        .into_iter()
+        .flatten()
+        // ALSA's "null" output works, and plays to nobody.
+        .filter(|device| {
+            device
+                .description()
+                .is_ok_and(|about| about.driver() != Some("null"))
+        })
 }
 
 /// The output the user chose, shared with the player thread. The number goes
@@ -63,15 +72,7 @@ impl OutputControl {
             },
             None => DeviceSinkError::NoDevice,
         };
-        host.output_devices()
-            .into_iter()
-            .flatten()
-            // ALSA's "null" output works, and plays to nobody.
-            .filter(|device| {
-                device
-                    .description()
-                    .is_ok_and(|about| about.driver() != Some("null"))
-            })
+        outputs(&host)
             .find_map(|device| OpenOutput::on(device, choice).ok())
             .ok_or(failed)
     }
