@@ -2076,7 +2076,9 @@ fn player_worker(
             Ok(len) => pb.seek_with_len(ps.to, len).map(|()| pb.position()),
             Err(why) => Err(PlayError::Seek(why)),
         };
-        let should_play = !desired_paused.load(Ordering::Acquire);
+        // Finding the place takes a moment: a song skipped meanwhile stays silent.
+        let should_play = !desired_paused.load(Ordering::Acquire)
+            && ps.generation == latest_gen.load(Ordering::Acquire);
         // If a standalone seek failed, try to keep playing from the existing
         // stream; if a paused-seek resume failed (no separate seek_id), leave
         // playback paused rather than playing from the wrong position.
