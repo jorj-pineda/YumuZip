@@ -265,6 +265,8 @@ pub enum Action {
     RadioFromCurrent,
     /// Turn on or off carrying on with a radio when the queue ends.
     ToggleAutoplay,
+    /// Set the sleep timer, or turn it off.
+    SetSleep(Option<player_bar::SleepTimer>),
     /// Turn shuffle on or off for the playback queue.
     ToggleShuffle,
     /// Move Repeat on to its next mode: off, the whole queue, one song.
