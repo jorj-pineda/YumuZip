@@ -96,6 +96,12 @@ impl ArtTint {
     }
 }
 
+/// WCAG contrast ratio between two colors, from 1 (same) to 21.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 /// Relative luminance, as WCAG defines it for contrast.
 fn luminance(color: Color32) -> f32 {
     let linear = |v: u8| {
@@ -131,7 +137,7 @@ pub fn paint_page_gradient(ui: &egui::Ui, tint: Color32, window: Color32) {
 }
 
 /// Hue in degrees, saturation and lightness from 0 to 1.
-fn hsl([r, g, b]: [f32; 3]) -> (f32, f32, f32) {
+pub fn hsl([r, g, b]: [f32; 3]) -> (f32, f32, f32) {
     let (r, g, b) = (r / 255.0, g / 255.0, b / 255.0);
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
@@ -151,7 +157,7 @@ fn hsl([r, g, b]: [f32; 3]) -> (f32, f32, f32) {
     (hue, saturation.min(1.0), lightness)
 }
 
-fn from_hsl(hue: f32, saturation: f32, lightness: f32) -> Color32 {
+pub fn from_hsl(hue: f32, saturation: f32, lightness: f32) -> Color32 {
     let chroma = (1.0 - (2.0 * lightness - 1.0).abs()) * saturation;
     let x = chroma * (1.0 - ((hue / 60.0).rem_euclid(2.0) - 1.0).abs());
     let (r, g, b) = match (hue / 60.0) as u32 {
@@ -218,10 +224,6 @@ mod tests {
 
     #[test]
     fn tints_keep_text_readable_in_every_theme() {
-        fn contrast(a: Color32, b: Color32) -> f32 {
-            let (la, lb) = (luminance(a), luminance(b));
-            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-        }
         let covers = [
             [255, 255, 0],
             [0, 255, 255],
