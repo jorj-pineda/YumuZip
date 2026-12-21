@@ -226,7 +226,8 @@ impl Palette {
                 .find(readable)
                 .unwrap_or(self.text)
         };
-        let accent = readable(&[self.window, self.panel], 3.0);
+        // Readable as text too: the playing song's title is drawn in it.
+        let accent = readable(&[self.window, self.panel], 4.5);
         Self {
             accent,
             on_accent: if contrast(Color32::WHITE, accent) >= 4.5 {
@@ -365,7 +366,7 @@ mod tests {
     const HARD_ACCENTS: [[u8; 3]; 8] = [
         [0, 0, 0],
         [255, 255, 255],
-        [128, 128, 128],
+        [0x77, 0x77, 0x77],
         [255, 255, 0],
         [0, 0, 255],
         [0, 255, 0],
@@ -415,12 +416,27 @@ mod tests {
 
     #[test]
     fn a_readable_accent_is_used_as_picked_and_none_keeps_the_theme() {
-        let teal = [0x14, 0x8a, 0x8a];
         for theme in ThemeMode::ALL.map(ThemeMode::palette) {
             assert_eq!(theme.with_accent(None), theme);
-            let picked = theme.with_accent(Some(teal));
-            assert_eq!(picked.accent, Color32::from_rgb(0x14, 0x8a, 0x8a));
+            let [r, g, b] = if theme.dark {
+                [0x4f, 0xc3, 0xf7]
+            } else {
+                [0x0b, 0x5a, 0x8a]
+            };
+            let picked = theme.with_accent(Some([r, g, b]));
+            assert_eq!(picked.accent, Color32::from_rgb(r, g, b));
             assert_eq!(picked.window, theme.window);
+        }
+    }
+
+    #[test]
+    fn the_playing_songs_title_is_readable_in_any_picked_accent() {
+        for theme in ThemeMode::ALL.map(ThemeMode::palette) {
+            for accent in HARD_ACCENTS {
+                let p = theme.with_accent(Some(accent));
+                assert!(contrast(p.accent, p.window) >= 4.5, "{accent:?} {p:?}");
+                assert!(contrast(p.accent, p.panel) >= 4.5, "{accent:?} {p:?}");
+            }
         }
     }
 
