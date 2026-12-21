@@ -12,7 +12,7 @@ use rodio::Source;
 
 use crate::equalizer::{EqControl, EqSettings, Equalized};
 use crate::loudness::{Leveled, LoudnessControl, SongGain};
-use crate::output::{OpenOutput, OutputControl};
+use crate::output::{self, OpenOutput, OutputControl, OutputDevice};
 use std::{
     cell::{Cell, RefCell},
     fmt,
@@ -1721,6 +1721,8 @@ pub enum PlayerEvent {
     /// The output went away and no other could be opened, so the song is
     /// paused where it was.
     OutputLost { generation: u64, error: String },
+    /// The speakers and headphones that are connected.
+    OutputsListed(Vec<OutputDevice>),
     /// Track reached the end (with an optional early-stop failure reason).
     TrackEnded {
         generation: u64,
@@ -1759,6 +1761,7 @@ enum PlayerCommand {
     Stop {
         generation: u64,
     },
+    ListOutputs,
     Shutdown,
 }
 
@@ -1915,6 +1918,14 @@ impl PlayerController {
     /// playing song moves there on the player thread.
     pub fn choose_output(&self, id: Option<String>) {
         self.device.choose(id);
+    }
+
+    /// Look up the connected speakers and headphones, answered with
+    /// [`PlayerEvent::OutputsListed`].
+    pub fn list_outputs(&self) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(PlayerCommand::ListOutputs);
+        }
     }
 
     pub fn play(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
@@ -2208,6 +2219,9 @@ fn player_worker(
         if let Some(cmd) = cmd {
             match cmd {
                 PlayerCommand::Shutdown => break,
+                PlayerCommand::ListOutputs => {
+                    send(PlayerEvent::OutputsListed(output::devices()));
+                }
                 PlayerCommand::Stop { generation } => {
                     if generation >= latest_gen.load(Ordering::Acquire) {
                         current = None;

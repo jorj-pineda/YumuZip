@@ -789,6 +789,7 @@ impl App {
                     self.playback.status = PlayStatus::Stopped;
                 }
             }
+            PlayerEvent::OutputsListed(outputs) => self.outputs = Some(outputs),
             PlayerEvent::OutputLost { generation, error }
                 if generation == self.playback.generation
                     && self.playback.status == PlayStatus::Playing =>
@@ -904,7 +905,7 @@ impl App {
         self.forward.clear();
         if self.page == Page::Settings {
             // Before the output menu opens: it keeps the height it opens at.
-            self.backend.list_outputs();
+            self.player.list_outputs();
         }
         if self.page == Page::Search {
             self.search.focus = FocusChange::Focus;
@@ -1467,7 +1468,7 @@ impl App {
                 self.volume_dirty = false;
                 self.backend.save_settings(self.current_settings());
             }
-            Action::ListOutputs => self.backend.list_outputs(),
+            Action::ListOutputs => self.player.list_outputs(),
             Action::SetOutput(output) => {
                 if output != self.output {
                     self.player
@@ -1955,7 +1956,6 @@ impl App {
                     }
                 }
             }
-            Event::OutputsListed(outputs) => self.outputs = Some(outputs),
             Event::LyricsLoaded { request, result } => {
                 if request == self.lyrics.request {
                     self.lyrics.state = match result {

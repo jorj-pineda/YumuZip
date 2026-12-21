@@ -16,7 +16,8 @@ pub struct OutputDevice {
     pub name: String,
 }
 
-/// Every connected output. Asks the system, so not for the UI thread.
+/// Every connected output. Only for the player thread: on Windows, cpal keeps
+/// what the first call sets up, and crashes once that thread has ended.
 pub fn devices() -> Vec<OutputDevice> {
     outputs(&cpal::default_host())
         .filter_map(|device| {
