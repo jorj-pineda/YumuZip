@@ -60,6 +60,11 @@ pub fn history_file() -> PathBuf {
     state_dir().join("history.json")
 }
 
+/// The queue and position to open with again.
+pub fn session_file() -> PathBuf {
+    state_dir().join("session.json")
+}
+
 /// rustypipe's cache for searching and browsing, kept apart from sign-in.
 pub fn metadata_file() -> PathBuf {
     state_dir().join("metadata.json")

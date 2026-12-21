@@ -1111,6 +1111,8 @@ struct Chain {
     /// The playing song, at its own loudness.
     current: Leveled<BufferedSource>,
     link: Arc<ChainLink>,
+    /// End with the playing song, even with a next one armed.
+    end_after: Arc<AtomicBool>,
     /// Remaining zero samples of a silence frame played while the player
     /// thread holds the slot.
     silence_remaining: usize,
@@ -1126,6 +1128,9 @@ impl Iterator for Chain {
         if self.silence_remaining > 0 {
             self.silence_remaining -= 1;
             return Some(0.0);
+        }
+        if self.end_after.load(Ordering::Acquire) {
+            return None;
         }
         // The song ended on a whole frame; take the next one if armed.
         match self.link.slot.try_lock() {
@@ -1175,6 +1180,14 @@ impl Source for Chain {
     }
 }
 
+/// Controls the user changes while songs play, the same for every song.
+#[derive(Clone, Default)]
+struct Controls {
+    eq: Arc<EqControl>,
+    end_after: Arc<AtomicBool>,
+    device: Arc<OutputControl>,
+}
+
 /// Active audio device output. Dropped while paused so the audio callback
 /// stops completely.
 struct ActiveOutput {
@@ -1192,10 +1205,10 @@ impl ActiveOutput {
         gain: &SongGain,
         next: Option<(&PcmStream, &SongGain)>,
         volume: f32,
-        eq: &Arc<EqControl>,
-        device: &OutputControl,
+        controls: &Controls,
     ) -> Result<Self, PlayError> {
-        let opened = device
+        let opened = controls
+            .device
             .open()
             .map_err(|e| PlayError::Output(e.to_string()))?;
         let out = rodio::Player::connect_new(opened.sink.mixer());
@@ -1210,9 +1223,10 @@ impl ActiveOutput {
         let chain = Chain {
             current: gain.leveled(stream.consumer()),
             link: link.clone(),
+            end_after: controls.end_after.clone(),
             silence_remaining: 0,
         };
-        out.append(Equalized::new(chain, eq.clone()));
+        out.append(Equalized::new(chain, controls.eq.clone()));
         Ok(Self { opened, out, link })
     }
 }
@@ -1240,8 +1254,7 @@ pub struct Playback {
     volume: Cell<f32>,
     /// This song's loudness normalization gain.
     gain: SongGain,
-    eq: Arc<EqControl>,
-    device: Arc<OutputControl>,
+    controls: Controls,
     /// Deferred seek target set while paused so paused seeks return
     /// immediately without waiting for the download.
     pending_paused_seek: Cell<Option<Duration>>,
@@ -1255,8 +1268,7 @@ impl Playback {
             audio,
             volume,
             SongGain::unity(),
-            Arc::new(EqControl::default()),
-            Arc::default(),
+            Controls::default(),
             false,
             Arc::new(AtomicBool::new(false)),
         )
@@ -1268,8 +1280,7 @@ impl Playback {
         audio: Audio,
         volume: f32,
         gain: SongGain,
-        eq: Arc<EqControl>,
-        device: Arc<OutputControl>,
+        controls: Controls,
         start_paused: bool,
         cancel_reader: Arc<AtomicBool>,
     ) -> Result<Self, PlayError> {
@@ -1295,9 +1306,7 @@ impl Playback {
         let output = if start_paused {
             None
         } else {
-            Some(ActiveOutput::open(
-                &stream, &gain, None, volume, &eq, &device,
-            )?)
+            Some(ActiveOutput::open(&stream, &gain, None, volume, &controls)?)
         };
         Ok(Self {
             output: RefCell::new(output),
@@ -1308,8 +1317,7 @@ impl Playback {
             duration,
             volume: Cell::new(volume),
             gain,
-            eq,
-            device,
+            controls,
             pending_paused_seek: Cell::new(None),
         })
     }
@@ -1415,7 +1423,7 @@ impl Playback {
         self.output
             .borrow()
             .as_ref()
-            .is_some_and(|active| active.opened.is_stale(&self.device))
+            .is_some_and(|active| active.opened.is_stale(&self.controls.device))
     }
 
     /// Carry on from the same place on an output opened afresh. The system
@@ -1549,8 +1557,7 @@ impl Playback {
             &self.gain,
             next.as_ref().map(|queued| (&queued.stream, &queued.gain)),
             self.volume.get(),
-            &self.eq,
-            &self.device,
+            &self.controls,
         )
     }
 
@@ -1645,8 +1652,7 @@ impl Playback {
             duration: _,
             volume,
             gain: _,
-            eq,
-            device,
+            controls,
             pending_paused_seek: _,
         } = self;
         let queued = next.into_inner().expect("only called once advanced");
@@ -1668,8 +1674,7 @@ impl Playback {
                 duration: queued.duration,
                 volume,
                 gain: queued.gain,
-                eq,
-                device,
+                controls,
                 pending_paused_seek: Cell::new(None),
             },
             queued.video_id,
@@ -1738,6 +1743,10 @@ enum PlayerCommand {
         /// The song that follows one that ended, so one already playing on
         /// from it is kept rather than started over.
         continues: bool,
+        /// Start this far into the song instead of at its beginning. It is
+        /// silent until downloaded that far; [`PlayerEvent::Resumed`] with
+        /// this id says it plays, or why not.
+        from: Option<(Duration, u64)>,
     },
     Pause {
         generation: u64,
@@ -1786,6 +1795,9 @@ pub struct PlayerController {
     /// whether it starts paused.
     #[cfg(test)]
     pub test_plays: Mutex<Vec<(String, bool, bool)>>,
+    /// Where each of those plays starts, and its resume id.
+    #[cfg(test)]
+    pub test_froms: Mutex<Vec<Option<(Duration, u64)>>>,
     /// Generations asked to stop.
     #[cfg(test)]
     pub test_stops: Mutex<Vec<u64>>,
@@ -1795,6 +1807,7 @@ pub struct PlayerController {
     desired_volume: Arc<AtomicU32>,
     loudness: Arc<LoudnessControl>,
     eq: Arc<EqControl>,
+    end_after: Arc<AtomicBool>,
     device: Arc<OutputControl>,
     startup_cancel: Arc<Mutex<Option<StartupCancel>>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -1817,6 +1830,8 @@ impl PlayerController {
         let worker_loudness = loudness.clone();
         let eq = Arc::new(EqControl::default());
         let worker_eq = eq.clone();
+        let end_after = Arc::new(AtomicBool::new(false));
+        let worker_end_after = end_after.clone();
         let device = Arc::new(OutputControl::default());
         let worker_device = device.clone();
         let worker_cancel = startup_cancel.clone();
@@ -1834,6 +1849,7 @@ impl PlayerController {
                         volume: worker_volume,
                         loudness: worker_loudness,
                         eq: worker_eq,
+                        end_after: worker_end_after,
                         device: worker_device,
                     },
                     worker_cancel,
@@ -1848,6 +1864,8 @@ impl PlayerController {
             #[cfg(test)]
             test_plays: Mutex::default(),
             #[cfg(test)]
+            test_froms: Mutex::default(),
+            #[cfg(test)]
             test_stops: Mutex::default(),
             rx: ev_rx,
             latest_gen,
@@ -1855,6 +1873,7 @@ impl PlayerController {
             desired_volume,
             loudness,
             eq,
+            end_after,
             device,
             startup_cancel,
             thread: Some(thread),
@@ -1870,6 +1889,7 @@ impl PlayerController {
             tx: None,
             test_events_tx: ev_tx,
             test_plays: Mutex::default(),
+            test_froms: Mutex::default(),
             test_stops: Mutex::default(),
             rx: ev_rx,
             latest_gen: Arc::new(AtomicU64::new(0)),
@@ -1877,6 +1897,7 @@ impl PlayerController {
             desired_volume: Arc::new(AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits())),
             loudness: Arc::new(LoudnessControl::default()),
             eq: Arc::new(EqControl::default()),
+            end_after: Arc::default(),
             device: Arc::default(),
             startup_cancel: Arc::new(Mutex::new(None)),
             thread: None,
@@ -1914,6 +1935,12 @@ impl PlayerController {
         self.eq.set(settings);
     }
 
+    /// Stop with the playing song rather than hand over to the next one.
+    /// The audio callback reads it, so it counts up to the last sample.
+    pub fn set_end_after_song(&self, end: bool) {
+        self.end_after.store(end, Ordering::Release);
+    }
+
     /// Play through the output with this id, or the system's default. A
     /// playing song moves there on the player thread.
     pub fn choose_output(&self, id: Option<String>) {
@@ -1929,7 +1956,20 @@ impl PlayerController {
     }
 
     pub fn play(&self, generation: u64, video_id: String, next_video_id: Option<String>) {
-        self.send_play(generation, video_id, next_video_id, false, false);
+        self.send_play(generation, video_id, next_video_id, false, false, None);
+    }
+
+    /// Play a song from `at` on, reported as the resume `resume_id`.
+    pub fn play_from(
+        &self,
+        generation: u64,
+        video_id: String,
+        next_video_id: Option<String>,
+        at: Duration,
+        resume_id: u64,
+    ) {
+        let from = Some((at, resume_id));
+        self.send_play(generation, video_id, next_video_id, false, false, from);
     }
 
     /// Play the song that follows the one that just ended, `paused` if the
@@ -1942,7 +1982,7 @@ impl PlayerController {
         next_video_id: Option<String>,
         paused: bool,
     ) {
-        self.send_play(generation, video_id, next_video_id, true, paused);
+        self.send_play(generation, video_id, next_video_id, true, paused, None);
     }
 
     fn send_play(
@@ -1952,7 +1992,10 @@ impl PlayerController {
         next_video_id: Option<String>,
         continues: bool,
         paused: bool,
+        from: Option<(Duration, u64)>,
     ) {
+        #[cfg(test)]
+        self.test_froms.lock().unwrap().push(from);
         #[cfg(test)]
         self.test_plays
             .lock()
@@ -1968,6 +2011,7 @@ impl PlayerController {
                 video_id,
                 next_video_id,
                 continues,
+                from,
             });
         }
     }
@@ -2073,6 +2117,7 @@ struct Desired {
     paused: Arc<AtomicBool>,
     volume: Arc<AtomicU32>,
     eq: Arc<EqControl>,
+    end_after: Arc<AtomicBool>,
     device: Arc<OutputControl>,
     loudness: Arc<LoudnessControl>,
 }
@@ -2089,9 +2134,15 @@ fn player_worker(
         paused: desired_paused,
         volume: desired_volume,
         eq,
+        end_after,
         device,
         loudness,
     } = desired;
+    let controls = Controls {
+        eq,
+        end_after,
+        device,
+    };
     // The playing song's gain follows when the app learns its loudness or
     // turns normalization on or off.
     let mut loudness_seen = loudness.version();
@@ -2117,7 +2168,9 @@ fn player_worker(
             Ok(len) => pb.seek_with_len(ps.to, len).map(|()| pb.position()),
             Err(why) => Err(PlayError::Seek(why)),
         };
-        let should_play = !desired_paused.load(Ordering::Acquire);
+        // Finding the place takes a moment: a song skipped meanwhile stays silent.
+        let should_play = !desired_paused.load(Ordering::Acquire)
+            && ps.generation == latest_gen.load(Ordering::Acquire);
         // If a standalone seek failed, try to keep playing from the existing
         // stream; if a paused-seek resume failed (no separate seek_id), leave
         // playback paused rather than playing from the wrong position.
@@ -2446,6 +2499,7 @@ fn player_worker(
                     video_id,
                     next_video_id,
                     continues,
+                    from,
                 } => {
                     if generation != latest_gen.load(Ordering::Acquire) {
                         continue;
@@ -2537,14 +2591,13 @@ fn player_worker(
                         startup_cancel.lock().unwrap().take();
                         continue;
                     }
-                    let start_paused = desired_paused.load(Ordering::Acquire);
+                    let start_paused = from.is_some() || desired_paused.load(Ordering::Acquire);
                     let start_volume = f32::from_bits(desired_volume.load(Ordering::Acquire));
                     let started = Playback::start_with_cancel(
                         audio,
                         start_volume,
                         SongGain::new(loudness.clone(), video_id),
-                        eq.clone(),
-                        device.clone(),
+                        controls.clone(),
                         start_paused,
                         cancel_flag,
                     );
@@ -2557,7 +2610,20 @@ fn player_worker(
                         Ok(pb) => {
                             // Apply any volume or pause/resume update that arrived during startup.
                             pb.set_volume(f32::from_bits(desired_volume.load(Ordering::Acquire)));
-                            if desired_paused.load(Ordering::Acquire) {
+                            if let Some((to, resume_id)) = from {
+                                // Never opened an output, so nothing of the
+                                // start is heard. The seek waits for the
+                                // download in the main loop.
+                                pb.set_paused_seek(to);
+                                if !desired_paused.load(Ordering::Acquire) {
+                                    pending_seek = Some(PendingSeek {
+                                        generation,
+                                        seek_id: None,
+                                        resume_id: Some(resume_id),
+                                        to,
+                                    });
+                                }
+                            } else if desired_paused.load(Ordering::Acquire) {
                                 pb.pause();
                             } else if pb.is_paused()
                                 && let Err(e) = pb.resume()
@@ -3142,6 +3208,7 @@ mod tests {
         let chain = Chain {
             current: unity.leveled(current.consumer()),
             link: link.clone(),
+            end_after: Arc::default(),
             silence_remaining: 0,
         };
         (chain, link)
@@ -3164,6 +3231,18 @@ mod tests {
             "the finished song is left for the player thread to drop"
         );
         assert_eq!(second.position(), Duration::from_secs(2) / 48_000);
+    }
+
+    #[test]
+    fn told_to_end_after_the_song_the_armed_one_never_starts() {
+        let first = finished_stream(0.5, 1);
+        let second = finished_stream(0.25, 1);
+        let (mut chain, link) = chain(&first, Some(&second));
+        assert_eq!(chain.next(), Some(0.5));
+        // As late as during its last frame.
+        chain.end_after.store(true, Ordering::Release);
+        assert_eq!(chain.collect::<Vec<_>>(), [-0.5]);
+        assert!(!link.advanced.load(Ordering::Acquire));
     }
 
     #[test]

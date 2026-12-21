@@ -703,6 +703,8 @@ pub struct Backend {
     settings_saver: Arc<Mutex<SettingsSaver>>,
     /// Writes the play history beside the settings.
     history_saver: Arc<Mutex<LatestSaver<Vec<crate::history::HistoryChange>>>>,
+    /// Writes the queue and position beside the settings.
+    session_saver: Arc<Mutex<LatestSaver<crate::session::Session>>>,
     /// Dedicated HTTPS client and concurrency limit for cover artwork fetches.
     artwork_http: Arc<OnceLock<Result<reqwest::Client, ()>>>,
     artwork_permits: Arc<tokio::sync::Semaphore>,
@@ -748,6 +750,7 @@ impl Backend {
             settings_path,
             settings_saver: Arc::new(Mutex::new(SettingsSaver::default())),
             history_saver: Arc::new(Mutex::new(LatestSaver::default())),
+            session_saver: Arc::new(Mutex::new(LatestSaver::default())),
             artwork_http: Arc::new(OnceLock::new()),
             artwork_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_ARTWORK)),
             suggest_task: Mutex::new(None),
@@ -2399,6 +2402,27 @@ impl Backend {
         );
     }
 
+    /// Write the queue and position (`session.json`, beside the settings)
+    /// off the UI thread, for the next time the app opens.
+    pub fn save_session(&self, session: crate::session::Session) {
+        let Some(path) = self
+            .settings_path
+            .as_ref()
+            .map(|p| p.with_file_name("session.json"))
+        else {
+            return;
+        };
+        let runtime = self.runtime.as_ref().expect("runtime lives until drop");
+        save_latest(
+            runtime,
+            &self.session_saver,
+            path,
+            session,
+            |_, newest| newest,
+            crate::session::Session::save_to,
+        );
+    }
+
     /// Fetch and decode one cover artwork thumbnail off the UI thread if a
     /// concurrency slot is free. Returns `true` if admitted (an
     /// [`Event::ArtworkLoaded`] will follow), or `false` if all slots are busy
@@ -2455,6 +2479,12 @@ impl Backend {
     pub fn poll(&self) -> Option<Event> {
         self.received.try_recv().ok()
     }
+
+    /// The next piece of news, waiting up to `timeout` for it. For the
+    /// terminal player; the window polls.
+    pub fn wait(&self, timeout: Duration) -> Option<Event> {
+        self.received.recv_timeout(timeout).ok()
+    }
 }
 
 impl Drop for Backend {
@@ -2477,9 +2507,13 @@ impl Drop for Backend {
         };
         let settings_task = self.settings_saver.lock().unwrap().task.take();
         let history_task = self.history_saver.lock().unwrap().task.take();
+        let session_task = self.session_saver.lock().unwrap().task.take();
         if let Some(runtime) = self.runtime.take() {
             if tokio::runtime::Handle::try_current().is_err() {
-                for task in [settings_task, history_task].into_iter().flatten() {
+                for task in [settings_task, history_task, session_task]
+                    .into_iter()
+                    .flatten()
+                {
                     runtime.block_on(async {
                         let _ = task.await;
                     });

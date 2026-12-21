@@ -9,7 +9,7 @@
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, CornerRadius, CursorIcon, Label, Layout, RichText, Sense, vec2};
 
@@ -53,12 +53,23 @@ pub enum Radio {
     Failed(String),
 }
 
+/// When the sleep timer stops playback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SleepTimer {
+    At(Instant),
+    /// Once the playing song ends.
+    EndOfSong,
+}
+
 /// Playback queue and active-track state drawn by the bottom bar and views.
 pub struct PlaybackState {
     pub queue: Vec<QueueItem>,
     pub next_uid: u64,
     pub index: Option<usize>,
     pub status: PlayStatus,
+    /// Paused on a song the player has not loaded: the one YumuZip was last
+    /// closed on. Play loads it and carries on from `position`.
+    pub unloaded: bool,
     pub position: Duration,
     pub volume: f32,
     pub muted: bool,
@@ -91,6 +102,8 @@ pub struct PlaybackState {
     pub play_next_uids: std::collections::HashSet<u64>,
     /// Whether the queue or the playing song repeats.
     pub repeat: RepeatMode,
+    /// When playback stops by itself. Not saved: it is for this listen.
+    pub sleep: Option<SleepTimer>,
 }
 
 impl Default for PlaybackState {
@@ -100,6 +113,7 @@ impl Default for PlaybackState {
             next_uid: 1,
             index: None,
             status: PlayStatus::Stopped,
+            unloaded: false,
             position: Duration::ZERO,
             volume: 1.0,
             muted: false,
@@ -120,6 +134,7 @@ impl Default for PlaybackState {
             unshuffled_order: None,
             play_next_uids: std::collections::HashSet::new(),
             repeat: RepeatMode::Off,
+            sleep: None,
         }
     }
 }
@@ -136,6 +151,17 @@ impl PlaybackState {
             repeat,
             ..Self::default()
         }
+    }
+
+    /// The song could not be loaded. One that was to carry on from the
+    /// middle still can when played again.
+    pub fn stop_loading(&mut self) {
+        self.unloaded = !self.position.is_zero();
+        self.status = if self.unloaded {
+            PlayStatus::Paused
+        } else {
+            PlayStatus::Stopped
+        };
     }
 
     pub fn alloc_item(&mut self, track: PlayTrack) -> QueueItem {
@@ -283,6 +309,9 @@ impl PlaybackState {
     /// The entry that plays by itself when the playing song ends: the same
     /// one under Repeat one, otherwise the one Next would move to.
     pub fn follow_index(&self) -> Option<usize> {
+        if self.sleep == Some(SleepTimer::EndOfSong) {
+            return None;
+        }
         match self.repeat {
             RepeatMode::One => self.index.filter(|&i| i < self.queue.len()),
             _ => self.next_index(),
