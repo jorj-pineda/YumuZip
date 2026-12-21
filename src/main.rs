@@ -20,6 +20,7 @@ mod opus;
 mod paths;
 mod player;
 mod self_update;
+mod session;
 mod settings;
 mod theme;
 mod tools;

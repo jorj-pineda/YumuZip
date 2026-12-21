@@ -59,6 +59,9 @@ pub struct PlaybackState {
     pub next_uid: u64,
     pub index: Option<usize>,
     pub status: PlayStatus,
+    /// Paused on a song the player has not loaded: the one YumuZip was last
+    /// closed on. Play loads it and carries on from `position`.
+    pub unloaded: bool,
     pub position: Duration,
     pub volume: f32,
     pub muted: bool,
@@ -100,6 +103,7 @@ impl Default for PlaybackState {
             next_uid: 1,
             index: None,
             status: PlayStatus::Stopped,
+            unloaded: false,
             position: Duration::ZERO,
             volume: 1.0,
             muted: false,
