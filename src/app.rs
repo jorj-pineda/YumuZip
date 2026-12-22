@@ -3053,10 +3053,11 @@ impl App {
         }
         self.primary_was_down = ui.ctx().input(|input| input.pointer.primary_down());
         self.sync_lyrics();
+        // First, so the restored song's loudness is asked for with it.
+        self.sync_restored_song();
         self.sync_loudness();
         self.sync_like();
         self.sync_session();
-        self.sync_restored_song();
         self.publish_now_playing();
     }
 
@@ -3371,8 +3372,9 @@ impl App {
     }
 
     fn sync_loudness_at(&mut self, now: Instant) {
-        // A queue kept from last time asks once it is played.
-        if !self.normalize_volume || self.playback.unloaded {
+        // A queue kept from last time asks once its song is downloaded
+        // ahead, so it does not start loud and then turn down.
+        if !self.normalize_volume || (self.playback.unloaded && !self.restored_prepared) {
             return;
         }
         let next = self
@@ -10420,6 +10422,20 @@ mod tests {
         app.apply(Action::ToggleNormalizeVolume);
         app.sync_loudness_at(start);
         assert_eq!(asking(&app), ["c"], "back on, the next is asked");
+
+        // A queue kept from last time waits, until its song is downloaded
+        // ahead: then the loudness must be there before Play.
+        app.loudness_asking.clear();
+        app.restore_session(crate::session::Session {
+            queue: vec![song("d")],
+            index: 0,
+            position_secs: 30,
+        });
+        app.sync_loudness_at(start);
+        assert!(asking(&app).is_empty());
+        app.sync_restored_song();
+        app.sync_loudness_at(start);
+        assert_eq!(asking(&app), ["d"]);
     }
 
     #[test]
