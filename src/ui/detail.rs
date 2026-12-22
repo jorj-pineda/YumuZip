@@ -418,6 +418,49 @@ fn show_album(
     }
 }
 
+/// The find box of a playlist's page.
+pub fn find_id(playlist_id: &str) -> egui::Id {
+    egui::Id::new(("find_in_playlist", playlist_id))
+}
+
+/// The playlist page's "find" box. What is typed is kept per playlist.
+fn find_field(ui: &mut egui::Ui, playlist_id: &str) -> String {
+    let key = find_id(playlist_id);
+    let mut find = ui.data(|data| data.get_temp::<String>(key).unwrap_or_default());
+    ui.horizontal(|ui| {
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut find)
+                .id(key)
+                .hint_text("Find in this playlist")
+                .desired_width(ui.available_width().min(320.0)),
+        );
+        if field.changed() {
+            crate::fonts::notice(&find);
+        }
+        if !find.is_empty() && super::clicked(&ui.button("Clear")) {
+            find.clear();
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(key, find.clone()));
+    ui.add_space(6.0);
+    find
+}
+
+/// Whether each of the lowercase `words` is in the song's title or credits.
+fn matches_words(track: &TrackRow, words: &[String]) -> bool {
+    if words.is_empty() {
+        return true;
+    }
+    let mut text = format!("{}\n{}", track.title, track.subtitle);
+    let credits = track.artists.iter().map(|a| &a.name);
+    for name in credits.chain(track.album.iter().map(|a| &a.name)) {
+        text.push('\n');
+        text.push_str(name);
+    }
+    let text = text.to_lowercase();
+    words.iter().all(|word| text.contains(word.as_str()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show_playlist(
     ui: &mut egui::Ui,
@@ -475,10 +518,21 @@ fn show_playlist(
     ui.add_space(12.0);
     ui.separator();
     ui.add_space(4.0);
+    let mut find = String::new();
+    if !playlist.tracks.is_empty() {
+        find = find_field(ui, id);
+    }
+    // Every word, in any of the title or credits.
+    let words: Vec<String> = find.split_whitespace().map(str::to_lowercase).collect();
     if playlist.tracks.is_empty() && playlist.next_page.is_none() {
         ui.label(RichText::new("No songs in this playlist.").weak());
     } else if !playlist.tracks.is_empty() {
+        let mut found = false;
         for (i, track) in playlist.tracks.iter().enumerate() {
+            if !matches_words(track, &words) {
+                continue;
+            }
+            found = true;
             if draw_track_row(
                 ui,
                 track,
@@ -499,6 +553,16 @@ fn show_playlist(
                     actions,
                 );
             }
+        }
+        if !found {
+            ui.label(
+                RichText::new(if playlist.next_page.is_some() {
+                    "Nothing found yet."
+                } else {
+                    "No songs match."
+                })
+                .weak(),
+            );
         }
     }
     if playlist.next_page.is_some() {
@@ -523,8 +587,10 @@ fn show_playlist(
             // as in Spotifast; Liked Music comes 15 songs at a time. After an
             // error the button waits to be pressed, so a failing page is not
             // asked for again every frame.
-            let reached_end = view.more_error.is_none() && ui.is_rect_visible(button.rect);
-            if super::clicked(&button) || reached_end {
+            // Finding looks through the whole playlist, so it asks as well.
+            let wanted =
+                view.more_error.is_none() && (!words.is_empty() || ui.is_rect_visible(button.rect));
+            if super::clicked(&button) || wanted {
                 actions.push(Action::LoadMorePlaylist);
             }
         }
@@ -865,7 +931,12 @@ pub fn draw_track_credits(
 ) {
     if artists.is_empty() && album.is_none() {
         if !fallback_subtitle.is_empty() {
-            ui.add(Label::new(RichText::new(fallback_subtitle).weak()).truncate());
+            // Not selectable, so a press on it selects or drags the row.
+            ui.add(
+                Label::new(RichText::new(fallback_subtitle).weak())
+                    .truncate()
+                    .selectable(false),
+            );
         }
         return;
     }
@@ -1216,6 +1287,11 @@ pub fn track_context_menu(
                 track: make_track(),
                 return_focus: keyed.then_some(response.id),
             });
+            ui.close();
+        }
+        if super::clicked(&ui.button("Copy link")) {
+            ui.ctx()
+                .copy_text(crate::player::song_url(&make_track().id));
             ui.close();
         }
     });

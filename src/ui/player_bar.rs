@@ -170,6 +170,31 @@ impl PlaybackState {
         QueueItem { uid, track }
     }
 
+    /// Moves the up-next song `uid` in front of the up-next song `before`,
+    /// or to the end. Returns whether the queue changed; it does not when
+    /// either song has meanwhile been removed or reached.
+    pub fn move_up_next(&mut self, uid: u64, before: Option<u64>) -> bool {
+        let start = self.index.map_or(0, |cur| cur + 1);
+        let up_next = |uid| self.index_of_uid(uid).filter(|&i| i >= start);
+        let Some(from) = up_next(uid) else {
+            return false;
+        };
+        let to = match before {
+            Some(before) => match up_next(before) {
+                Some(to) => to,
+                None => return false,
+            },
+            None => self.queue.len(),
+        };
+        // The place it already has.
+        if to == from || to == from + 1 {
+            return false;
+        }
+        let item = self.queue.remove(from);
+        self.queue.insert(if to > from { to - 1 } else { to }, item);
+        true
+    }
+
     pub fn replace_queue(&mut self, tracks: Vec<PlayTrack>, from: Option<String>) {
         self.radio = Radio::None;
         self.from = from;
