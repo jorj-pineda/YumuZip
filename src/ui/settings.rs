@@ -691,6 +691,9 @@ fn section_card(
             ui.set_min_width(ui.available_width());
             ui.label(RichText::new(title).size(15.0).strong());
             ui.add_space(8.0);
+            // An unticked checkbox is filled like the card it sits on; the
+            // track color keeps its box in sight.
+            ui.visuals_mut().widgets.inactive.bg_fill = palette.track;
             add_contents(ui);
         });
 }
