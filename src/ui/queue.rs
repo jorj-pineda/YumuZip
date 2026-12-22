@@ -201,13 +201,14 @@ fn contents(
                 PlayStatus::Stopped => Some("Stopped"),
                 PlayStatus::Playing => None,
             };
-            let current_action = draw_queue_row(
+            let (current_action, _) = draw_queue_row(
                 ui,
                 current_item.uid,
                 &current_item.track,
                 QueueRowOpts {
                     is_current: true,
                     removable: false,
+                    draggable: false,
                     status_hint,
                 },
                 artwork,
@@ -226,24 +227,38 @@ fn contents(
                         .size(15.0),
                 );
                 ui.add_space(4.0);
-                for item in &playback.queue[cur + 1..] {
-                    match draw_queue_row(
+                let up_next = &playback.queue[cur + 1..];
+                let mut rows = Vec::with_capacity(up_next.len());
+                let mut drag = None;
+                for item in up_next {
+                    let (action, response) = draw_queue_row(
                         ui,
                         item.uid,
                         &item.track,
                         QueueRowOpts {
                             is_current: false,
                             removable: true,
+                            draggable: true,
                             status_hint: None,
                         },
                         artwork,
                         palette,
                         actions,
-                    ) {
+                    );
+                    match action {
                         RowAction::Jump => actions.push(Action::JumpToQueue(item.uid)),
                         RowAction::Remove => actions.push(Action::RemoveFromQueue(item.uid)),
                         RowAction::None => {}
                     }
+                    // Escape ends a drag too, with the button still down.
+                    let dropped = response.drag_stopped() && ui.input(|i| i.pointer.any_released());
+                    if response.dragged() || dropped {
+                        drag = Some((item.uid, dropped));
+                    }
+                    rows.push((item.uid, response.rect));
+                }
+                if let Some((uid, dropped)) = drag {
+                    reorder(ui, &rows, uid, dropped, palette, actions);
                 }
             }
 
@@ -256,19 +271,21 @@ fn contents(
                 );
                 ui.add_space(4.0);
                 for item in &playback.queue[..cur] {
-                    match draw_queue_row(
+                    let (action, _) = draw_queue_row(
                         ui,
                         item.uid,
                         &item.track,
                         QueueRowOpts {
                             is_current: false,
                             removable: true,
+                            draggable: false,
                             status_hint: None,
                         },
                         artwork,
                         palette,
                         actions,
-                    ) {
+                    );
+                    match action {
                         RowAction::Jump => actions.push(Action::JumpToQueue(item.uid)),
                         RowAction::Remove => actions.push(Action::RemoveFromQueue(item.uid)),
                         RowAction::None => {}
@@ -288,6 +305,7 @@ enum RowAction {
 struct QueueRowOpts<'a> {
     is_current: bool,
     removable: bool,
+    draggable: bool,
     status_hint: Option<&'a str>,
 }
 
@@ -299,12 +317,17 @@ fn draw_queue_row(
     artwork: &ArtworkCache,
     palette: &Palette,
     actions: &mut Vec<Action>,
-) -> RowAction {
+) -> (RowAction, egui::Response) {
     let height = 52.0;
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
     // Explicit UID-derived widget IDs keep press/release stable across queue
     // shifts and auto-advance without inheriting any positional auto-ID.
-    let response = ui.interact(rect, egui::Id::new(("queue_row", uid)), egui::Sense::CLICK);
+    let sense = if opts.draggable {
+        egui::Sense::click_and_drag()
+    } else {
+        egui::Sense::CLICK
+    };
+    let response = ui.interact(rect, egui::Id::new(("queue_row", uid)), sense);
     if !ui.is_rect_visible(rect) {
         let mut row_action = RowAction::None;
         if opts.removable {
@@ -337,7 +360,7 @@ fn draw_queue_row(
             track.album.as_ref(),
             actions,
         );
-        return row_action;
+        return (row_action, response);
     }
     let visible_rect = rect.intersect(ui.clip_rect());
     let row_hovered = response.hovered() || ui.rect_contains_pointer(visible_rect);
@@ -421,5 +444,60 @@ fn draw_queue_row(
         });
     });
 
-    row_action
+    (row_action, response)
+}
+
+/// How close to the list's top or bottom a dragged song scrolls it.
+const DRAG_SCROLL_EDGE: f32 = 32.0;
+
+/// Follows the up-next song `uid` as it is dragged over `rows`: marks where
+/// it would land, scrolls the list at its edges, and moves it on release.
+fn reorder(
+    ui: &mut egui::Ui,
+    rows: &[(u64, egui::Rect)],
+    uid: u64,
+    dropped: bool,
+    palette: &Palette,
+    actions: &mut Vec<Action>,
+) {
+    let list = ui.clip_rect();
+    let Some(pointer) = ui.ctx().pointer_interact_pos() else {
+        return;
+    };
+    // Let go outside the list: the song stays where it was. While dragging,
+    // above and below it still scroll.
+    if !list.x_range().contains(pointer.x) || (dropped && !list.contains(pointer)) {
+        return;
+    }
+    let before = rows.iter().find(|(_, rect)| pointer.y < rect.center().y);
+    if dropped {
+        actions.push(Action::MoveInQueue {
+            uid,
+            before: before.map(|&(uid, _)| uid),
+        });
+        return;
+    }
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    if let Some(y) = before
+        .map(|(_, rect)| rect.top())
+        .or_else(|| rows.last().map(|(_, rect)| rect.bottom()))
+    {
+        let x = rows[0].1.x_range();
+        ui.painter()
+            .hline(x, y, egui::Stroke::new(2.0, palette.accent));
+    }
+    let past_top = list.top() + DRAG_SCROLL_EDGE - pointer.y;
+    let past_bottom = pointer.y - (list.bottom() - DRAG_SCROLL_EDGE);
+    let step = if past_top > 0.0 {
+        past_top
+    } else if past_bottom > 0.0 {
+        -past_bottom
+    } else {
+        return;
+    };
+    ui.scroll_with_delta_animation(
+        egui::vec2(0.0, step.clamp(-12.0, 12.0)),
+        egui::style::ScrollAnimation::none(),
+    );
+    ui.ctx().request_repaint();
 }

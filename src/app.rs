@@ -1699,6 +1699,11 @@ impl App {
                 }
                 self.sync_player_next();
             }
+            Action::MoveInQueue { uid, before } => {
+                if self.playback.move_up_next(uid, before) {
+                    self.sync_player_next();
+                }
+            }
             Action::ClearUpNext => {
                 // Clearing what is up next also stops a radio still filling
                 // it, and Autoplay does not bring one back for that song.
@@ -10248,6 +10253,181 @@ mod tests {
         });
         assert_eq!(ids(&app), ["p", "s", "t"]);
         assert_eq!(app.playback.index, Some(0));
+    }
+
+    #[test]
+    fn a_songs_menu_copies_its_link() {
+        let mut app = App::new(Backend::offline("offline"));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx, &app.palette);
+        app.apply(Action::Open(Page::Search));
+        app.apply(Action::Search("airbag".into()));
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+            output.platform_output
+        };
+        let request = |action, target_node| {
+            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            })
+        };
+        let node = |output: &egui::PlatformOutput, label: &str| {
+            let tree = output.accesskit_update.as_ref().expect("accesskit is on");
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .map(|(id, _)| *id)
+        };
+
+        while app.backend.poll().is_some() {}
+        app.handle(searched(
+            app.search.id,
+            Kind::Songs,
+            Ok(vec![song("Airbag")]),
+        ));
+        let output = draw(&mut app, vec![]);
+        let row = node(&output, "Airbag").expect("the song row is shown");
+        draw(
+            &mut app,
+            vec![request(egui::accesskit::Action::ShowContextMenu, row)],
+        );
+        let output = draw(&mut app, vec![]);
+        let copy = node(&output, "Copy link").expect("the menu offers the link");
+        let output = draw(
+            &mut app,
+            vec![request(egui::accesskit::Action::Click, copy)],
+        );
+        assert!(output.commands.contains(&egui::OutputCommand::CopyText(
+            "https://music.youtube.com/watch?v=Airbag".into()
+        )));
+    }
+
+    #[test]
+    fn dragging_an_up_next_song_reorders_the_queue() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(Backend::offline("offline"));
+        theme::apply(&ctx, &app.palette);
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        let track = |id: &str, title: &str| crate::backend::PlayTrack {
+            id: id.into(),
+            title: title.into(),
+            subtitle: "Radiohead".into(),
+            artists: vec![],
+            album: None,
+            duration_secs: None,
+            artwork: None,
+        };
+        for (id, title) in [("a", "Airbag"), ("b", "Bloom"), ("c", "Creep")] {
+            app.apply(Action::AddToQueue(track(id, title)));
+        }
+        app.apply(Action::ToggleQueue);
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+            output.platform_output.accesskit_update
+        };
+        let titles = |app: &App| -> Vec<String> {
+            app.playback
+                .queue
+                .iter()
+                .map(|item| item.track.title.clone())
+                .collect()
+        };
+        draw(&mut app, vec![]);
+        let tree = draw(&mut app, vec![]).expect("accesskit is on");
+        // Each up-next row has a Remove button; drag from left of it.
+        let mut removes: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some("Remove"))
+            .filter_map(|(_, node)| node.bounds())
+            .collect();
+        removes.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        assert_eq!(removes.len(), 2, "two songs are up next");
+        let row = |i: usize, dy: f32| {
+            let b = removes[i];
+            egui::pos2(b.x0 as f32 - 90.0, ((b.y0 + b.y1) / 2.0) as f32 + dy)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let from = row(1, 0.0);
+        let to = row(0, -20.0);
+        draw(&mut app, vec![egui::Event::PointerMoved(from)]);
+        draw(&mut app, vec![button(from, true)]);
+        draw(&mut app, vec![egui::Event::PointerMoved(to)]);
+        draw(&mut app, vec![button(to, false)]);
+        assert_eq!(titles(&app), ["Airbag", "Creep", "Bloom"]);
+
+        // Let go above the list, or give up with Escape: nothing moves.
+        let above = egui::pos2(from.x, 5.0);
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            [egui::Event::PointerMoved(above), button(above, false)],
+            [egui::Event::PointerMoved(to), escape],
+        ] {
+            draw(&mut app, vec![egui::Event::PointerMoved(from)]);
+            draw(&mut app, vec![button(from, true)]);
+            let [moved, end] = events;
+            draw(&mut app, vec![moved]);
+            draw(&mut app, vec![end]);
+            draw(&mut app, vec![button(to, false)]);
+            assert_eq!(titles(&app), ["Airbag", "Creep", "Bloom"]);
+        }
+
+        // The playing song cannot be moved, nor anything in front of it.
+        let playing = app.playback.queue[0].uid;
+        let last = app.playback.queue[2].uid;
+        app.apply(Action::MoveInQueue {
+            uid: playing,
+            before: None,
+        });
+        app.apply(Action::MoveInQueue {
+            uid: last,
+            before: Some(playing),
+        });
+        assert_eq!(titles(&app), ["Airbag", "Creep", "Bloom"]);
+        app.apply(Action::MoveInQueue {
+            uid: app.playback.queue[1].uid,
+            before: None,
+        });
+        assert_eq!(titles(&app), ["Airbag", "Bloom", "Creep"]);
     }
 
     #[test]

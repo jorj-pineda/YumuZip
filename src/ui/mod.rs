@@ -279,6 +279,9 @@ pub enum Action {
     AddToQueue(PlayTrack),
     /// Remove the non-current queue entry with stable ID `u64`.
     RemoveFromQueue(u64),
+    /// Move an up-next song in front of the one with `before`'s uid, or to
+    /// the end of the queue.
+    MoveInQueue { uid: u64, before: Option<u64> },
     /// Clear all tracks scheduled after the currently playing song.
     ClearUpNext,
     /// Switch to a theme from the Settings menu.
