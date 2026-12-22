@@ -282,6 +282,8 @@ pub enum Action {
     /// Move an up-next song in front of the one with `before`'s uid, or to
     /// the end of the queue.
     MoveInQueue { uid: u64, before: Option<u64> },
+    /// Play an up-next song right after the current one, moving it there.
+    PlayQueuedNext(u64),
     /// Clear all tracks scheduled after the currently playing song.
     ClearUpNext,
     /// Switch to a theme from the Settings menu.

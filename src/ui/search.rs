@@ -10,7 +10,7 @@ use eframe::egui::{self, Align, CornerRadius, Label, Layout, RichText, Stroke};
 
 use super::artwork::{self, ArtStyle, ArtworkCache};
 use super::detail::{
-    draw_nav_row, draw_track_credits, register_offscreen_track_credits, row_art_style,
+    SongPlace, draw_nav_row, draw_track_credits, register_offscreen_track_credits, row_art_style,
     track_context_menu,
 };
 use super::{Action, Page};
@@ -482,7 +482,12 @@ fn draw_song_row(
             actions,
         );
         let play_now = !row.id.is_empty()
-            && track_context_menu(&response, &|| PlayTrack::from_song_row(row), actions);
+            && track_context_menu(
+                &response,
+                &|| PlayTrack::from_song_row(row),
+                SongPlace::Listed,
+                actions,
+            );
         return response.double_clicked() || play_now;
     }
     let visible_rect = rect.intersect(ui.clip_rect());
@@ -540,6 +545,11 @@ fn draw_song_row(
         });
     });
     let play_now = !row.id.is_empty()
-        && track_context_menu(&response, &|| PlayTrack::from_song_row(row), actions);
+        && track_context_menu(
+            &response,
+            &|| PlayTrack::from_song_row(row),
+            SongPlace::Listed,
+            actions,
+        );
     response.double_clicked() || thumb_clicked || play_now
 }

@@ -1213,6 +1213,17 @@ fn inline_link(ui: &mut egui::Ui, id: egui::Id, text: &str, palette: &Palette) -
     }
 }
 
+/// Where a song with a menu is, for the items that work on the queue.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SongPlace {
+    /// On a page, or already played.
+    Listed,
+    /// The playing song: it has no `Play now`, and its radio keeps it playing.
+    Playing,
+    /// Up next in the queue as this uid: `Play next` moves it.
+    UpNext(u64),
+}
+
 /// Attach a right-click context menu (`Play now`, `Play next`, `Add to queue`,
 /// `Start radio`, `Save to playlist…` when signed in, `Go to artist` and
 /// `Go to album` when their pages are known, and `Copy link`)
@@ -1220,6 +1231,7 @@ fn inline_link(ui: &mut egui::Ui, id: egui::Id, text: &str, palette: &Palette) -
 pub fn track_context_menu(
     response: &egui::Response,
     make_track: &dyn Fn() -> PlayTrack,
+    place: SongPlace,
     actions: &mut Vec<Action>,
 ) -> bool {
     let mut play_now = false;
@@ -1260,16 +1272,20 @@ pub fn track_context_menu(
             .at_position(response.rect.left_bottom());
     }
     popup.show(|ui| {
-        let first = ui.button("Play now");
+        let play = (place != SongPlace::Playing).then(|| ui.button("Play now"));
+        let next = ui.button("Play next");
         if ui.data_mut(|data| data.remove_temp::<bool>(focus_first).is_some()) {
-            first.request_focus();
+            play.as_ref().unwrap_or(&next).request_focus();
         }
-        if super::clicked(&first) {
+        if play.is_some_and(|play| super::clicked(&play)) {
             play_now = true;
             ui.close();
         }
-        if super::clicked(&ui.button("Play next")) {
-            actions.push(Action::PlayNext(make_track()));
+        if super::clicked(&next) {
+            actions.push(match place {
+                SongPlace::UpNext(uid) => Action::PlayQueuedNext(uid),
+                _ => Action::PlayNext(make_track()),
+            });
             ui.close();
         }
         if super::clicked(&ui.button("Add to queue")) {
@@ -1278,7 +1294,10 @@ pub fn track_context_menu(
         }
         ui.separator();
         if super::clicked(&ui.button("Start radio")) {
-            actions.push(Action::StartRadio(make_track()));
+            actions.push(match place {
+                SongPlace::Playing => Action::RadioFromCurrent,
+                _ => Action::StartRadio(make_track()),
+            });
             ui.close();
         }
         if super::can_save_to_playlists(ui.ctx()) && super::clicked(&ui.button("Save to playlist…"))
@@ -1393,7 +1412,8 @@ fn draw_track_row(
             track.album.as_ref(),
             actions,
         );
-        let play_now = !track.id.is_empty() && track_context_menu(&response, make_track, actions);
+        let play_now = !track.id.is_empty()
+            && track_context_menu(&response, make_track, SongPlace::Listed, actions);
         return response.double_clicked() || play_now;
     }
     let visible_rect = rect.intersect(ui.clip_rect());
@@ -1472,7 +1492,8 @@ fn draw_track_row(
             );
         });
     });
-    let play_now = !track.id.is_empty() && track_context_menu(&response, make_track, actions);
+    let play_now = !track.id.is_empty()
+        && track_context_menu(&response, make_track, SongPlace::Listed, actions);
     response.double_clicked() || thumb_clicked || play_now
 }
 
