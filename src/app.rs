@@ -5043,8 +5043,10 @@ mod tests {
 
         draw(vec![]);
         draw(vec![]);
-        // First Tab focuses the header's Play button; second Tab moves past
+        // Tab goes from the header's Play button to the find box, then past
         // all 100 tracks straight to "Load more songs".
+        draw(tab.clone());
+        draw(vec![]);
         draw(tab.clone());
         draw(vec![]);
         draw(tab);
