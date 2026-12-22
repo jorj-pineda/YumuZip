@@ -1214,7 +1214,8 @@ fn inline_link(ui: &mut egui::Ui, id: egui::Id, text: &str, palette: &Palette) -
 }
 
 /// Attach a right-click context menu (`Play now`, `Play next`, `Add to queue`,
-/// `Start radio`, and `Save to playlist…` when signed in)
+/// `Start radio`, `Save to playlist…` when signed in, `Go to artist` and
+/// `Go to album` when their pages are known, and `Copy link`)
 /// to a playable song row. Returns `true` if `Play now` was selected.
 pub fn track_context_menu(
     response: &egui::Response,
@@ -1289,9 +1290,29 @@ pub fn track_context_menu(
             });
             ui.close();
         }
+        let track = make_track();
+        // A song by several artists opens the first one with a page.
+        let artist = track
+            .artists
+            .iter()
+            .find_map(|a| Some((a.id.as_ref()?, &a.name)));
+        let album = track
+            .album
+            .as_ref()
+            .and_then(|a| Some((a.id.as_ref()?, &a.name)));
+        for (label, kind, page) in [
+            ("Go to artist", DetailKind::Artist, artist),
+            ("Go to album", DetailKind::Album, album),
+        ] {
+            if let Some((id, name)) = page
+                && super::clicked(&ui.button(label))
+            {
+                actions.push(Action::Open(Page::detail(kind, id.clone(), name.clone())));
+                ui.close();
+            }
+        }
         if super::clicked(&ui.button("Copy link")) {
-            ui.ctx()
-                .copy_text(crate::player::song_url(&make_track().id));
+            ui.ctx().copy_text(crate::player::song_url(&track.id));
             ui.close();
         }
     });
