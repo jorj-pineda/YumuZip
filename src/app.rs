@@ -10341,6 +10341,79 @@ mod tests {
     }
 
     #[test]
+    fn a_songs_menu_opens_its_artist_and_album() {
+        let mut app = App::new(Backend::offline("offline"));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx, &app.palette);
+        app.apply(Action::Open(Page::Search));
+        app.apply(Action::Search("airbag".into()));
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+            output.platform_output
+        };
+        let request = |action, target_node| {
+            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            })
+        };
+        let node = |output: &egui::PlatformOutput, label: &str| {
+            let tree = output.accesskit_update.as_ref().expect("accesskit is on");
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .map(|(id, _)| *id)
+        };
+
+        let mut airbag = song("Airbag");
+        airbag.artists = vec![
+            crate::backend::ArtistRef {
+                id: None,
+                name: "A guest".into(),
+            },
+            crate::backend::ArtistRef {
+                id: Some("UC1".into()),
+                name: "Radiohead".into(),
+            },
+        ];
+        airbag.album = Some(crate::backend::AlbumRef {
+            id: Some("MPRE1".into()),
+            name: "OK Computer".into(),
+        });
+        while app.backend.poll().is_some() {}
+        app.handle(searched(app.search.id, Kind::Songs, Ok(vec![airbag])));
+        for (item, kind, id) in [
+            ("Go to artist", DetailKind::Artist, "UC1"),
+            ("Go to album", DetailKind::Album, "MPRE1"),
+        ] {
+            app.apply(Action::Open(Page::Search));
+            let output = draw(&mut app, vec![]);
+            let row = node(&output, "Airbag").expect("the song row is shown");
+            draw(
+                &mut app,
+                vec![request(egui::accesskit::Action::ShowContextMenu, row)],
+            );
+            let output = draw(&mut app, vec![]);
+            let go = node(&output, item).expect("the menu offers the page");
+            draw(&mut app, vec![request(egui::accesskit::Action::Click, go)]);
+            assert_eq!(app.page.detail_key(), Some((kind, id)), "{item}");
+        }
+    }
+
+    #[test]
     fn dragging_an_up_next_song_reorders_the_queue() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
