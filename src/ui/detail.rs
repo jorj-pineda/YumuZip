@@ -418,9 +418,14 @@ fn show_album(
     }
 }
 
+/// The find box of a playlist's page.
+pub fn find_id(playlist_id: &str) -> egui::Id {
+    egui::Id::new(("find_in_playlist", playlist_id))
+}
+
 /// The playlist page's "find" box. What is typed is kept per playlist.
 fn find_field(ui: &mut egui::Ui, playlist_id: &str) -> String {
-    let key = egui::Id::new(("find_in_playlist", playlist_id));
+    let key = find_id(playlist_id);
     let mut find = ui.data(|data| data.get_temp::<String>(key).unwrap_or_default());
     ui.horizontal(|ui| {
         let field = ui.add(
