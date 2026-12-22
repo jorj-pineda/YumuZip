@@ -865,7 +865,12 @@ pub fn draw_track_credits(
 ) {
     if artists.is_empty() && album.is_none() {
         if !fallback_subtitle.is_empty() {
-            ui.add(Label::new(RichText::new(fallback_subtitle).weak()).truncate());
+            // Not selectable, so a press on it selects or drags the row.
+            ui.add(
+                Label::new(RichText::new(fallback_subtitle).weak())
+                    .truncate()
+                    .selectable(false),
+            );
         }
         return;
     }

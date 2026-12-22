@@ -10292,6 +10292,28 @@ mod tests {
         draw(&mut app, vec![button(to, false)]);
         assert_eq!(titles(&app), ["Airbag", "Creep", "Bloom"]);
 
+        // Let go above the list, or give up with Escape: nothing moves.
+        let above = egui::pos2(from.x, 5.0);
+        let escape = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            [egui::Event::PointerMoved(above), button(above, false)],
+            [egui::Event::PointerMoved(to), escape],
+        ] {
+            draw(&mut app, vec![egui::Event::PointerMoved(from)]);
+            draw(&mut app, vec![button(from, true)]);
+            let [moved, end] = events;
+            draw(&mut app, vec![moved]);
+            draw(&mut app, vec![end]);
+            draw(&mut app, vec![button(to, false)]);
+            assert_eq!(titles(&app), ["Airbag", "Creep", "Bloom"]);
+        }
+
         // The playing song cannot be moved, nor anything in front of it.
         let playing = app.playback.queue[0].uid;
         let last = app.playback.queue[2].uid;

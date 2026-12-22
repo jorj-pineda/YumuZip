@@ -250,8 +250,10 @@ fn contents(
                         RowAction::Remove => actions.push(Action::RemoveFromQueue(item.uid)),
                         RowAction::None => {}
                     }
-                    if response.dragged() || response.drag_stopped() {
-                        drag = Some((item.uid, response.drag_stopped()));
+                    // Escape ends a drag too, with the button still down.
+                    let dropped = response.drag_stopped() && ui.input(|i| i.pointer.any_released());
+                    if response.dragged() || dropped {
+                        drag = Some((item.uid, dropped));
                     }
                     rows.push((item.uid, response.rect));
                 }
@@ -462,8 +464,9 @@ fn reorder(
     let Some(pointer) = ui.ctx().pointer_interact_pos() else {
         return;
     };
-    // Let go beside the list: the song stays where it was.
-    if !list.x_range().contains(pointer.x) {
+    // Let go outside the list: the song stays where it was. While dragging,
+    // above and below it still scroll.
+    if !list.x_range().contains(pointer.x) || (dropped && !list.contains(pointer)) {
         return;
     }
     let before = rows.iter().find(|(_, rect)| pointer.y < rect.center().y);
