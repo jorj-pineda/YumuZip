@@ -5103,9 +5103,17 @@ mod tests {
             view
         };
         // Draws one frame of the page and returns what it asked for.
-        let asked = |view: &DetailView| {
+        // Also which song rows were drawn, with `find` typed in the box.
+        let asked_finding = |view: &DetailView, find: &str| {
             let ctx = egui::Context::default();
             theme::apply(&ctx, &palette);
+            ctx.enable_accesskit();
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new(("find_in_playlist", "VLLM")),
+                    find.to_string(),
+                )
+            });
             let mut actions = Vec::new();
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -5132,8 +5140,20 @@ mod tests {
                 });
             });
             output.textures_delta.clear();
-            actions
+            let tree = output
+                .platform_output
+                .accesskit_update
+                .expect("accesskit is on");
+            let rows: Vec<String> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .filter(|label| label.starts_with("Track "))
+                .map(str::to_string)
+                .collect();
+            (actions, rows)
         };
+        let asked = |view: &DetailView| asked_finding(view, "").0;
         assert_eq!(asked(&playlist(2, None)), [Action::LoadMorePlaylist]);
         assert!(
             asked(&playlist(100, None)).is_empty(),
@@ -5143,6 +5163,14 @@ mod tests {
             asked(&playlist(2, Some("Could not load more songs."))).is_empty(),
             "after an error the page waits for Retry"
         );
+
+        // Finding shows what matches and fetches the rest of the playlist,
+        // though the end of the list is off screen.
+        let (actions, rows) = asked_finding(&playlist(100, None), "ARTIST 100");
+        assert_eq!(rows, ["Track 100"]);
+        assert_eq!(actions, [Action::LoadMorePlaylist]);
+        let failed = playlist(100, Some("Could not load more songs."));
+        assert!(asked_finding(&failed, "track 100").0.is_empty());
     }
 
     #[test]
