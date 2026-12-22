@@ -1,0 +1,10 @@
+[advisories]
+ignore = [
+    # quickjs use-after-free, reached only by running hostile JavaScript.
+    # rustypipe 0.11.4 (its latest release) pins the old version, and starts
+    # the engine only in its `player` calls. YumuZip never makes those
+    # (streams come from yt-dlp), so the linker leaves quickjs out: its
+    # "FinalizationRegistry" text is in none of the v0.2.2 binaries.
+    # Remove this when rustypipe updates, or before calling `player`.
+    "RUSTSEC-2026-0709",
+]
