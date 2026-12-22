@@ -3003,9 +3003,15 @@ impl App {
         }
         self.artwork.discard_staged();
 
+        // Focus a page change left on a text field goes. Search and a
+        // playlist's find box are the fields a page can hold.
+        let find_box = match self.page.detail_key() {
+            Some((DetailKind::Playlist, id)) => Some(ui::detail::find_id(id)),
+            _ => None,
+        };
         if self.page != Page::Search && ui.ctx().text_edit_focused() {
             ui.ctx().memory_mut(|memory| {
-                if let Some(id) = memory.focused() {
+                if let Some(id) = memory.focused().filter(|&id| Some(id) != find_box) {
                     memory.surrender_focus(id);
                 }
             });
@@ -5048,8 +5054,10 @@ mod tests {
 
         draw(vec![]);
         draw(vec![]);
-        // First Tab focuses the header's Play button; second Tab moves past
+        // Tab goes from the header's Play button to the find box, then past
         // all 100 tracks straight to "Load more songs".
+        draw(tab.clone());
+        draw(vec![]);
         draw(tab.clone());
         draw(vec![]);
         draw(tab);
@@ -5108,9 +5116,17 @@ mod tests {
             view
         };
         // Draws one frame of the page and returns what it asked for.
-        let asked = |view: &DetailView| {
+        // Also which song rows were drawn, with `find` typed in the box.
+        let asked_finding = |view: &DetailView, find: &str| {
             let ctx = egui::Context::default();
             theme::apply(&ctx, &palette);
+            ctx.enable_accesskit();
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new(("find_in_playlist", "VLLM")),
+                    find.to_string(),
+                )
+            });
             let mut actions = Vec::new();
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -5137,8 +5153,20 @@ mod tests {
                 });
             });
             output.textures_delta.clear();
-            actions
+            let tree = output
+                .platform_output
+                .accesskit_update
+                .expect("accesskit is on");
+            let rows: Vec<String> = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .filter(|label| label.starts_with("Track "))
+                .map(str::to_string)
+                .collect();
+            (actions, rows)
         };
+        let asked = |view: &DetailView| asked_finding(view, "").0;
         assert_eq!(asked(&playlist(2, None)), [Action::LoadMorePlaylist]);
         assert!(
             asked(&playlist(100, None)).is_empty(),
@@ -5148,6 +5176,14 @@ mod tests {
             asked(&playlist(2, Some("Could not load more songs."))).is_empty(),
             "after an error the page waits for Retry"
         );
+
+        // Finding shows what matches and fetches the rest of the playlist,
+        // though the end of the list is off screen.
+        let (actions, rows) = asked_finding(&playlist(100, None), "ARTIST 100");
+        assert_eq!(rows, ["Track 100"]);
+        assert_eq!(actions, [Action::LoadMorePlaylist]);
+        let failed = playlist(100, Some("Could not load more songs."));
+        assert!(asked_finding(&failed, "track 100").0.is_empty());
     }
 
     #[test]
@@ -10220,6 +10256,67 @@ mod tests {
     }
 
     #[test]
+    fn a_songs_menu_copies_its_link() {
+        let mut app = App::new(Backend::offline("offline"));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx, &app.palette);
+        app.apply(Action::Open(Page::Search));
+        app.apply(Action::Search("airbag".into()));
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+            output.platform_output
+        };
+        let request = |action, target_node| {
+            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            })
+        };
+        let node = |output: &egui::PlatformOutput, label: &str| {
+            let tree = output.accesskit_update.as_ref().expect("accesskit is on");
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .map(|(id, _)| *id)
+        };
+
+        while app.backend.poll().is_some() {}
+        app.handle(searched(
+            app.search.id,
+            Kind::Songs,
+            Ok(vec![song("Airbag")]),
+        ));
+        let output = draw(&mut app, vec![]);
+        let row = node(&output, "Airbag").expect("the song row is shown");
+        draw(
+            &mut app,
+            vec![request(egui::accesskit::Action::ShowContextMenu, row)],
+        );
+        let output = draw(&mut app, vec![]);
+        let copy = node(&output, "Copy link").expect("the menu offers the link");
+        let output = draw(
+            &mut app,
+            vec![request(egui::accesskit::Action::Click, copy)],
+        );
+        assert!(output.commands.contains(&egui::OutputCommand::CopyText(
+            "https://music.youtube.com/watch?v=Airbag".into()
+        )));
+    }
+
+    #[test]
     fn dragging_an_up_next_song_reorders_the_queue() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -10334,18 +10431,42 @@ mod tests {
     }
 
     #[test]
-    fn a_songs_menu_copies_its_link() {
-        let mut app = App::new(Backend::offline("offline"));
+    fn typing_in_a_playlists_find_box_stays_in_it() {
+        use crate::backend::{PlaylistDetail, TrackRow};
+
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
+        let mut app = App::new(Backend::offline("offline"));
         theme::apply(&ctx, &app.palette);
-        app.apply(Action::Open(Page::Search));
-        app.apply(Action::Search("airbag".into()));
+        app.apply(Action::Open(Page::detail(
+            DetailKind::Playlist,
+            "PL1".into(),
+            "Mix".into(),
+        )));
+        app.detail.current = Some(DetailLoad::Loaded(Detail::Playlist(PlaylistDetail {
+            id: "PL1".into(),
+            title: "Mix".into(),
+            subtitle: "Playlist".into(),
+            artwork: None,
+            description: None,
+            tracks: vec![TrackRow {
+                id: "t1".into(),
+                number: None,
+                title: "Airbag".into(),
+                subtitle: "Radiohead".into(),
+                length: None,
+                duration_secs: None,
+                artwork: None,
+                artists: Vec::new(),
+                album: None,
+            }],
+            next_page: None,
+        })));
         let draw = |app: &mut App, events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
-                    egui::vec2(900.0, 600.0),
+                    egui::vec2(1000.0, 700.0),
                 )),
                 events,
                 ..Default::default()
@@ -10353,45 +10474,44 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
             output.textures_delta.clear();
             app.apply_actions();
-            output.platform_output
+            output.platform_output.accesskit_update
         };
-        let request = |action, target_node| {
-            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
-                action,
-                target_tree: egui::accesskit::TreeId::ROOT,
-                target_node,
-                data: None,
-            })
-        };
-        let node = |output: &egui::PlatformOutput, label: &str| {
-            let tree = output.accesskit_update.as_ref().expect("accesskit is on");
-            tree.nodes
-                .iter()
-                .find(|(_, node)| node.label() == Some(label))
-                .map(|(id, _)| *id)
-        };
-
         while app.backend.poll().is_some() {}
-        app.handle(searched(
-            app.search.id,
-            Kind::Songs,
-            Ok(vec![song("Airbag")]),
-        ));
-        let output = draw(&mut app, vec![]);
-        let row = node(&output, "Airbag").expect("the song row is shown");
+        draw(&mut app, vec![]);
+        let tree = draw(&mut app, vec![]).expect("accesskit is on");
+        let bounds = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == egui::accesskit::Role::TextInput)
+            .and_then(|(_, node)| node.bounds())
+            .expect("the find box is shown");
+        let at = egui::pos2((bounds.x0 + 10.0) as f32, (bounds.y0 + 5.0) as f32);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut app, vec![egui::Event::PointerMoved(at), button(true)]);
+        draw(&mut app, vec![button(false)]);
+        draw(&mut app, vec![]);
+        // "m" would mute the player if the box had not kept the focus.
         draw(
             &mut app,
-            vec![request(egui::accesskit::Action::ShowContextMenu, row)],
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::M,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Text("m".into()),
+            ],
         );
-        let output = draw(&mut app, vec![]);
-        let copy = node(&output, "Copy link").expect("the menu offers the link");
-        let output = draw(
-            &mut app,
-            vec![request(egui::accesskit::Action::Click, copy)],
-        );
-        assert!(output.commands.contains(&egui::OutputCommand::CopyText(
-            "https://music.youtube.com/watch?v=Airbag".into()
-        )));
+        assert!(!app.playback.muted);
+        let typed: Option<String> = ctx.data(|data| data.get_temp(ui::detail::find_id("PL1")));
+        assert_eq!(typed.as_deref(), Some("m"));
     }
 
     #[test]
