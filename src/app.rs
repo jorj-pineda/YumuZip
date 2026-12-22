@@ -10215,6 +10215,67 @@ mod tests {
     }
 
     #[test]
+    fn a_songs_menu_copies_its_link() {
+        let mut app = App::new(Backend::offline("offline"));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx, &app.palette);
+        app.apply(Action::Open(Page::Search));
+        app.apply(Action::Search("airbag".into()));
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+            output.platform_output
+        };
+        let request = |action, target_node| {
+            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            })
+        };
+        let node = |output: &egui::PlatformOutput, label: &str| {
+            let tree = output.accesskit_update.as_ref().expect("accesskit is on");
+            tree.nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label))
+                .map(|(id, _)| *id)
+        };
+
+        while app.backend.poll().is_some() {}
+        app.handle(searched(
+            app.search.id,
+            Kind::Songs,
+            Ok(vec![song("Airbag")]),
+        ));
+        let output = draw(&mut app, vec![]);
+        let row = node(&output, "Airbag").expect("the song row is shown");
+        draw(
+            &mut app,
+            vec![request(egui::accesskit::Action::ShowContextMenu, row)],
+        );
+        let output = draw(&mut app, vec![]);
+        let copy = node(&output, "Copy link").expect("the menu offers the link");
+        let output = draw(
+            &mut app,
+            vec![request(egui::accesskit::Action::Click, copy)],
+        );
+        assert!(output.commands.contains(&egui::OutputCommand::CopyText(
+            "https://music.youtube.com/watch?v=Airbag".into()
+        )));
+    }
+
+    #[test]
     fn a_screen_reader_opens_a_song_menu_and_starts_a_radio() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();

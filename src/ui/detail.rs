@@ -1218,6 +1218,11 @@ pub fn track_context_menu(
             });
             ui.close();
         }
+        if super::clicked(&ui.button("Copy link")) {
+            ui.ctx()
+                .copy_text(crate::player::song_url(&make_track().id));
+            ui.close();
+        }
     });
     play_now
 }

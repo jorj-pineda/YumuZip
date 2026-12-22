@@ -425,9 +425,15 @@ impl Seek for StreamReader {
 /// then falls back to the defaults.
 const FAST_CLIENT: &str = "youtube:player_client=visionos";
 
+/// The song's page on YouTube Music: what yt-dlp is given, and the link to
+/// share.
+pub fn song_url(video_id: &str) -> String {
+    format!("https://music.youtube.com/watch?v={video_id}")
+}
+
 /// Start yt-dlp for a YouTube Music track and return its audio as it arrives.
 pub fn fetch(video_id: &str) -> Result<Audio, PlayError> {
-    let url = format!("https://music.youtube.com/watch?v={video_id}");
+    let url = song_url(video_id);
     let running = Arc::new(Mutex::new(Running::default()));
     // If the fast try fails before any audio, the fallback's error is the
     // one reported.
