@@ -268,6 +268,8 @@ pub struct App {
     history_generation: Option<u64>,
     /// What the saved session was last written for, to notice a change.
     session_seen: Option<u64>,
+    /// Whether the restored song's download has been asked for.
+    restored_prepared: bool,
     /// The lyrics panel and the words it holds.
     lyrics: LyricsView,
     /// Whether the Queue panel is open at the right. Only one of it and the
@@ -400,6 +402,7 @@ impl App {
             history: crate::history::History::default(),
             history_generation: None,
             session_seen: None,
+            restored_prepared: false,
             lyrics: LyricsView::default(),
             queue_open: false,
             likes: ui::likes::Likes::default(),
@@ -733,7 +736,7 @@ impl App {
     }
 
     /// Opens with the queue and position the app was last closed with,
-    /// paused. Nothing is fetched until the user plays it.
+    /// paused.
     fn restore_session(&mut self, session: crate::session::Session) {
         if session.queue.is_empty() {
             return;
@@ -743,6 +746,23 @@ impl App {
         self.playback.position = Duration::from_secs(session.position_secs);
         self.playback.status = PlayStatus::Paused;
         self.playback.unloaded = true;
+    }
+
+    /// Downloads the song the app opened on, so Play resumes it at once
+    /// rather than after fetching everything up to where it stopped. Waits
+    /// for yt-dlp and for Premium, which playing needs.
+    fn sync_restored_song(&mut self) {
+        if self.restored_prepared
+            || !self.playback.unloaded
+            || self.setup != Setup::Ready
+            || !self.auth.has_premium()
+        {
+            return;
+        }
+        if let Some(item) = self.playback.index.and_then(|i| self.playback.queue.get(i)) {
+            self.restored_prepared = true;
+            self.player.prepare(item.track.id.clone());
+        }
     }
 
     /// Saves the queue when it, the current song or playing or not changes.
@@ -3036,6 +3056,7 @@ impl App {
         self.sync_loudness();
         self.sync_like();
         self.sync_session();
+        self.sync_restored_song();
         self.publish_now_playing();
     }
 
@@ -3405,6 +3426,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.sync_session();
+        self.sync_restored_song();
         self.publish_now_playing();
     }
 
@@ -10588,6 +10610,21 @@ mod tests {
         // Adding a song leaves it paused where it was.
         app.apply(Action::PlayNext(song("d")));
         assert_eq!(app.playback.status, PlayStatus::Paused);
+        // The restored song is downloaded ahead, once, and only when it
+        // could be played: by a Premium account with yt-dlp ready.
+        let prepared = |app: &App| app.player.test_prepared.lock().unwrap().clone();
+        let premium = app.auth.status.clone();
+        app.auth.status = AuthStatus::SignedOut;
+        app.sync_restored_song();
+        app.auth.status = premium;
+        app.setup = Setup::Waiting(None);
+        app.sync_restored_song();
+        assert!(prepared(&app).is_empty());
+        app.setup = Setup::Ready;
+        app.sync_restored_song();
+        app.sync_restored_song();
+        assert_eq!(prepared(&app), ["b"]);
+        assert!(app.player.test_plays.lock().unwrap().is_empty());
         // Seeking moves where Play starts; the player has nothing to seek.
         app.apply(Action::Seek(Duration::from_secs(90)));
         assert_eq!(app.playback.pending_seek, None);

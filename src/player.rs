@@ -1771,6 +1771,10 @@ enum PlayerCommand {
         generation: u64,
     },
     ListOutputs,
+    /// Start downloading a song that will likely be played first.
+    Prepare {
+        video_id: String,
+    },
     Shutdown,
 }
 
@@ -1801,6 +1805,9 @@ pub struct PlayerController {
     /// Generations asked to stop.
     #[cfg(test)]
     pub test_stops: Mutex<Vec<u64>>,
+    /// Songs asked to be downloaded ahead.
+    #[cfg(test)]
+    pub test_prepared: Mutex<Vec<String>>,
     rx: mpsc::Receiver<PlayerEvent>,
     latest_gen: Arc<AtomicU64>,
     desired_paused: Arc<AtomicBool>,
@@ -1867,6 +1874,8 @@ impl PlayerController {
             test_froms: Mutex::default(),
             #[cfg(test)]
             test_stops: Mutex::default(),
+            #[cfg(test)]
+            test_prepared: Mutex::default(),
             rx: ev_rx,
             latest_gen,
             desired_paused,
@@ -1891,6 +1900,7 @@ impl PlayerController {
             test_plays: Mutex::default(),
             test_froms: Mutex::default(),
             test_stops: Mutex::default(),
+            test_prepared: Mutex::default(),
             rx: ev_rx,
             latest_gen: Arc::new(AtomicU64::new(0)),
             desired_paused: Arc::new(AtomicBool::new(false)),
@@ -1952,6 +1962,16 @@ impl PlayerController {
     pub fn list_outputs(&self) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(PlayerCommand::ListOutputs);
+        }
+    }
+
+    /// Download `video_id` ahead, so playing it starts at once. Nothing is
+    /// heard until it is played.
+    pub fn prepare(&self, video_id: String) {
+        #[cfg(test)]
+        self.test_prepared.lock().unwrap().push(video_id.clone());
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(PlayerCommand::Prepare { video_id });
         }
     }
 
@@ -2218,6 +2238,9 @@ fn player_worker(
     let mut next_id: Option<String> = None;
     let mut prefetched: Option<(String, Audio)> = None;
     let mut prefetch_tried = false;
+    // A song downloaded ahead of the first Play. Apart from `prefetched`,
+    // which changes to the queue drop.
+    let mut prepared: Option<(String, Audio)> = None;
     // Whether the prefetched next song was tried for arming on the output.
     let mut arm_tried = false;
     // The armed song that took over the output, and when, until the app
@@ -2275,8 +2298,16 @@ fn player_worker(
                 PlayerCommand::ListOutputs => {
                     send(PlayerEvent::OutputsListed(output::devices()));
                 }
+                PlayerCommand::Prepare { video_id } => {
+                    if current.is_none()
+                        && let Ok(audio) = fetch(&video_id)
+                    {
+                        prepared = Some((video_id, audio));
+                    }
+                }
                 PlayerCommand::Stop { generation } => {
                     if generation >= latest_gen.load(Ordering::Acquire) {
+                        prepared = None;
                         current = None;
                         pending_seek = None;
                         next_id = None;
@@ -2557,9 +2588,17 @@ fn player_worker(
                     prefetch_tried = false;
                     arm_tried = false;
 
+                    // Taken whatever is played: another song ends the wait
+                    // for the prepared one. One that failed is tried again.
+                    let ready = prepared
+                        .take()
+                        .filter(|(id, audio)| *id == video_id && audio.failure().is_none());
                     let audio = match prefetched.take() {
                         Some((id, audio)) if id == video_id => Ok(audio),
-                        _ => fetch(&video_id),
+                        _ => match ready {
+                            Some((_, audio)) => Ok(audio),
+                            None => fetch(&video_id),
+                        },
                     };
                     let audio = match audio {
                         Ok(audio) => audio,
