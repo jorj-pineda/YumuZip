@@ -236,10 +236,7 @@ fn contents(
                         item.uid,
                         &item.track,
                         QueueRowOpts {
-                            place: SongPlace::UpNext {
-                                uid: item.uid,
-                                first: up_next[0].uid,
-                            },
+                            place: SongPlace::UpNext(item.uid),
                             status_hint: None,
                         },
                         artwork,
@@ -321,7 +318,7 @@ fn draw_queue_row(
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
     // Explicit UID-derived widget IDs keep press/release stable across queue
     // shifts and auto-advance without inheriting any positional auto-ID.
-    let sense = if matches!(opts.place, SongPlace::UpNext { .. }) {
+    let sense = if matches!(opts.place, SongPlace::UpNext(_)) {
         egui::Sense::click_and_drag()
     } else {
         egui::Sense::CLICK

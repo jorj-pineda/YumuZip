@@ -1724,6 +1724,20 @@ impl App {
                     self.sync_player_next();
                 }
             }
+            Action::PlayQueuedNext(uid) => {
+                let start = self.playback.index.map_or(0, |cur| cur + 1);
+                let up_next = self.playback.queue.get(start..).unwrap_or_default();
+                if let Some(first) = up_next.first().map(|item| item.uid)
+                    && up_next.iter().any(|item| item.uid == uid)
+                {
+                    // Turning shuffle off leaves it there, even if it was
+                    // already first.
+                    self.playback.play_next_uids.insert(uid);
+                    if self.playback.move_up_next(uid, Some(first)) {
+                        self.sync_player_next();
+                    }
+                }
+            }
             Action::ClearUpNext => {
                 // Clearing what is up next also stops a radio still filling
                 // it, and Autoplay does not bring one back for that song.
@@ -10589,9 +10603,13 @@ mod tests {
             queue.map(|item| item.track.title.clone()).collect()
         };
 
-        // Play next moves a queued song rather than adding it twice.
+        // Play next moves a queued song rather than adding it twice, and
+        // turning shuffle off does not move it back.
         app.apply(Action::ToggleQueue);
+        app.apply(Action::ToggleShuffle);
         choose(&mut app, "Creep", "Play next");
+        assert_eq!(titles(&app), ["Airbag", "Creep", "Bloom"]);
+        app.apply(Action::ToggleShuffle);
         assert_eq!(titles(&app), ["Airbag", "Creep", "Bloom"]);
         choose(&mut app, "Creep", "Play now");
         assert_eq!(app.playback.current_id(), Some("Creep"));

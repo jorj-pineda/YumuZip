@@ -1220,8 +1220,8 @@ pub enum SongPlace {
     Listed,
     /// The playing song: it has no `Play now`, and its radio keeps it playing.
     Playing,
-    /// Up next as `uid`: `Play next` moves it in front of `first`.
-    UpNext { uid: u64, first: u64 },
+    /// Up next in the queue as this uid: `Play next` moves it.
+    UpNext(u64),
 }
 
 /// Attach a right-click context menu (`Play now`, `Play next`, `Add to queue`,
@@ -1283,10 +1283,7 @@ pub fn track_context_menu(
         }
         if super::clicked(&next) {
             actions.push(match place {
-                SongPlace::UpNext { uid, first } => Action::MoveInQueue {
-                    uid,
-                    before: Some(first),
-                },
+                SongPlace::UpNext(uid) => Action::PlayQueuedNext(uid),
                 _ => Action::PlayNext(make_track()),
             });
             ui.close();
