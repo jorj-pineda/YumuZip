@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, CornerRadius, CursorIcon, Label, Layout, RichText, Sense, vec2};
 
 use super::artwork::{self, ArtStyle, ArtworkCache};
-use super::detail::draw_track_credits;
+use super::detail::{SongPlace, draw_track_credits, track_context_menu};
 use super::icons::{ICON_BUTTON_PAD, Icon, circle_button, icon_button, icon_button_with_id};
 use super::{Action, Page};
 use crate::backend::{self, PlayTrack};
@@ -567,6 +567,16 @@ fn draw_track_info(
     palette: &Palette,
     actions: &mut Vec<Action>,
 ) {
+    // Behind the text and buttons, which keep their own clicks. Keyed by the
+    // song, so an open menu closes rather than act on the next one.
+    let zone = ui.interact(
+        ui.max_rect(),
+        egui::Id::new(("player_bar_song", &track.id)),
+        Sense::CLICK,
+    );
+    zone.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &track.title)
+    });
     let (_, art_rect) = ui.allocate_space(vec2(44.0, 44.0));
     if let Some(url) = &track.artwork {
         artwork::paint(
@@ -590,10 +600,10 @@ fn draw_track_info(
         ui.available_width()
     };
     let text_size = vec2(text_width, ui.available_height());
-    ui.allocate_ui_with_layout(text_size, Layout::top_down(Align::Min), |ui| {
+    let text = ui.allocate_ui_with_layout(text_size, Layout::top_down(Align::Min), |ui| {
         ui.set_max_width(text_width);
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add(Label::new(RichText::new(&track.title).strong()).truncate());
+        let title = ui.add(Label::new(RichText::new(&track.title).strong()).truncate());
         if let Some(err) = &playback.error {
             ui.horizontal(|ui| {
                 if playback.setup_failed && super::clicked(&ui.small_button("Try again")) {
@@ -621,7 +631,17 @@ fn draw_track_info(
                 actions,
             );
         }
+        title
     });
+    if !track.id.is_empty() {
+        // The title takes its own clicks, so its text can be selected.
+        track_context_menu(
+            &(zone | text.inner),
+            &|| track.clone(),
+            SongPlace::Playing,
+            actions,
+        );
+    }
     if let Some(heart) = heart {
         draw_heart(ui, &heart, palette, actions);
     }

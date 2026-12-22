@@ -10,7 +10,9 @@ use eframe::egui::{self, Align, CornerRadius, Label, Layout, RichText};
 
 use super::Action;
 use super::artwork::{self, ArtStyle, ArtworkCache};
-use super::detail::{draw_track_credits, register_offscreen_track_credits};
+use super::detail::{
+    SongPlace, draw_track_credits, register_offscreen_track_credits, track_context_menu,
+};
 use super::icons::{Icon, icon_button};
 use super::player_bar::{PlayStatus, PlaybackState, Radio, SleepTimer};
 use crate::backend::{self, PlayTrack};
@@ -206,9 +208,7 @@ fn contents(
                 current_item.uid,
                 &current_item.track,
                 QueueRowOpts {
-                    is_current: true,
-                    removable: false,
-                    draggable: false,
+                    place: SongPlace::Playing,
                     status_hint,
                 },
                 artwork,
@@ -236,9 +236,10 @@ fn contents(
                         item.uid,
                         &item.track,
                         QueueRowOpts {
-                            is_current: false,
-                            removable: true,
-                            draggable: true,
+                            place: SongPlace::UpNext {
+                                uid: item.uid,
+                                first: up_next[0].uid,
+                            },
                             status_hint: None,
                         },
                         artwork,
@@ -276,9 +277,7 @@ fn contents(
                         item.uid,
                         &item.track,
                         QueueRowOpts {
-                            is_current: false,
-                            removable: true,
-                            draggable: false,
+                            place: SongPlace::Listed,
                             status_hint: None,
                         },
                         artwork,
@@ -303,9 +302,7 @@ enum RowAction {
 }
 
 struct QueueRowOpts<'a> {
-    is_current: bool,
-    removable: bool,
-    draggable: bool,
+    place: SongPlace,
     status_hint: Option<&'a str>,
 }
 
@@ -318,19 +315,31 @@ fn draw_queue_row(
     palette: &Palette,
     actions: &mut Vec<Action>,
 ) -> (RowAction, egui::Response) {
+    let is_current = opts.place == SongPlace::Playing;
+    let removable = !is_current;
     let height = 52.0;
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), height));
     // Explicit UID-derived widget IDs keep press/release stable across queue
     // shifts and auto-advance without inheriting any positional auto-ID.
-    let sense = if opts.draggable {
+    let sense = if matches!(opts.place, SongPlace::UpNext { .. }) {
         egui::Sense::click_and_drag()
     } else {
         egui::Sense::CLICK
     };
     let response = ui.interact(rect, egui::Id::new(("queue_row", uid)), sense);
+    // Named, so screen readers can say the song and open its menu.
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &track.title)
+    });
+    let play_now = !track.id.is_empty()
+        && track_context_menu(&response, &|| track.clone(), opts.place, actions);
+    let mut row_action = if play_now || response.double_clicked() {
+        RowAction::Jump
+    } else {
+        RowAction::None
+    };
     if !ui.is_rect_visible(rect) {
-        let mut row_action = RowAction::None;
-        if opts.removable {
+        if removable {
             // `new_child` (not `scope_builder`) avoids adding extra vertical
             // spacing while sharing the exact button ID with the visible path
             // and matching the `+1` auto-ID step of `new_child(inside)` below.
@@ -369,18 +378,12 @@ fn draw_queue_row(
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
     }
 
-    let mut row_action = if response.double_clicked() {
-        RowAction::Jump
-    } else {
-        RowAction::None
-    };
-
     let inside = egui::UiBuilder::new()
         .id(egui::Id::new(("queue_row_inner", uid)))
         .max_rect(rect.shrink2(egui::vec2(8.0, 4.0)))
         .layout(Layout::right_to_left(Align::Center));
     let ui = &mut ui.new_child(inside);
-    if opts.removable {
+    if removable {
         let remove = ui
             .scope_builder(
                 egui::UiBuilder::new().id(egui::Id::new(("queue_remove", uid))),
@@ -418,15 +421,13 @@ fn draw_queue_row(
             ui.painter()
                 .rect_filled(art_rect, CornerRadius::same(4), palette.surface_hover);
         }
-        if !opts.is_current
-            && super::detail::thumb_play_overlay(ui, art_rect, &response, row_hovered)
-        {
+        if !is_current && super::detail::thumb_play_overlay(ui, art_rect, &response, row_hovered) {
             row_action = RowAction::Jump;
         }
         ui.add_space(4.0);
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            let title = if opts.is_current {
+            let title = if is_current {
                 RichText::new(&track.title).strong().color(palette.accent)
             } else {
                 RichText::new(&track.title).strong()

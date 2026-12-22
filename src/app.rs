@@ -10528,6 +10528,115 @@ mod tests {
     }
 
     #[test]
+    fn queued_songs_and_the_playing_one_have_the_song_menu() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(Backend::offline("offline"));
+        theme::apply(&ctx, &app.palette);
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        for title in ["Airbag", "Bloom", "Creep"] {
+            app.apply(Action::AddToQueue(
+                crate::backend::PlayTrack::from_song_row(&song(title)),
+            ));
+        }
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+            output.platform_output.accesskit_update.expect("accesskit")
+        };
+        let find = |tree: &egui::accesskit::TreeUpdate, label: &str| {
+            tree.nodes
+                .iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                })
+                .map(|(id, node)| (*id, node.bounds()))
+        };
+        let request = |action, target_node| {
+            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            })
+        };
+        let choose = |app: &mut App, title: &str, item: &str| {
+            let tree = draw(app, vec![]);
+            let (row, _) = find(&tree, title).expect("the song is shown");
+            draw(
+                app,
+                vec![request(egui::accesskit::Action::ShowContextMenu, row)],
+            );
+            let tree = draw(app, vec![]);
+            let (item, _) = find(&tree, item).expect("the menu has the item");
+            draw(app, vec![request(egui::accesskit::Action::Click, item)]);
+            draw(app, vec![]);
+        };
+        let titles = |app: &App| -> Vec<String> {
+            let queue = app.playback.queue.iter();
+            queue.map(|item| item.track.title.clone()).collect()
+        };
+
+        // Play next moves a queued song rather than adding it twice.
+        app.apply(Action::ToggleQueue);
+        choose(&mut app, "Creep", "Play next");
+        assert_eq!(titles(&app), ["Airbag", "Creep", "Bloom"]);
+        choose(&mut app, "Creep", "Play now");
+        assert_eq!(app.playback.current_id(), Some("Creep"));
+        assert_eq!(titles(&app), ["Airbag", "Creep", "Bloom"]);
+        app.apply(Action::ToggleQueue);
+
+        // In the bar, a right-click on the title opens it too.
+        let tree = draw(&mut app, vec![]);
+        let title = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Label && node.value() == Some("Creep")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("the bar shows the title");
+        let pos = egui::pos2(title.x0 as f32 + 5.0, title.y0 as f32 + 5.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        draw(&mut app, vec![button(true)]);
+        draw(&mut app, vec![button(false)]);
+        let tree = draw(&mut app, vec![]);
+        assert!(find(&tree, "Play next").is_some(), "the menu opened");
+        assert!(
+            find(&tree, "Play now").is_none(),
+            "the song already plays now"
+        );
+        // Its radio replaces what is up next and keeps the song playing.
+        let (radio, _) = find(&tree, "Start radio").expect("the menu offers a radio");
+        let (uid, generation) = (app.playback.queue[1].uid, app.playback.generation);
+        draw(
+            &mut app,
+            vec![request(egui::accesskit::Action::Click, radio)],
+        );
+        assert_eq!(titles(&app), ["Airbag", "Creep"]);
+        assert_eq!(app.playback.queue[1].uid, uid);
+        assert_eq!(app.playback.generation, generation);
+    }
+
+    #[test]
     fn typing_in_a_playlists_find_box_stays_in_it() {
         use crate::backend::{PlaylistDetail, TrackRow};
 
