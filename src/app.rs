@@ -98,6 +98,28 @@ fn known_in_playlist(
     }
 }
 
+/// The songs of another page of `playlist` that belong after those loaded:
+/// not one removed this sign-in, nor one already listed. Liked Music lists a
+/// song once, and other playlists may repeat one, so there only a song added
+/// this sign-in counts as listed.
+fn new_on_page(
+    edits: Option<&PlaylistEdits>,
+    playlist: &crate::backend::PlaylistDetail,
+    mut tracks: Vec<crate::backend::TrackRow>,
+) -> Vec<crate::backend::TrackRow> {
+    let liked_music = playlist.id == LIKED_MUSIC;
+    tracks.retain(|row| {
+        let edit = edits
+            .and_then(|edits| edits.get(&row.id))
+            .filter(|(at, _)| at.elapsed() < PLAYLIST_EDIT_LIFETIME)
+            .map(|(_, edit)| edit);
+        let listed = playlist.tracks.iter().any(|t| t.id == row.id);
+        !matches!(edit, Some(PlaylistEdit::Removed))
+            && !(listed && (liked_music || matches!(edit, Some(PlaylistEdit::Added(_)))))
+    });
+    tracks
+}
+
 /// Brings a playlist's loaded pages in line with edits saved this sign-in.
 /// A song added to a playlist other than Liked Music shows only once its
 /// last page is in, since that is where it goes.
@@ -106,16 +128,35 @@ fn apply_playlist_edits(edits: &PlaylistEdits, playlist: &mut crate::backend::Pl
     tracks.retain(|row| !matches!(edits.get(&row.id), Some((_, PlaylistEdit::Removed))));
     let at_top = playlist.id == LIKED_MUSIC;
     for (id, (_, edit)) in edits {
-        if let PlaylistEdit::Added(Some(row)) = edit
+        if at_top
+            && let PlaylistEdit::Added(Some(row)) = edit
             && !tracks.iter().any(|t| &t.id == id)
         {
-            if at_top {
-                tracks.insert(0, (**row).clone());
-            } else if playlist.next_page.is_none() {
-                tracks.push((**row).clone());
-            }
+            tracks.insert(0, (**row).clone());
         }
     }
+    let added = added_at_end(edits, playlist);
+    playlist.tracks.extend(added);
+}
+
+/// The songs added this sign-in that go after the last page of `playlist`,
+/// once that is in. Liked Music takes them at the top instead.
+fn added_at_end(
+    edits: &PlaylistEdits,
+    playlist: &crate::backend::PlaylistDetail,
+) -> Vec<crate::backend::TrackRow> {
+    if playlist.id == LIKED_MUSIC || playlist.next_page.is_some() {
+        return Vec::new();
+    }
+    let listed = |id: &String| playlist.tracks.iter().any(|t| &t.id == id);
+    edits
+        .iter()
+        .filter(|(id, _)| !listed(id))
+        .filter_map(|(_, (_, edit))| match edit {
+            PlaylistEdit::Added(Some(row)) => Some((**row).clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Pixels per side of the app icon build.rs renders; keep in step with its
@@ -2398,29 +2439,10 @@ impl App {
                                 if let Some(DetailLoad::Loaded(Detail::Playlist(playlist))) =
                                     &mut self.detail.current
                                 {
-                                    let mut tracks = page.tracks;
                                     let edits =
                                         self.playlist_edits.get_mut(playlist_key(&playlist.id));
-                                    let liked_music = playlist.id == LIKED_MUSIC;
-                                    tracks.retain(|row| {
-                                        let edit = edits
-                                            .as_ref()
-                                            .and_then(|edits| edits.get(&row.id))
-                                            .filter(|(at, _)| at.elapsed() < PLAYLIST_EDIT_LIFETIME)
-                                            .map(|(_, edit)| edit);
-                                        // Not a removed song. Nor one already
-                                        // listed: Liked Music lists a song
-                                        // once, and other playlists may repeat
-                                        // one, so there only a song added here.
-                                        let listed = playlist.tracks.iter().any(|t| t.id == row.id);
-                                        !matches!(edit, Some(PlaylistEdit::Removed))
-                                            && !(listed
-                                                && (liked_music
-                                                    || matches!(
-                                                        edit,
-                                                        Some(PlaylistEdit::Added(_))
-                                                    )))
-                                    });
+                                    let tracks =
+                                        new_on_page(edits.as_deref(), playlist, page.tracks);
                                     playlist.tracks.extend(tracks);
                                     playlist.next_page = page.next_page;
                                     let mut patched = false;
