@@ -4,6 +4,7 @@
 //! YouTube Music history. This list is its own: it works signed out, stays
 //! in the data folder, and Clear on the History page empties it.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -24,15 +25,27 @@ pub struct History {
 
 impl History {
     /// The saved history, or an empty one when the file is missing,
-    /// unreadable or malformed.
+    /// unreadable or malformed. An entry this version cannot read is skipped,
+    /// keeping the rest.
     pub fn load_from(path: &Path) -> Self {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
-        let mut history: Self = serde_json::from_str(&raw).unwrap_or_default();
-        history.tracks.retain(|t| !t.id.is_empty());
-        history.tracks.truncate(MAX_HISTORY);
-        history
+        let Ok(mut root) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw)
+        else {
+            return Self::default();
+        };
+        let Some(serde_json::Value::Array(items)) = root.remove("tracks") else {
+            return Self::default();
+        };
+        let mut seen = HashSet::new();
+        let tracks = items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value::<PlayTrack>(item).ok())
+            .filter(|track| !track.id.is_empty() && seen.insert(track.id.clone()))
+            .take(MAX_HISTORY)
+            .collect();
+        Self { tracks }
     }
 
     /// Writes the history atomically to `path`.
@@ -165,6 +178,46 @@ mod tests {
             History::load_from(&dir.join("missing.json")),
             History::default()
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_unreadable_entry_keeps_the_other_songs() {
+        let dir = std::env::temp_dir().join(format!("yumu-history-bad-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.json");
+        let a = track("a");
+        let b = track("b");
+        let file = serde_json::json!({
+            "tracks": [
+                a,
+                null,
+                {"id": "missing-title"},
+                {"id": "bad-duration", "title": "Song", "duration_secs": "long"},
+                {"id": "", "title": "Blank"},
+                b,
+                track("a"),
+            ],
+            "future_field": true,
+        });
+        fs::write(&path, file.to_string()).unwrap();
+
+        let loaded = History::load_from(&path);
+        assert_eq!(loaded.tracks, vec![a.clone(), b.clone()]);
+
+        // Recording another play keeps the surviving songs in the file.
+        History::apply_to_file(&[HistoryChange::Played(track("c"))], &path).unwrap();
+        let ids: Vec<_> = History::load_from(&path)
+            .tracks
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(ids, ["c", "a", "b"]);
+
+        for malformed in ["[]", "null", r#"{"tracks": null}"#, r#"{"tracks": "x"}"#] {
+            fs::write(&path, malformed).unwrap();
+            assert_eq!(History::load_from(&path), History::default(), "{malformed}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }
