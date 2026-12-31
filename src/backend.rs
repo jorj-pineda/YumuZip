@@ -5115,7 +5115,7 @@ fn album(a: AlbumItem) -> Row {
         length: None,
         duration_secs: None,
         artwork,
-        artists: Vec::new(),
+        artists: artist_refs(a.artists, a.artist_id),
         album: None,
         id: a.id,
         title: shown(a.name),
@@ -6078,6 +6078,15 @@ mod tests {
             })
         );
         assert_eq!(album_ref(Some(mk_album("MPRE1", ""))), None);
+
+        // An album's card links to its artist too.
+        let item = serde_json::from_value(serde_json::json!({
+            "id": "MPRE1", "name": "In Rainbows", "cover": [], "artist_id": "UC1",
+            "artists": [{ "id": "UC1", "name": "Radiohead" }],
+            "album_type": "album", "year": 2007, "by_va": false,
+        }));
+        let artists = album(item.unwrap()).artists;
+        assert_eq!(artists[0].id.as_deref(), Some("UC1"));
     }
 
     #[test]
