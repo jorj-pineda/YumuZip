@@ -5517,7 +5517,9 @@ mod tests {
         draw(vec![]);
         let settled = draw(vec![]);
         // Else assistive tools would be told of every song on each frame.
-        assert_eq!(song(&settled), song_before, "scrolling leaves it alone");
+        if ui::scrolled::SUPPORTED {
+            assert_eq!(song(&settled), song_before, "scrolling leaves it alone");
+        }
         let tree = ui::scrolled::in_window(
             settled
                 .platform_output

@@ -12,9 +12,16 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, accesskit};
 
-/// Call first inside a `ScrollArea` with a long list. Does nothing unless an
-/// assistive tool is connected.
+/// Whether this system's AccessKit adapter allows it. Linux's tells assistive
+/// tools of each widget that moves, and would miss one its parent moved.
+pub const SUPPORTED: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+
+/// Call first inside a `ScrollArea` with a long list. Does nothing in a frame
+/// for which egui makes no accessibility tree.
 pub fn moves_as_one(ui: &egui::Ui) {
+    if !SUPPORTED {
+        return;
+    }
     let origin = ui.max_rect().min.to_vec2();
     let marked = ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
         node.set_transform(offset(accesskit::Vec2::new(
@@ -66,9 +73,6 @@ fn make_relative(update: &mut accesskit::TreeUpdate) {
             continue;
         };
         let node = &mut update.nodes[i].1;
-        if let Some(bounds) = node.bounds() {
-            node.set_bounds(bounds - origin);
-        }
         // The root's own transform is the display scale, not an offset.
         if id != root
             && let Some(transform) = node.transform()
@@ -77,6 +81,10 @@ fn make_relative(update: &mut accesskit::TreeUpdate) {
             let own = accesskit::Vec2::new(x, y);
             node.set_transform(offset(own - origin));
             origin = own;
+        }
+        // A node's transform applies to its own bounds too.
+        if let Some(bounds) = node.bounds() {
+            node.set_bounds(bounds - origin);
         }
         waiting.extend(node.children().iter().map(|child| (*child, origin)));
     }
@@ -87,7 +95,7 @@ fn offset(by: accesskit::Vec2) -> accesskit::Affine {
 }
 
 /// `update` with every widget's bounds in window coordinates again, found the
-/// way AccessKit finds them: each parent's transform is applied in turn.
+/// way AccessKit finds them: its own transform, then each parent's.
 #[cfg(test)]
 pub fn in_window(mut update: accesskit::TreeUpdate) -> accesskit::TreeUpdate {
     let root = update.tree.as_ref().expect("a whole tree").root;
@@ -100,12 +108,13 @@ pub fn in_window(mut update: accesskit::TreeUpdate) -> accesskit::TreeUpdate {
         let Some(mut bounds) = node.bounds() else {
             continue;
         };
-        let mut at = *id;
-        while let Some(parent) = parents.get(&at).filter(|parent| **parent != root) {
-            if let Some(transform) = nodes[parent].transform() {
+        let mut next = Some(*id);
+        // All but the root's, which is the display scale.
+        while let Some(at) = next.filter(|at| *at != root) {
+            if let Some(transform) = nodes[&at].transform() {
                 bounds = transform.transform_rect_bbox(bounds);
             }
-            at = *parent;
+            next = parents.get(&at).copied();
         }
         node.set_bounds(bounds);
     }
@@ -118,7 +127,7 @@ mod tests {
     use accesskit::{NodeId, Rect, TreeUpdate};
 
     /// One frame of a list of buttons scrolled down by `scroll`: its tree, and
-    /// where egui put each button.
+    /// where egui put each widget.
     fn draw(ctx: &egui::Context, scroll: f32) -> (TreeUpdate, Vec<(NodeId, egui::Rect)>) {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -127,24 +136,30 @@ mod tests {
             )),
             ..Default::default()
         };
-        let mut buttons = Vec::new();
+        let mut widgets = Vec::new();
         let mut output = ctx.run_ui(input, |ui| {
             ui.add_space(20.0);
             let above = ui.button("Above the list");
-            buttons.push((above.id.accesskit_id(), above.rect));
+            widgets.push((above.id.accesskit_id(), above.rect));
             egui::ScrollArea::vertical()
                 .vertical_scroll_offset(scroll)
                 .show(ui, |ui| {
                     moves_as_one(ui);
+                    // Give the content a place of its own as well.
+                    let content = ui.response();
+                    content.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Songs")
+                    });
+                    widgets.push((content.id.accesskit_id(), content.rect));
                     for i in 0..200 {
                         let button = ui.horizontal(|ui| ui.button(format!("Song {i}"))).inner;
-                        buttons.push((button.id.accesskit_id(), button.rect));
+                        widgets.push((button.id.accesskit_id(), button.rect));
                     }
                 });
         });
         output.textures_delta.clear();
         let update = output.platform_output.accesskit_update.unwrap();
-        (update, buttons)
+        (update, widgets)
     }
 
     #[test]
@@ -153,7 +168,7 @@ mod tests {
         ctx.enable_accesskit();
         draw(&ctx, 100.0);
         let (before, _) = draw(&ctx, 100.0);
-        let (after, buttons) = draw(&ctx, 163.0);
+        let (after, widgets) = draw(&ctx, 163.0);
 
         let before: HashMap<_, _> = before.nodes.into_iter().collect();
         let changed = after
@@ -161,11 +176,13 @@ mod tests {
             .iter()
             .filter(|(id, node)| before.get(id) != Some(node))
             .count();
-        assert!(changed < 10, "{changed} of {} changed", after.nodes.len());
+        if SUPPORTED {
+            assert!(changed < 10, "{changed} of {} changed", after.nodes.len());
+        }
 
         // Every widget is still where egui drew it, on screen or not.
         let places: HashMap<_, _> = in_window(after).nodes.into_iter().collect();
-        for (id, rect) in buttons {
+        for (id, rect) in widgets {
             let drawn = Rect {
                 x0: rect.min.x.into(),
                 y0: rect.min.y.into(),
