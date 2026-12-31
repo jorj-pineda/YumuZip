@@ -10542,6 +10542,95 @@ mod tests {
     }
 
     #[test]
+    fn alt_arrows_move_the_focused_up_next_song() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(Backend::offline("offline"));
+        theme::apply(&ctx, &app.palette);
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        for id in ["a", "b", "c", "d"] {
+            app.apply(Action::AddToQueue(crate::backend::PlayTrack {
+                id: id.into(),
+                title: id.into(),
+                subtitle: "Radiohead".into(),
+                artists: vec![],
+                album: None,
+                duration_secs: None,
+                artwork: None,
+            }));
+        }
+        app.apply(Action::ToggleQueue);
+        // Too short to show the whole queue.
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 360.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+        };
+        let order = |app: &App| -> String {
+            let queue = app.playback.queue.iter();
+            queue.map(|item| item.track.id.as_str()).collect()
+        };
+        let alt = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::ALT,
+        };
+        let (up, down) = (alt(egui::Key::ArrowUp), alt(egui::Key::ArrowDown));
+
+        // No song has focus: nothing moves.
+        draw(&mut app, vec![]);
+        draw(&mut app, vec![down.clone()]);
+        assert_eq!(order(&app), "abcd");
+
+        let in_view = |app: &mut App, id| {
+            // A scroll takes a few frames to show.
+            for _ in 0..3 {
+                draw(app, vec![]);
+            }
+            let row = ctx.read_response(id).expect("the row is drawn");
+            row.interact_rect.height() >= row.rect.height()
+        };
+
+        // A row off screen comes into view when it gets focus.
+        let last = egui::Id::new(("queue_row", app.playback.queue[3].uid));
+        assert!(!in_view(&mut app, last));
+        ctx.memory_mut(|m| m.request_focus(last));
+        draw(&mut app, vec![]);
+        assert!(in_view(&mut app, last));
+
+        let row = egui::Id::new(("queue_row", app.playback.queue[1].uid));
+        ctx.memory_mut(|m| m.request_focus(row));
+        draw(&mut app, vec![]);
+        // Focus goes with the song, so it can be moved again. It stops at
+        // the end of the queue and behind the playing song.
+        for (events, expected) in [
+            (vec![down.clone()], "acbd"),
+            (vec![down.clone()], "acdb"),
+            (vec![down], "acdb"),
+            (vec![up.clone(), up.clone()], "abcd"),
+            (vec![up], "abcd"),
+        ] {
+            draw(&mut app, events);
+            assert_eq!(order(&app), expected);
+            assert!(ctx.memory(|m| m.has_focus(row)));
+            assert!(in_view(&mut app, row), "{expected}");
+        }
+    }
+
+    #[test]
     fn queued_songs_and_the_playing_one_have_the_song_menu() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();

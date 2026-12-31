@@ -270,6 +270,9 @@ fn contents(
                         ui.scroll_to_rect_animation(rows[i].1, None, still);
                     }
                 }
+                if let Some(from) = focused {
+                    move_with_keys(ui, &rows, from, actions);
+                }
                 if let Some((uid, dropped)) = drag {
                     reorder(ui, &rows, uid, dropped, palette, actions);
                 }
@@ -466,6 +469,33 @@ fn draw_queue_row(
     });
 
     (row_action, response)
+}
+
+/// Moves the up-next song that has keyboard focus, `rows[from]`, one place for
+/// each Alt+Up or Alt+Down, and keeps it in view.
+fn move_with_keys(
+    ui: &mut egui::Ui,
+    rows: &[(u64, egui::Rect)],
+    from: usize,
+    actions: &mut Vec<Action>,
+) {
+    let (up, down) = ui.input_mut(|i| {
+        (
+            i.count_and_consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp),
+            i.count_and_consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown),
+        )
+    });
+    let to = (from + down).saturating_sub(up).min(rows.len() - 1);
+    if to == from {
+        return;
+    }
+    // Moving down, it lands after the song now at `to`.
+    let before = if to > from { to + 1 } else { to };
+    actions.push(Action::MoveInQueue {
+        uid: rows[from].0,
+        before: rows.get(before).map(|&(uid, _)| uid),
+    });
+    ui.scroll_to_rect_animation(rows[to].1, None, egui::style::ScrollAnimation::none());
 }
 
 /// How close to the list's top or bottom a dragged song scrolls it.

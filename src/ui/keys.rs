@@ -792,6 +792,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("/, {mod}+F or {mod}+K", "Search"),
     ("{mod}+1, 2 or 3", "Home, Search or Library"),
     ("{mod}+4", "Queue"),
+    ("Alt+↑ / Alt+↓", "Move the queued song you reached with Tab"),
     ("{mod}+[ / {mod}+], Alt+← / Alt+→", "Back or forward a page"),
     ("{mod}+Shift+M", "Mini player"),
     ("{mod}+Plus or =, Minus or 0", "Zoom in, out or reset"),
