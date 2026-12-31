@@ -1,0 +1,158 @@
+#!/bin/bash
+# Launches a disposable YumuZip, drives its window and keeps the evidence.
+# Usage and rules: ../SKILL.md. macOS only.
+set -euo pipefail
+
+usage() {
+    cat >&2 <<'TEXT'
+usage: yumuzip-verify <command>     (VERIFY_RUN names the run; default "default")
+  launch                 build this checkout and open it on an empty data folder
+  doctor                 check that this run's window is worth driving
+  text                   print the text on screen, with where it is
+  click <text>           click the one place on screen that reads <text>
+  double-click <text>
+  key <combo>            press keys, such as cmd+2, enter or shift+tab
+  type <text>            type into the focused field
+  wait <text> [seconds]  wait until some text on screen contains <text>
+  shot <name>            save the window and its text as evidence
+  data <file>            save and print a file from the data folder as evidence
+  cleanup                quit this run's app and delete its data folder
+TEXT
+    exit 2
+}
+
+die() { echo "yumuzip-verify: $*" >&2; exit 1; }
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+root=$(git -C "$here" rev-parse --show-toplevel)
+run=${VERIFY_RUN:-default}
+[[ $run =~ ^[A-Za-z0-9_-]+$ ]] || die "VERIFY_RUN may hold letters, digits, - and _ only"
+
+out=$root/target/verify-yumuzip
+ui=$out/ui
+binary=$root/target/release/yumuzip
+state=$out/$run/state
+# Each launch gets its own, so its shots always belong to its build.txt.
+evidence=$(cat "$state/evidence" 2>/dev/null || true)
+home=$state/home
+data=$home/Library/Application\ Support/Yumu
+
+pid() { cat "$state/pid" 2>/dev/null || true; }
+# The start time tells this run's process from a later one given the same ID.
+started() { ps -o lstart= -p "$1" 2>/dev/null || true; }
+running() {
+    local id; id=$(pid)
+    [[ -n $id && -n $(started "$id") && $(started "$id") == "$(cat "$state/started")" ]]
+}
+sources_changed() {
+    [[ -n $(cd "$root" && find src assets build.rs Cargo.toml Cargo.lock -newer "$binary" -type f) ]]
+}
+log() { printf '%s  %s\n' "$(date +%H:%M:%S)" "$*" >>"$evidence/actions.log"; }
+
+launch() {
+    [[ $(uname) == Darwin ]] || die "this harness drives macOS only"
+    ! running || die "run \"$run\" is already open (process $(pid)); use it, clean it up or set VERIFY_RUN"
+    [[ ! -e $state ]] || die "run \"$run\" left data behind; run cleanup first"
+    mkdir -p "$out"
+    if [[ ! -x $ui || $here/ui.swift -nt $ui ]]; then
+        swiftc -O "$here/ui.swift" -o "$ui"
+    fi
+    "$ui" session || die "allow Screen Recording and Accessibility for the app running this shell"
+    # This worktree's own target folder: a shared one can hold another branch's build.
+    (cd "$root" && CARGO_TARGET_DIR=$root/target cargo build --release --locked)
+
+    mkdir -p "$out/$run"
+    # Without -p, so only one of two launches at once can claim the run.
+    mkdir "$state" 2>/dev/null || die "run \"$run\" was just opened by another launch"
+    evidence=$out/$run/evidence/$(date +%Y%m%d-%H%M%S)
+    mkdir -p "$data" "$evidence"
+    echo "$evidence" >"$state/evidence"
+    # Playback tools are a 100 MB download, so clone the user's when they are
+    # there. Nothing else, least of all the sign-in, comes from their folder.
+    local tools=$HOME/Library/Application\ Support/Yumu/tools
+    if [[ -d $tools/yt-dlp && -d $tools/deno ]]; then
+        mkdir "$data/tools"
+        cp -cR "$tools/yt-dlp" "$tools/deno" "$data/tools/"
+        printf '{"deno":%s,"yt-dlp":%s}' "$(date +%s)" "$(date +%s)" >"$data/tools/last-checks.json"
+    fi
+
+    (cd "$home" && HOME=$home exec nohup "$binary" >"$evidence/app.log" 2>&1 </dev/null) &
+    echo $! >"$state/pid"
+    started $! >"$state/started"
+    {
+        echo "commit $(git -C "$root" rev-parse HEAD)"
+        echo "uncommitted source changes: $(git -C "$root" status --porcelain -- src assets build.rs Cargo.toml Cargo.lock | wc -l | tr -d ' ')"
+        echo "binary sha256 $(shasum -a 256 "$binary" | cut -d' ' -f1)"
+        sw_vers -productVersion | sed 's/^/macOS /'
+    } | tee "$evidence/build.txt"
+    log "launch"
+    # The Sign in button replaces "Checking sign-in…" once the app has started.
+    local tries=0
+    until "$ui" wait "$(pid)" "Sign in" 5 >/dev/null 2>&1; do
+        running || die "the app quit; see $evidence/app.log"
+        (( ++tries < 8 )) || die "no usable window after 40 s; see $evidence/app.log"
+        sleep 0.5
+    done
+    doctor
+}
+
+doctor() {
+    running || die "run \"$run\" has no app open; launch it"
+    local id; id=$(pid)
+    [[ $(ps -o comm= -p "$id") == "$binary" ]] || die "process $id is not this checkout's build"
+    ! sources_changed || die "the source is newer than the build; clean up and launch again"
+    grep -q "$(shasum -a 256 "$binary" | cut -d' ' -f1)" "$evidence/build.txt" \
+        || die "the binary was rebuilt after launch; clean up and launch again"
+    [[ ! -e $data/auth.json ]] || die "this run is signed in; it must not be"
+    "$ui" session || die "allow Screen Recording and Accessibility for the app running this shell"
+    "$ui" wait "$id" "YumuZip" 5 >/dev/null
+    echo "ok: run \"$run\", process $id, evidence in $evidence"
+}
+
+drive() {
+    running || die "run \"$run\" has no app open; launch it"
+    "$ui" "$1" "$(pid)" "${@:2}"
+    log "$*"
+}
+
+shot() {
+    [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || die "a shot's name may hold letters, digits, - and _ only"
+    [[ ! -e $evidence/$1.png ]] || die "this run already has a shot named $1"
+    drive shot "$evidence/$1.png"
+    "$ui" text "$(pid)" >"$evidence/$1.txt"
+    echo "$evidence/$1.png"
+}
+
+data_file() {
+    [[ $1 =~ ^(settings|history|session)\.json$ ]] || die "data takes settings.json, history.json or session.json"
+    [[ -f $data/$1 ]] || die "$1 is not in the data folder"
+    local copy; copy=$evidence/$(date +%H%M%S)-$1
+    cp "$data/$1" "$copy"
+    log "data $1"
+    cat "$copy"
+}
+
+cleanup() {
+    [[ -e $state ]] || die "run \"$run\" has nothing to clean up"
+    if running; then
+        local id; id=$(pid)
+        kill "$id"
+        for _ in $(seq 50); do running || break; sleep 0.1; done
+        ! running || die "process $id did not quit; its data folder is still at $state"
+    fi
+    rm -rf "$state"
+    echo "cleaned up run \"$run\"; evidence kept in $evidence"
+    ls "$evidence" 2>/dev/null || true
+}
+
+command=${1:-}
+[[ $# -eq 0 ]] || shift
+case $command:$# in
+    launch:0 | doctor:0 | cleanup:0) "$command" ;;
+    text:0) drive text ;;
+    click:1 | double-click:1 | key:1 | type:1) drive "$command" "$1" ;;
+    wait:1 | wait:2) drive wait "$1" "${2:-15}" ;;
+    shot:1) shot "$1" ;;
+    data:1) data_file "$1" ;;
+    *) usage ;;
+esac
