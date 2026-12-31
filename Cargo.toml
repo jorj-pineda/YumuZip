@@ -26,7 +26,7 @@ rodio = { version = "0.23", default-features = false, features = ["playback", "m
 symphonia = { version = "0.5.4", default-features = false, features = ["mkv"] }
 # Decodes Opus with the reference libopus (C, built from bundled source),
 # for tracks that have no AAC stream. 0.2 matches rodio's symphonia 0.5.
-symphonia-adapter-libopus = "0.2.9"
+symphonia-adapter-libopus = "0.3.0"
 # The app window (egui), the same stack and version as Spotifast so its UI
 # code can be adapted. glow draws with OpenGL; accesskit exposes controls to
 # screen readers; links opens sign-in URLs in the browser; wayland and x11 are
