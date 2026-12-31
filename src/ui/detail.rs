@@ -1235,6 +1235,83 @@ pub fn track_context_menu(
     actions: &mut Vec<Action>,
 ) -> bool {
     let mut play_now = false;
+    context_menu(response, |ui, opened| {
+        let play = (place != SongPlace::Playing).then(|| ui.button("Play now"));
+        let next = ui.button("Play next");
+        if opened.just_from_keys {
+            play.as_ref().unwrap_or(&next).request_focus();
+        }
+        if play.is_some_and(|play| super::clicked(&play)) {
+            play_now = true;
+            ui.close();
+        }
+        if super::clicked(&next) {
+            actions.push(match place {
+                SongPlace::UpNext(uid) => Action::PlayQueuedNext(uid),
+                _ => Action::PlayNext(make_track()),
+            });
+            ui.close();
+        }
+        if super::clicked(&ui.button("Add to queue")) {
+            actions.push(Action::AddToQueue(make_track()));
+            ui.close();
+        }
+        ui.separator();
+        if super::clicked(&ui.button("Start radio")) {
+            actions.push(match place {
+                SongPlace::Playing => Action::RadioFromCurrent,
+                _ => Action::StartRadio(make_track()),
+            });
+            ui.close();
+        }
+        if super::can_save_to_playlists(ui.ctx()) && super::clicked(&ui.button("Save to playlist…"))
+        {
+            actions.push(Action::OpenSaveToPlaylist {
+                track: make_track(),
+                return_focus: opened.from_keys.then_some(response.id),
+            });
+            ui.close();
+        }
+        let track = make_track();
+        // A song by several artists opens the first one with a page.
+        let artist = track
+            .artists
+            .iter()
+            .find_map(|a| Some((a.id.as_ref()?, &a.name)));
+        let album = track
+            .album
+            .as_ref()
+            .and_then(|a| Some((a.id.as_ref()?, &a.name)));
+        for (label, kind, page) in [
+            ("Go to artist", DetailKind::Artist, artist),
+            ("Go to album", DetailKind::Album, album),
+        ] {
+            if let Some((id, name)) = page
+                && super::clicked(&ui.button(label))
+            {
+                actions.push(Action::Open(Page::detail(kind, id.clone(), name.clone())));
+                ui.close();
+            }
+        }
+        if super::clicked(&ui.button("Copy link")) {
+            ui.ctx().copy_text(crate::player::song_url(&track.id));
+            ui.close();
+        }
+    });
+    play_now
+}
+
+/// How a [`context_menu`] was opened, for its items.
+pub struct MenuOpened {
+    /// From the keyboard or a screen reader, not by a right-click.
+    pub from_keys: bool,
+    /// That happened just now: the first item takes focus.
+    pub just_from_keys: bool,
+}
+
+/// Opens a menu with `items` on a right-click, Shift+F10 with focus on
+/// `response`, or a screen reader's "show menu".
+pub fn context_menu(response: &egui::Response, items: impl FnOnce(&mut egui::Ui, MenuOpened)) {
     // Screen readers open it with their "show menu" command, and keyboards
     // with Shift+F10 on a row that has focus. Opened that way it hangs under
     // the row, not at the pointer, and focus starts on its first item.
@@ -1272,70 +1349,12 @@ pub fn track_context_menu(
             .at_position(response.rect.left_bottom());
     }
     popup.show(|ui| {
-        let play = (place != SongPlace::Playing).then(|| ui.button("Play now"));
-        let next = ui.button("Play next");
-        if ui.data_mut(|data| data.remove_temp::<bool>(focus_first).is_some()) {
-            play.as_ref().unwrap_or(&next).request_focus();
-        }
-        if play.is_some_and(|play| super::clicked(&play)) {
-            play_now = true;
-            ui.close();
-        }
-        if super::clicked(&next) {
-            actions.push(match place {
-                SongPlace::UpNext(uid) => Action::PlayQueuedNext(uid),
-                _ => Action::PlayNext(make_track()),
-            });
-            ui.close();
-        }
-        if super::clicked(&ui.button("Add to queue")) {
-            actions.push(Action::AddToQueue(make_track()));
-            ui.close();
-        }
-        ui.separator();
-        if super::clicked(&ui.button("Start radio")) {
-            actions.push(match place {
-                SongPlace::Playing => Action::RadioFromCurrent,
-                _ => Action::StartRadio(make_track()),
-            });
-            ui.close();
-        }
-        if super::can_save_to_playlists(ui.ctx()) && super::clicked(&ui.button("Save to playlist…"))
-        {
-            let keyed = ctx.data(|data| data.get_temp::<bool>(from_keys).is_some());
-            actions.push(Action::OpenSaveToPlaylist {
-                track: make_track(),
-                return_focus: keyed.then_some(response.id),
-            });
-            ui.close();
-        }
-        let track = make_track();
-        // A song by several artists opens the first one with a page.
-        let artist = track
-            .artists
-            .iter()
-            .find_map(|a| Some((a.id.as_ref()?, &a.name)));
-        let album = track
-            .album
-            .as_ref()
-            .and_then(|a| Some((a.id.as_ref()?, &a.name)));
-        for (label, kind, page) in [
-            ("Go to artist", DetailKind::Artist, artist),
-            ("Go to album", DetailKind::Album, album),
-        ] {
-            if let Some((id, name)) = page
-                && super::clicked(&ui.button(label))
-            {
-                actions.push(Action::Open(Page::detail(kind, id.clone(), name.clone())));
-                ui.close();
-            }
-        }
-        if super::clicked(&ui.button("Copy link")) {
-            ui.ctx().copy_text(crate::player::song_url(&track.id));
-            ui.close();
-        }
+        let opened = MenuOpened {
+            from_keys: ctx.data(|data| data.get_temp::<bool>(from_keys).is_some()),
+            just_from_keys: ui.data_mut(|data| data.remove_temp::<bool>(focus_first).is_some()),
+        };
+        items(ui, opened);
     });
-    play_now
 }
 
 /// Paints a translucent dark scrim and centered Play triangle over a song
