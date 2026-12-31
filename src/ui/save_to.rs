@@ -334,15 +334,7 @@ fn draw_choice(
             widgets.inactive.bg_fill = palette.surface_active;
             widgets.inactive.bg_stroke = egui::Stroke::new(1.0, palette.secondary);
             widgets.hovered.bg_stroke = egui::Stroke::new(1.0, palette.text);
-            // Square, since more than one can be checked.
-            for state in [
-                &mut widgets.inactive,
-                &mut widgets.hovered,
-                &mut widgets.active,
-            ] {
-                state.corner_radius = egui::CornerRadius::same(3);
-            }
-            ui.checkbox(&mut checked, &choice.title)
+            super::checkbox(ui, &mut checked, &choice.title)
         })
         .inner;
     if response.changed() {

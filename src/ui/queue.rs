@@ -125,8 +125,7 @@ fn contents(
     // Wraps, so a narrow panel puts the buttons on a second line.
     ui.horizontal_wrapped(|ui| {
         let mut on = autoplay;
-        let toggle = ui
-            .checkbox(&mut on, "Autoplay")
+        let toggle = super::checkbox(ui, &mut on, "Autoplay")
             .on_hover_text("When the queue ends, keep playing songs like the last one");
         if super::clicked(&toggle) {
             actions.push(Action::ToggleAutoplay);

@@ -45,6 +45,23 @@ fn can_save_to_playlists(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(can_save_id())).unwrap_or(false)
 }
 
+/// A checkbox with square corners. The theme's rounding suits buttons, but
+/// makes a box this small look like a radio button.
+pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, label: &str) -> egui::Response {
+    let themed = ui.visuals().widgets.clone();
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.corner_radius = egui::CornerRadius::ZERO;
+    }
+    let response = ui.checkbox(checked, label);
+    ui.visuals_mut().widgets = themed;
+    response
+}
+
 pub fn clicked(response: &egui::Response) -> bool {
     if !response.clicked() {
         return false;
