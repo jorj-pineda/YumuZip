@@ -125,9 +125,10 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                     COLOR_FROM_ART_WIDTH,
                     |ui| {
                         let mut on = view.color_from_art;
-                        let toggle = scroll_if_focused(ui.checkbox(&mut on, "")).on_hover_text(
-                            "Color pages and the player bar from the playing song's cover",
-                        );
+                        let toggle = scroll_if_focused(super::checkbox(ui, &mut on, ""))
+                            .on_hover_text(
+                                "Color pages and the player bar from the playing song's cover",
+                            );
                         toggle.widget_info(|| {
                             egui::WidgetInfo::selected(
                                 egui::WidgetType::Checkbox,
@@ -187,7 +188,7 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
             section_card(ui, palette, "Playback", |ui| {
                 let mut shuffle = view.shuffle;
                 let shuffle_cb = scroll_if_focused(
-                    ui.checkbox(&mut shuffle, "Shuffle")
+                    super::checkbox(ui, &mut shuffle, "Shuffle")
                         .on_hover_text("Play new queues and up-next tracks in shuffled order"),
                 );
                 if super::clicked(&shuffle_cb) {
@@ -196,7 +197,7 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                 ui.add_space(4.0);
                 let mut autoplay = view.autoplay;
                 let autoplay_cb = scroll_if_focused(
-                    ui.checkbox(&mut autoplay, "Autoplay")
+                    super::checkbox(ui, &mut autoplay, "Autoplay")
                         .on_hover_text("Keep playing similar songs when the queue ends"),
                 );
                 if super::clicked(&autoplay_cb) {
@@ -205,7 +206,7 @@ pub fn show(ui: &mut egui::Ui, view: SettingsView<'_>, actions: &mut Vec<Action>
                 ui.add_space(4.0);
                 let mut normalize = view.normalize_volume;
                 let normalize_cb = scroll_if_focused(
-                    ui.checkbox(&mut normalize, "Normalize volume")
+                    super::checkbox(ui, &mut normalize, "Normalize volume")
                         .on_hover_text("Turn loud songs down to the same level as the rest"),
                 );
                 if super::clicked(&normalize_cb) {
@@ -735,7 +736,7 @@ fn equalizer(ui: &mut egui::Ui, palette: &Palette, eq: EqSettings, actions: &mut
         PRESET_MENU_WIDTH + 40.0,
         |ui| {
             let mut on = eq.enabled;
-            let toggle = scroll_if_focused(ui.checkbox(&mut on, ""))
+            let toggle = scroll_if_focused(super::checkbox(ui, &mut on, ""))
                 .on_hover_text("Turn the equalizer on or off");
             toggle.widget_info(|| {
                 egui::WidgetInfo::selected(

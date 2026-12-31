@@ -5673,6 +5673,59 @@ mod tests {
     }
 
     #[test]
+    fn checkboxes_have_square_corners() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::new(Backend::offline("offline"));
+        theme::apply(&ctx, &app.palette);
+        app.apply(Action::Open(Page::Settings));
+        app.apply(Action::ToggleQueue);
+        let mut draw = || {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 3000.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            output
+        };
+        draw();
+        let output = draw();
+        let tree = output.platform_output.accesskit_update.unwrap();
+        let checkboxes: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::CheckBox)
+            .map(|(_, node)| (node.label(), node.bounds().unwrap()))
+            .collect();
+        // Five on Settings and the queue's Autoplay.
+        assert_eq!(checkboxes.len(), 6, "{checkboxes:?}");
+        for (label, bounds) in checkboxes {
+            let bounds = egui::Rect::from_min_max(
+                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+            );
+            let side = ctx.global_style().spacing.icon_width;
+            let corners = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Rect(shape)
+                        if bounds.expand(1.0).contains_rect(shape.rect)
+                            && (shape.rect.width() - side).abs() < 0.5 =>
+                    {
+                        Some(shape.corner_radius)
+                    }
+                    _ => None,
+                });
+            assert_eq!(corners, Some(egui::CornerRadius::ZERO), "{label:?}");
+        }
+    }
+
+    #[test]
     fn zoom_from_settings_or_keyboard_stays_in_range_and_is_saved() {
         let ctx = egui::Context::default();
         let frame_with = |app: &mut App, events: Vec<egui::Event>| {
