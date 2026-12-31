@@ -192,6 +192,7 @@ fn contents(
         .id_salt("queue_scroll")
         .auto_shrink(false)
         .show(ui, |ui| {
+            super::scrolled::moves_as_one(ui);
             ui.label(RichText::new("Now playing").strong().size(15.0));
             ui.add_space(4.0);
             let current_item = &playback.queue[cur];

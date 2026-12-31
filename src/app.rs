@@ -5149,10 +5149,12 @@ mod tests {
             output
         };
         let drawn = draw(&mut search, vec![], &mut actions);
-        let tree = drawn
-            .platform_output
-            .accesskit_update
-            .expect("accesskit is on");
+        let tree = ui::scrolled::in_window(
+            drawn
+                .platform_output
+                .accesskit_update
+                .expect("accesskit is on"),
+        );
         let bounds = tree
             .nodes
             .iter()
@@ -5386,6 +5388,7 @@ mod tests {
             let focused_bounds = settled
                 .platform_output
                 .accesskit_update
+                .map(ui::scrolled::in_window)
                 .as_ref()
                 .and_then(|u| {
                     let focus = u.focus;
@@ -5494,8 +5497,16 @@ mod tests {
             output
         };
 
+        // A song off screen both before and after, as AccessKit is told of it.
+        let song = |output: &egui::FullOutput| {
+            let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+            let mut nodes = tree.nodes.iter();
+            let song = nodes.find(|(_, node)| node.label() == Some("Track 50"));
+            song.expect("Track 50 is in the tree").clone()
+        };
+
         draw(vec![]);
-        draw(vec![]);
+        let song_before = song(&draw(vec![]));
         // Tab goes from the header's Play button to the find box, then past
         // all 100 tracks straight to "Load more songs".
         draw(tab.clone());
@@ -5505,10 +5516,14 @@ mod tests {
         draw(tab);
         draw(vec![]);
         let settled = draw(vec![]);
-        let tree = settled
-            .platform_output
-            .accesskit_update
-            .expect("accesskit is on");
+        // Else assistive tools would be told of every song on each frame.
+        assert_eq!(song(&settled), song_before, "scrolling leaves it alone");
+        let tree = ui::scrolled::in_window(
+            settled
+                .platform_output
+                .accesskit_update
+                .expect("accesskit is on"),
+        );
         let focused = tree
             .nodes
             .iter()
@@ -8126,7 +8141,8 @@ mod tests {
             output
                 .platform_output
                 .accesskit_update
-                .as_ref()
+                .clone()
+                .map(ui::scrolled::in_window)
                 .expect("accesskit is on")
                 .nodes
                 .iter()
@@ -8146,6 +8162,7 @@ mod tests {
         let home_album_y0 = home_initial
             .platform_output
             .accesskit_update
+            .map(ui::scrolled::in_window)
             .as_ref()
             .expect("accesskit is on")
             .nodes
@@ -8175,6 +8192,7 @@ mod tests {
         let home_album_y1 = home_scrolled
             .platform_output
             .accesskit_update
+            .map(ui::scrolled::in_window)
             .as_ref()
             .expect("accesskit is on")
             .nodes
@@ -8481,6 +8499,7 @@ mod tests {
         let albums_tab = search_frame
             .platform_output
             .accesskit_update
+            .map(ui::scrolled::in_window)
             .as_ref()
             .expect("accesskit is on")
             .nodes
@@ -8592,6 +8611,7 @@ mod tests {
             let (node_id, bounds) = frame
                 .platform_output
                 .accesskit_update
+                .map(ui::scrolled::in_window)
                 .as_ref()
                 .expect("accesskit is on")
                 .nodes
@@ -9776,7 +9796,8 @@ mod tests {
                 let mut items: Vec<_> = out
                     .platform_output
                     .accesskit_update
-                    .as_ref()
+                    .clone()
+                    .map(ui::scrolled::in_window)
                     .unwrap()
                     .nodes
                     .iter()
@@ -9888,6 +9909,7 @@ mod tests {
         let clear_bounds = pre_clear
             .platform_output
             .accesskit_update
+            .map(ui::scrolled::in_window)
             .as_ref()
             .unwrap()
             .nodes
@@ -10920,7 +10942,10 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
             output.textures_delta.clear();
             app.apply_actions();
-            output.platform_output.accesskit_update
+            output
+                .platform_output
+                .accesskit_update
+                .map(ui::scrolled::in_window)
         };
         let titles = |app: &App| -> Vec<String> {
             app.playback
@@ -11362,7 +11387,10 @@ mod tests {
                 |ui| app.draw_frame(ui),
             );
             output.textures_delta.clear();
-            output.platform_output.accesskit_update
+            output
+                .platform_output
+                .accesskit_update
+                .map(ui::scrolled::in_window)
         };
         draw(&mut app, vec![]);
         let tree = draw(&mut app, vec![]).unwrap();
@@ -11606,7 +11634,8 @@ mod tests {
         };
         // On the page: the sidebar lists the user's playlists too.
         let node = |output: &egui::PlatformOutput, label: &str| {
-            let tree = output.accesskit_update.as_ref().expect("accesskit is on");
+            let tree = output.accesskit_update.clone().expect("accesskit is on");
+            let tree = ui::scrolled::in_window(tree);
             let mut nodes = tree.nodes.iter();
             nodes.find_map(|(id, node)| {
                 let bounds = node.bounds().filter(|bounds| bounds.x0 > 220.0)?;
@@ -11750,7 +11779,7 @@ mod tests {
             };
             let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
             output.textures_delta.clear();
-            let tree = output.platform_output.accesskit_update.unwrap();
+            let tree = ui::scrolled::in_window(output.platform_output.accesskit_update.unwrap());
             let mut nodes = tree.nodes.iter();
             let on_page = |node: &egui::accesskit::Node| {
                 node.label() == Some(title) && node.bounds().is_some_and(|b| b.x0 > 220.0)
@@ -11884,7 +11913,7 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
             output.textures_delta.clear();
             app.apply_actions();
-            output.platform_output.accesskit_update.expect("accesskit")
+            ui::scrolled::in_window(output.platform_output.accesskit_update.expect("accesskit"))
         };
         let find = |tree: &egui::accesskit::TreeUpdate, label: &str| {
             tree.nodes
@@ -12014,7 +12043,10 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
             output.textures_delta.clear();
             app.apply_actions();
-            output.platform_output.accesskit_update
+            output
+                .platform_output
+                .accesskit_update
+                .map(ui::scrolled::in_window)
         };
         while app.backend.poll().is_some() {}
         draw(&mut app, vec![]);
@@ -12932,6 +12964,7 @@ mod tests {
         let bounds = shown
             .platform_output
             .accesskit_update
+            .map(ui::scrolled::in_window)
             .as_ref()
             .unwrap()
             .nodes

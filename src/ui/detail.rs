@@ -169,29 +169,32 @@ pub fn show(
             egui::ScrollArea::vertical()
                 .id_salt((target.kind, target.id))
                 .auto_shrink(false)
-                .show(ui, |ui| match detail {
-                    Detail::Album(album) => {
-                        show_album(ui, album, target.playing_id, artwork, palette, actions)
-                    }
-                    Detail::Playlist(playlist) => show_playlist(
-                        ui,
-                        playlist,
-                        target.id,
-                        // A mix has no title of its own: the page names it.
-                        if playlist.title.is_empty() {
-                            target.fallback_title
-                        } else {
-                            &playlist.title
-                        },
-                        target.playing_id,
-                        target.from_library,
-                        view,
-                        artwork,
-                        palette,
-                        actions,
-                    ),
-                    Detail::Artist(artist) => {
-                        show_artist(ui, artist, target.playing_id, artwork, palette, actions)
+                .show(ui, |ui| {
+                    super::scrolled::moves_as_one(ui);
+                    match detail {
+                        Detail::Album(album) => {
+                            show_album(ui, album, target.playing_id, artwork, palette, actions)
+                        }
+                        Detail::Playlist(playlist) => show_playlist(
+                            ui,
+                            playlist,
+                            target.id,
+                            // A mix has no title of its own: the page names it.
+                            if playlist.title.is_empty() {
+                                target.fallback_title
+                            } else {
+                                &playlist.title
+                            },
+                            target.playing_id,
+                            target.from_library,
+                            view,
+                            artwork,
+                            palette,
+                            actions,
+                        ),
+                        Detail::Artist(artist) => {
+                            show_artist(ui, artist, target.playing_id, artwork, palette, actions)
+                        }
                     }
                 });
         }
@@ -251,6 +254,7 @@ pub fn show_history(
         .id_salt("history")
         .auto_shrink(false)
         .show(ui, |ui| {
+            super::scrolled::moves_as_one(ui);
             for (i, (row, track)) in rows.iter().zip(tracks).enumerate() {
                 if draw_track_row(
                     ui,

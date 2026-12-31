@@ -17,6 +17,7 @@ pub mod mini;
 pub mod player_bar;
 pub mod queue;
 pub mod save_to;
+pub mod scrolled;
 pub mod search;
 pub mod settings;
 pub mod sidebar;
