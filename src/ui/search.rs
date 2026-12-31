@@ -409,6 +409,7 @@ pub fn show(
                 .id_salt("search_scroll")
                 .auto_shrink(false)
                 .show(ui, |ui| {
+                    super::scrolled::moves_as_one(ui);
                     for (index, row) in rows.iter().enumerate() {
                         if let Some(kind) = detail_kind {
                             let page = || Page::detail(kind, row.id.clone(), row.title.clone());
