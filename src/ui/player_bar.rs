@@ -7,6 +7,7 @@
 // (artwork + track/credits on the left, transport + seek bar centered, mute +
 // volume slider on the right).
 
+use std::collections::VecDeque;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use eframe::egui::{self, Align, CornerRadius, CursorIcon, Label, Layout, RichTex
 use super::artwork::{self, ArtStyle, ArtworkCache};
 use super::detail::{SongPlace, draw_track_credits, track_context_menu};
 use super::icons::{ICON_BUTTON_PAD, Icon, circle_button, icon_button, icon_button_with_id};
-use super::{Action, Page};
+use super::{Action, Page, QueuePlace};
 use crate::backend::{self, PlayTrack};
 use crate::settings::RepeatMode;
 use crate::theme::Palette;
@@ -53,6 +54,18 @@ pub enum Radio {
     Failed(String),
 }
 
+/// An album or playlist picked from a card's menu, on its way to the queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Collection {
+    pub request: u64,
+    pub title: String,
+    pub place: QueuePlace,
+    /// The playlist's id, for [`PlaybackState::from`].
+    pub from: Option<String>,
+    /// Its songs, or why there are none, while one picked earlier loads.
+    pub songs: Option<Result<Vec<PlayTrack>, String>>,
+}
+
 /// When the sleep timer stops playback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SleepTimer {
@@ -87,6 +100,12 @@ pub struct PlaybackState {
     pub setup_failed: bool,
     /// A radio being filled in after the song it started from.
     pub radio: Radio,
+    /// Albums and playlists whose songs are being fetched, in the order they
+    /// were picked, which is the order they reach the queue in.
+    pub collections: VecDeque<Collection>,
+    /// Why the last one that failed did, until a song starts or another is
+    /// picked. Apart from `error`, which says how the playing song is doing.
+    pub collection_error: Option<String>,
     /// The playlist the queue was started from, if any.
     pub from: Option<String>,
     /// The last queue entry that came from `from`. Songs queued or radio
@@ -128,6 +147,8 @@ impl Default for PlaybackState {
             setup_notice: None,
             setup_failed: false,
             radio: Radio::None,
+            collections: VecDeque::new(),
+            collection_error: None,
             from: None,
             from_last_uid: 0,
             shuffle: false,
@@ -288,6 +309,27 @@ impl PlaybackState {
         }
     }
 
+    /// Says which album or playlist is on its way to the queue.
+    pub fn collection_notice(&self) -> Option<String> {
+        let collection = self.collections.back()?;
+        let title = &collection.title;
+        Some(match collection.place {
+            QueuePlace::Now => format!("Loading {title}…"),
+            QueuePlace::Next | QueuePlace::Last => format!("Adding {title} to the queue…"),
+        })
+    }
+
+    /// What the player bar says about picked albums and playlists: why one
+    /// failed (then `true`), or which is on its way. Nothing while playback
+    /// itself needs a "Try again", which this would hide.
+    fn collection_status(&self) -> Option<(String, bool)> {
+        if self.setup_failed {
+            return None;
+        }
+        let failed = self.collection_error.clone().map(|why| (why, true));
+        failed.or_else(|| Some((self.collection_notice()?, false)))
+    }
+
     /// The playlist the song playing or paused now came from.
     pub fn playing_from(&self) -> Option<&str> {
         if self.status == PlayStatus::Stopped {
@@ -408,6 +450,11 @@ pub fn show(
             palette,
             actions,
         );
+    } else if let Some((status, failed)) = playback.collection_status() {
+        let color = collection_color(&left_ui, failed, palette);
+        left_ui
+            .add(Label::new(RichText::new(&status).color(color)).truncate())
+            .on_hover_text(&status);
     } else if let Some(err) = &playback.error {
         left_ui.with_layout(Layout::top_down(Align::Min), |ui| {
             // One line, so the button below always fits in the bar.
@@ -558,6 +605,14 @@ fn shuffle_slice<T>(slice: &mut [T]) {
     }
 }
 
+fn collection_color(ui: &egui::Ui, failed: bool, palette: &Palette) -> egui::Color32 {
+    if failed {
+        ui.visuals().error_fg_color
+    } else {
+        palette.secondary
+    }
+}
+
 fn draw_track_info(
     ui: &mut egui::Ui,
     track: &PlayTrack,
@@ -604,7 +659,11 @@ fn draw_track_info(
         ui.set_max_width(text_width);
         ui.spacing_mut().item_spacing.y = 2.0;
         let title = ui.add(Label::new(RichText::new(&track.title).strong()).truncate());
-        if let Some(err) = &playback.error {
+        if let Some((status, failed)) = playback.collection_status() {
+            let color = collection_color(ui, failed, palette);
+            ui.add(Label::new(RichText::new(&status).color(color)).truncate())
+                .on_hover_text(&status);
+        } else if let Some(err) = &playback.error {
             ui.horizontal(|ui| {
                 if playback.setup_failed && super::clicked(&ui.small_button("Try again")) {
                     actions.push(Action::RetrySetup);

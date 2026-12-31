@@ -9,6 +9,7 @@
 use eframe::egui::{self, CornerRadius, RichText, Sense, Stroke, vec2};
 
 use super::artwork::{self, ArtStyle, ArtworkCache};
+use super::detail::collection_context_menu;
 use super::{Action, Page};
 use crate::backend::{DetailKind, ForYou, HomeFeed, Row};
 use crate::theme::Palette;
@@ -192,8 +193,12 @@ fn draw_section(
                     if card.gained_focus() {
                         focused = Some(card.rect);
                     }
+                    let page = page_for(row, kind, from_library);
+                    if !matches!(page.detail_key(), Some((DetailKind::Artist, _))) {
+                        collection_context_menu(&card, row, &page, actions);
+                    }
                     if super::clicked(&card) {
-                        actions.push(Action::Open(page_for(row, kind, from_library)));
+                        actions.push(Action::Open(page));
                     }
                 }
             });

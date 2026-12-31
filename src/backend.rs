@@ -468,6 +468,11 @@ pub enum Event {
         id: String,
         result: Result<Detail, String>,
     },
+    /// The songs of an album or playlist picked from a card's menu loaded.
+    CollectionLoaded {
+        request: u64,
+        result: Result<Detail, String>,
+    },
     /// Another page of tracks for an open playlist finished loading.
     PlaylistMoreLoaded {
         request: u64,
@@ -1490,15 +1495,42 @@ impl Backend {
         id: String,
         library_only: bool,
     ) {
-        let events = self.events.clone();
-        let window = self.window.clone();
-        let answer = move |id, result| {
-            let _ = events.send(Event::DetailLoaded {
+        self.fetch_detail_as(auth_attempt, kind, id, library_only, move |id, result| {
+            Event::DetailLoaded {
                 request,
                 kind,
                 id,
                 result,
-            });
+            }
+        });
+    }
+
+    /// Like [`Self::load_detail`], for a card's menu instead of a page.
+    pub fn load_collection(
+        &self,
+        request: u64,
+        auth_attempt: Option<u64>,
+        kind: DetailKind,
+        id: String,
+        library_only: bool,
+    ) {
+        self.fetch_detail_as(auth_attempt, kind, id, library_only, move |_, result| {
+            Event::CollectionLoaded { request, result }
+        });
+    }
+
+    fn fetch_detail_as(
+        &self,
+        auth_attempt: Option<u64>,
+        kind: DetailKind,
+        id: String,
+        library_only: bool,
+        event: impl FnOnce(String, Result<Detail, String>) -> Event + Send + 'static,
+    ) {
+        let events = self.events.clone();
+        let window = self.window.clone();
+        let answer = move |id, result| {
+            let _ = events.send(event(id, result));
             window.request_repaint();
         };
         if let Some(Err(why)) = self.client.get() {
@@ -5083,7 +5115,7 @@ fn album(a: AlbumItem) -> Row {
         length: None,
         duration_secs: None,
         artwork,
-        artists: Vec::new(),
+        artists: artist_refs(a.artists, a.artist_id),
         album: None,
         id: a.id,
         title: shown(a.name),
@@ -6046,6 +6078,15 @@ mod tests {
             })
         );
         assert_eq!(album_ref(Some(mk_album("MPRE1", ""))), None);
+
+        // An album's card links to its artist too.
+        let item = serde_json::from_value(serde_json::json!({
+            "id": "MPRE1", "name": "In Rainbows", "cover": [], "artist_id": "UC1",
+            "artists": [{ "id": "UC1", "name": "Radiohead" }],
+            "album_type": "album", "year": 2007, "by_va": false,
+        }));
+        let artists = album(item.unwrap()).artists;
+        assert_eq!(artists[0].id.as_deref(), Some("UC1"));
     }
 
     #[test]
