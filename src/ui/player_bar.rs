@@ -122,9 +122,9 @@ pub struct PlaybackState {
     pub collection_error: Option<String>,
     /// The playlist the queue was started from, if any.
     pub from: Option<String>,
-    /// The last queue entry that came from `from`. Songs queued or radio
-    /// songs added later have higher uids, so they are not the playlist's.
-    pub from_last_uid: u64,
+    /// The queue entries that came from `from`, by uid. Songs queued or radio
+    /// songs added later are not the playlist's.
+    pub from_uids: std::collections::HashSet<u64>,
     /// Whether new queues and up-next tracks play in shuffled order.
     pub shuffle: bool,
     /// Original queue `uid` order saved when shuffle is turned on, so turning
@@ -164,7 +164,7 @@ impl Default for PlaybackState {
             collections: VecDeque::new(),
             collection_error: None,
             from: None,
-            from_last_uid: 0,
+            from_uids: std::collections::HashSet::new(),
             shuffle: false,
             unshuffled_order: None,
             play_next_uids: std::collections::HashSet::new(),
@@ -241,7 +241,7 @@ impl PlaybackState {
             let item = self.alloc_item(track);
             self.queue.push(item);
         }
-        self.from_last_uid = self.next_uid - 1;
+        self.from_uids = self.queue.iter().map(|item| item.uid).collect();
     }
 
     /// Saves the unshuffled order of the freshly replaced queue, puts the
@@ -353,7 +353,7 @@ impl PlaybackState {
             return None;
         }
         let current = self.index.and_then(|i| self.queue.get(i))?;
-        if current.uid > self.from_last_uid {
+        if !self.from_uids.contains(&current.uid) {
             return None;
         }
         self.from.as_deref()
