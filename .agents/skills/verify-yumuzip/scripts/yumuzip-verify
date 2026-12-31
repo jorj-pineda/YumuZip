@@ -61,6 +61,9 @@ launch() {
     # This worktree's own target folder: a shared one can hold another branch's build.
     (cd "$root" && CARGO_TARGET_DIR=$root/target cargo build --release --locked)
 
+    mkdir -p "$out/$run"
+    # Without -p, so only one of two launches at once can claim the run.
+    mkdir "$state" 2>/dev/null || die "run \"$run\" was just opened by another launch"
     evidence=$out/$run/evidence/$(date +%Y%m%d-%H%M%S)
     mkdir -p "$data" "$evidence"
     echo "$evidence" >"$state/evidence"
@@ -114,6 +117,7 @@ drive() {
 
 shot() {
     [[ $1 =~ ^[A-Za-z0-9_-]+$ ]] || die "a shot's name may hold letters, digits, - and _ only"
+    [[ ! -e $evidence/$1.png ]] || die "this run already has a shot named $1"
     drive shot "$evidence/$1.png"
     "$ui" text "$(pid)" >"$evidence/$1.txt"
     echo "$evidence/$1.png"
