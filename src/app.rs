@@ -680,8 +680,10 @@ impl App {
             self.autoplay_waits = Some(seed);
         }
         if place == QueuePlace::Now {
-            // It replaces the queue, and all still on its way there.
-            self.playback.collections.clear();
+            // It replaces the queue, and all still on its way there. Until it
+            // does, one that is partly there still gets the rest.
+            let collections = &mut self.playback.collections;
+            collections.retain(|collection| !collection.queued.is_empty());
         }
         self.playback.collection_error = None;
         self.collection_request += 1;
@@ -825,7 +827,8 @@ impl App {
                     QueuePlace::Now if collection.queued.is_empty() => {
                         // Starting a queue drops what is on its way to the
                         // old one; these were picked for this one.
-                        let later = std::mem::take(&mut self.playback.collections);
+                        let later = self.playback.collections.split_off(at);
+                        at = 0;
                         self.apply(Action::PlayQueue {
                             tracks: songs,
                             start_index: 0,
@@ -11279,6 +11282,17 @@ mod tests {
         });
         app.handle(page_answer(long, &["q"], ""));
         assert_eq!(queue_ids(&app), "z");
+
+        // Unless that cannot load, so the playlist plays on.
+        for loads in [true, false] {
+            let long = play(&mut app);
+            app.handle(playlist_answer(long, &["p"], "2"));
+            let album = pick(&mut app, QueuePlace::Now);
+            app.handle(page_answer(long, &["q"], "3"));
+            app.handle(album_answer(album, if loads { &["x"] } else { &[] }));
+            app.handle(page_answer(long, &["r"], ""));
+            assert_eq!(queue_ids(&app), if loads { "x" } else { "pqr" });
+        }
 
         // Play next still takes only the first songs.
         let long = pick(&mut app, QueuePlace::Next);
