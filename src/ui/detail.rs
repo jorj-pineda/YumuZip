@@ -1301,7 +1301,8 @@ pub fn track_context_menu(
     play_now
 }
 
-/// A row of a list of albums, artists or playlists, which opens `page`.
+/// A row of a list of albums, artists or playlists, which opens `page`. An
+/// album or playlist has a menu.
 pub fn draw_collection_row(
     ui: &mut egui::Ui,
     row: &Row,
@@ -1311,7 +1312,14 @@ pub fn draw_collection_row(
     palette: &Palette,
     actions: &mut Vec<Action>,
 ) {
-    let response = draw_nav_row(ui, row, row_art_style(kind), artwork, palette, actions);
+    // Told apart by what they list, not only by place: a menu left open while
+    // the list changes must not act on what took the row's place.
+    let row_ui =
+        |ui: &mut egui::Ui| draw_nav_row(ui, row, row_art_style(kind), artwork, palette, actions);
+    let response = ui.push_id(&row.id, row_ui).inner;
+    if kind != DetailKind::Artist {
+        collection_context_menu(&response, row, &page, actions);
+    }
     if super::clicked(&response) {
         actions.push(Action::Open(page()));
     }

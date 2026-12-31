@@ -11031,6 +11031,94 @@ mod tests {
     }
 
     #[test]
+    fn album_and_playlist_rows_have_the_menu_of_their_cards() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app_with_queue(&["a"]);
+        theme::apply(&ctx, &app.palette);
+        let row = |id: &str, title: &str| Row {
+            id: id.into(),
+            ..song(title)
+        };
+        let picks = |app: &mut App, title: &str| {
+            choose(&ctx, app, title, "Add to queue").expect("the row's menu has it");
+            let picked = app.playback.collections.back().expect("it is loading");
+            assert_eq!(picked.title, title);
+        };
+
+        app.page = Page::Search;
+        app.search.query = "a".into();
+        for (kind, id, title) in [
+            (Kind::Albums, "MPRE1", "Kid A"),
+            (Kind::Playlists, "PL1", "Top 100"),
+            (Kind::Artists, "UC2", "Björk"),
+        ] {
+            let rows = Results::Loaded(vec![row(id, title)]);
+            app.search.results.insert(kind, rows);
+        }
+        app.search.kind = Kind::Albums;
+        picks(&mut app, "Kid A");
+        app.search.kind = Kind::Playlists;
+        picks(&mut app, "Top 100");
+        app.search.kind = Kind::Artists;
+        assert!(choose(&ctx, &mut app, "Björk", "Add to queue").is_none());
+        assert_eq!(app.page, Page::Search, "nothing opened");
+
+        app.page = Page::Library;
+        let section = |rows| {
+            Ok(crate::backend::LibrarySection {
+                rows,
+                ..Default::default()
+            })
+        };
+        app.library.state = LibraryLoad::Loaded(Box::new(crate::backend::LibraryData {
+            playlists: section(vec![row("VLLM", "Liked Music"), row("VLPL2", "Late Night")]),
+            albums: section(vec![row("MPRE2", "Amnesiac")]),
+            artists: section(vec![row("UC3", "Portishead")]),
+        }));
+        app.library.tab = LibraryTab::Playlists;
+        picks(&mut app, "Liked Music");
+        picks(&mut app, "Late Night");
+        // A link to Liked Music would open someone else's own.
+        assert!(choose(&ctx, &mut app, "Liked Music", "Copy link").is_none());
+        choose(&ctx, &mut app, "Late Night", "Copy link").expect("it can be shared");
+        app.library.tab = LibraryTab::Albums;
+        picks(&mut app, "Amnesiac");
+        app.library.tab = LibraryTab::Artists;
+        assert!(choose(&ctx, &mut app, "Portishead", "Add to queue").is_none());
+        assert_eq!(app.page, Page::Library, "nothing opened");
+
+        // Rows in the same place on two tabs are told apart, so a menu left
+        // open while the tab changes does not act on the other one's row.
+        let row_id = |app: &mut App, title: &str| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 1000.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let mut nodes = tree.nodes.iter();
+            let on_page = |node: &egui::accesskit::Node| {
+                node.label() == Some(title) && node.bounds().is_some_and(|b| b.x0 > 220.0)
+            };
+            nodes.find(|(_, node)| on_page(node)).unwrap().0
+        };
+        app.library.tab = LibraryTab::Playlists;
+        let playlist = row_id(&mut app, "Liked Music");
+        app.library.tab = LibraryTab::Albums;
+        assert_ne!(playlist, row_id(&mut app, "Amnesiac"));
+        app.page = Page::Search;
+        app.search.kind = Kind::Albums;
+        let album = row_id(&mut app, "Kid A");
+        app.search.kind = Kind::Playlists;
+        assert_ne!(album, row_id(&mut app, "Top 100"));
+    }
+
+    #[test]
     fn queued_songs_and_the_playing_one_have_the_song_menu() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
