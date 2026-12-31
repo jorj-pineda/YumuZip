@@ -516,6 +516,34 @@ impl App {
         self.player.set_next(self.playback.generation, next_id);
     }
 
+    /// Queues `tracks` in order, right after the playing song (`next`) or at
+    /// the end. They play at once when nothing else is left to.
+    fn queue_tracks(&mut self, tracks: Vec<crate::backend::PlayTrack>, next: bool) {
+        let items: Vec<_> = tracks
+            .into_iter()
+            .map(|track| self.playback.alloc_item(track))
+            .collect();
+        let len = self.playback.queue.len();
+        let Some(cur) = self.playback.index.filter(|&cur| cur < len) else {
+            self.playback.queue = items;
+            self.start_queue_index(0);
+            return;
+        };
+        let at = if next { cur + 1 } else { len };
+        if next {
+            let uids = items.iter().map(|item| item.uid);
+            self.playback.play_next_uids.extend(uids);
+        }
+        self.playback.queue.splice(at..at, items);
+        if self.playback.status == PlayStatus::Stopped && at == cur + 1 {
+            // The queue had finished: play what was added instead of
+            // stranding it.
+            self.start_queue_index(at);
+        } else {
+            self.sync_player_next();
+        }
+    }
+
     fn start_queue_index(&mut self, index: usize) {
         self.start_queue_at(index, false, Duration::ZERO);
     }
@@ -1658,46 +1686,13 @@ impl App {
                 }
             }
             Action::PlayNext(track) => {
-                if track.id.is_empty() || !self.require_premium() {
-                    return;
-                }
-                let item = self.playback.alloc_item(track);
-                if let Some(cur) = self.playback.index
-                    && cur < self.playback.queue.len()
-                {
-                    let insert_at = cur + 1;
-                    self.playback.play_next_uids.insert(item.uid);
-                    self.playback.queue.insert(insert_at, item);
-                    if self.playback.status == PlayStatus::Stopped {
-                        // Queue had finished/stopped: start playing the newly
-                        // queued song right away instead of stranding it.
-                        self.start_queue_index(insert_at);
-                    } else {
-                        self.sync_player_next();
-                    }
-                } else {
-                    self.playback.queue = vec![item];
-                    self.start_queue_index(0);
+                if !track.id.is_empty() && self.require_premium() {
+                    self.queue_tracks(vec![track], true);
                 }
             }
             Action::AddToQueue(track) => {
-                if track.id.is_empty() || !self.require_premium() {
-                    return;
-                }
-                let item = self.playback.alloc_item(track);
-                if let Some(cur) = self.playback.index
-                    && cur < self.playback.queue.len()
-                {
-                    let new_idx = self.playback.queue.len();
-                    self.playback.queue.push(item);
-                    if self.playback.status == PlayStatus::Stopped && cur + 1 == new_idx {
-                        self.start_queue_index(new_idx);
-                    } else {
-                        self.sync_player_next();
-                    }
-                } else {
-                    self.playback.queue = vec![item];
-                    self.start_queue_index(0);
+                if !track.id.is_empty() && self.require_premium() {
+                    self.queue_tracks(vec![track], false);
                 }
             }
             Action::RemoveFromQueue(uid) => {
