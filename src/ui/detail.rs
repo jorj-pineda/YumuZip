@@ -221,7 +221,7 @@ pub fn show_history(
             let play = egui::Button::new(RichText::new("Play").color(palette.on_accent))
                 .fill(palette.accent);
             if super::clicked(&ui.add(play)) {
-                emit_play_tracks(&rows, 0, &[], None, None, None, actions);
+                emit_play_tracks(&rows, 0, &[], None, None, actions);
             }
             if confirming {
                 ui.label(format!("Clear {} songs from History?", rows.len()));
@@ -261,7 +261,7 @@ pub fn show_history(
                     palette,
                     actions,
                 ) {
-                    emit_play_tracks(&rows, i, &[], None, None, None, actions);
+                    emit_play_tracks(&rows, i, &[], None, None, actions);
                 }
             }
         });
@@ -273,7 +273,6 @@ fn emit_play_tracks(
     fallback_artists: &[ArtistRef],
     fallback_album: Option<&AlbumRef>,
     fallback_artwork: Option<&str>,
-    from: Option<&str>,
     actions: &mut Vec<Action>,
 ) {
     let mut queue = Vec::new();
@@ -296,7 +295,7 @@ fn emit_play_tracks(
         actions.push(Action::PlayQueue {
             tracks: queue,
             start_index,
-            from: from.map(str::to_owned),
+            from: None,
         });
     }
 }
@@ -372,7 +371,6 @@ fn show_album(
                         &album.artists,
                         Some(&album_ref),
                         album.artwork.as_deref(),
-                        None,
                         actions,
                     );
                 }
@@ -413,7 +411,6 @@ fn show_album(
                     &album.artists,
                     Some(&album_ref),
                     album.artwork.as_deref(),
-                    None,
                     actions,
                 );
             }
@@ -477,6 +474,17 @@ fn show_playlist(
     palette: &Palette,
     actions: &mut Vec<Action>,
 ) {
+    // All of the playlist, also the songs that have not loaded yet.
+    let play_from = |start| Action::QueueCollection {
+        page: Page::Detail {
+            kind: DetailKind::Playlist,
+            id: id.to_owned(),
+            title: title.to_owned(),
+            from_library,
+        },
+        place: QueuePlace::Now,
+        start,
+    };
     ui.horizontal(|ui| {
         if let Some(url) = &playlist.artwork {
             let (_, art_rect) = ui.allocate_space(egui::vec2(112.0, 112.0));
@@ -502,15 +510,7 @@ fn show_playlist(
                 let play = egui::Button::new(RichText::new("Play").color(palette.on_accent))
                     .fill(palette.accent);
                 if super::clicked(&ui.add(play)) {
-                    actions.push(Action::QueueCollection {
-                        page: Page::Detail {
-                            kind: DetailKind::Playlist,
-                            id: id.to_owned(),
-                            title: title.to_owned(),
-                            from_library,
-                        },
-                        place: QueuePlace::Now,
-                    });
+                    actions.push(play_from(0));
                 }
             }
         });
@@ -547,15 +547,9 @@ fn show_playlist(
                 actions,
             ) && !track.id.is_empty()
             {
-                emit_play_tracks(
-                    &playlist.tracks,
-                    i,
-                    &[],
-                    None,
-                    playlist.artwork.as_deref(),
-                    Some(id),
-                    actions,
-                );
+                let before = playlist.tracks[..i].iter();
+                let start = before.filter(|track| !track.id.is_empty()).count();
+                actions.push(play_from(start));
             }
         }
         if !found {
@@ -640,7 +634,7 @@ fn show_artist(
                 let play = egui::Button::new(RichText::new("Play").color(palette.on_accent))
                     .fill(palette.accent);
                 if super::clicked(&ui.add(play)) {
-                    emit_play_tracks(&artist.top_songs, 0, &artist_ref, None, None, None, actions);
+                    emit_play_tracks(&artist.top_songs, 0, &artist_ref, None, None, actions);
                 }
             }
         });
@@ -661,7 +655,7 @@ fn show_artist(
                 actions,
             ) && !track.id.is_empty()
             {
-                emit_play_tracks(&artist.top_songs, i, &artist_ref, None, None, None, actions);
+                emit_play_tracks(&artist.top_songs, i, &artist_ref, None, None, actions);
             }
         }
     }
@@ -1352,6 +1346,7 @@ pub fn collection_context_menu(
                 actions.push(Action::QueueCollection {
                     page: page(),
                     place,
+                    start: 0,
                 });
                 ui.close();
             }
