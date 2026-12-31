@@ -7,8 +7,8 @@
 // (artwork + track/credits on the left, transport + seek bar centered, mute +
 // volume slider on the right).
 
-use std::collections::VecDeque;
 use std::collections::hash_map::RandomState;
+use std::collections::{HashSet, VecDeque};
 use std::hash::BuildHasher;
 use std::time::{Duration, Instant};
 
@@ -18,7 +18,7 @@ use super::artwork::{self, ArtStyle, ArtworkCache};
 use super::detail::{SongPlace, draw_track_credits, track_context_menu};
 use super::icons::{ICON_BUTTON_PAD, Icon, circle_button, icon_button, icon_button_with_id};
 use super::{Action, Page, QueuePlace};
-use crate::backend::{self, PlayTrack};
+use crate::backend::{self, PlayTrack, PlaylistDetail};
 use crate::settings::RepeatMode;
 use crate::theme::Palette;
 
@@ -62,8 +62,22 @@ pub struct Collection {
     pub place: QueuePlace,
     /// The playlist's id, for [`PlaybackState::from`].
     pub from: Option<String>,
-    /// Its songs, or why there are none, while one picked earlier loads.
-    pub songs: Option<Result<Vec<PlayTrack>, String>>,
+    /// Songs that are here but not in the queue yet: one picked earlier has
+    /// none there so far.
+    pub songs: Vec<PlayTrack>,
+    /// Whether more songs are coming.
+    pub loading: bool,
+    /// Why it stopped loading, if that was early.
+    pub failed: Option<String>,
+    /// Its queue entries so far, which the next ones go after.
+    pub queued: HashSet<u64>,
+    /// Queue entries that were to play next when shuffle went off, which
+    /// forgets them. The rest of the songs still go after those.
+    pub play_next: HashSet<u64>,
+    /// A long playlist as far as it has loaded, to go on from.
+    pub playlist: Option<PlaylistDetail>,
+    /// The pages asked for, so a list that leads back to one ends there.
+    pub pages: HashSet<String>,
 }
 
 /// When the sleep timer stops playback.
@@ -277,6 +291,9 @@ impl PlaybackState {
         } else {
             let original = self.unshuffled_order.take();
             let play_next = std::mem::take(&mut self.play_next_uids);
+            for collection in &mut self.collections {
+                collection.play_next.extend(&play_next);
+            }
             let Some(original) = original else {
                 return;
             };

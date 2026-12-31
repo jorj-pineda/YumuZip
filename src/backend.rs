@@ -234,6 +234,16 @@ pub enum PlaylistContinuation {
     },
 }
 
+impl PlaylistContinuation {
+    /// What tells this page from the others of its playlist.
+    pub fn token(&self) -> &str {
+        match self {
+            Self::RustyPipe { ctoken, .. } => ctoken,
+            Self::TvBrowse { token } => token,
+        }
+    }
+}
+
 /// One section (Playlists or Albums) of the signed-in user's YouTube Music
 /// library. Preserves a remaining continuation token and seen-token set when a
 /// large library exceeds the per-batch page cap so the user can browse loaded
@@ -472,6 +482,11 @@ pub enum Event {
     CollectionLoaded {
         request: u64,
         result: Result<Detail, String>,
+    },
+    /// More songs of a long playlist picked from a menu loaded.
+    CollectionPageLoaded {
+        request: u64,
+        result: Result<PlaylistPage, String>,
     },
     /// Another page of tracks for an open playlist finished loading.
     PlaylistMoreLoaded {
@@ -1615,18 +1630,41 @@ impl Backend {
         id: String,
         next: PlaylistContinuation,
     ) {
-        let events = self.events.clone();
-        let window = self.window.clone();
-        let answer = move |id, result| {
-            let _ = events.send(Event::PlaylistMoreLoaded {
+        self.fetch_page_as(auth_attempt, next, move |result| {
+            Event::PlaylistMoreLoaded {
                 request,
                 id,
                 result,
-            });
+            }
+        });
+    }
+
+    /// Like [`Self::load_playlist_more`], for a playlist picked from a menu.
+    pub fn load_collection_page(
+        &self,
+        request: u64,
+        auth_attempt: Option<u64>,
+        next: PlaylistContinuation,
+    ) {
+        self.fetch_page_as(auth_attempt, next, move |result| {
+            Event::CollectionPageLoaded { request, result }
+        });
+    }
+
+    fn fetch_page_as(
+        &self,
+        auth_attempt: Option<u64>,
+        next: PlaylistContinuation,
+        event: impl FnOnce(Result<PlaylistPage, String>) -> Event + Send + 'static,
+    ) {
+        let events = self.events.clone();
+        let window = self.window.clone();
+        let answer = move |result| {
+            let _ = events.send(event(result));
             window.request_repaint();
         };
         if let Some(Err(why)) = self.client.get() {
-            return answer(id, Err(why.clone()));
+            return answer(Err(why.clone()));
         }
         let tv_attempt = match &next {
             PlaylistContinuation::TvBrowse { .. } => {
@@ -1635,7 +1673,7 @@ impl Backend {
                     gate.active == attempt && gate.session.is_some()
                 });
                 let Some(attempt) = bound else {
-                    return answer(id, Err(tv_detail_error(TvAuthedError::StaleAttempt)));
+                    return answer(Err(tv_detail_error(TvAuthedError::StaleAttempt)));
                 };
                 Some(attempt)
             }
@@ -1650,10 +1688,9 @@ impl Backend {
                 PlaylistContinuation::TvBrowse { token } => {
                     let attempt = tv_attempt.expect("bound above for TvBrowse");
                     let Ok(http_client) = http.get_or_init(build_artwork_http_client) else {
-                        return answer(
-                            id,
-                            Err("Could not load more songs right now. Try again.".to_string()),
-                        );
+                        return answer(Err(
+                            "Could not load more songs right now. Try again.".to_string()
+                        ));
                     };
                     let http_client = http_client.clone();
                     let body = tv_continuation_body(&token);
@@ -1671,7 +1708,7 @@ impl Backend {
                             .ok_or_else(|| tv_detail_error(TvAuthedError::Unexpected)),
                         Err(err) => Err(tv_detail_error(err)),
                     };
-                    answer(id, result);
+                    answer(result);
                 }
                 PlaylistContinuation::RustyPipe {
                     ctoken,
@@ -1680,7 +1717,7 @@ impl Backend {
                 } => {
                     let client = match client.get_or_init(make_search_client) {
                         Ok(client) => client.clone(),
-                        Err(why) => return answer(id, Err(why.clone())),
+                        Err(why) => return answer(Err(why.clone())),
                     };
                     let fetched = tokio::spawn(async move {
                         fetch_playlist_more(&client, ctoken, endpoint, visitor_data).await
@@ -1691,7 +1728,7 @@ impl Backend {
                         Ok(Err(e)) => Err(detail_failure(DetailKind::Playlist, &e)),
                         Err(_) => Err(detail_no_connection(DetailKind::Playlist)),
                     };
-                    answer(id, result);
+                    answer(result);
                 }
             }
         });
@@ -3140,6 +3177,12 @@ fn home_failure(e: &rustypipe::error::Error) -> String {
     }
 }
 
+/// Whether a playlist's id is that of a mix, an endless radio. Playlists made
+/// by YouTube Music's editors ("RDCLAK…") are not, though theirs look like it.
+pub fn is_mix(id: &str) -> bool {
+    id.starts_with("RD") && !id.starts_with("RDCLAK")
+}
+
 async fn fetch_detail(
     client: &RustyPipe,
     kind: DetailKind,
@@ -3152,7 +3195,7 @@ async fn fetch_detail(
         // A mix is a radio, not a saved playlist: its songs come from the
         // radio call, and it has no title of its own (the page keeps the
         // one it was opened with).
-        DetailKind::Playlist if id.starts_with("RD") => {
+        DetailKind::Playlist if is_mix(id) => {
             let radio = query.music_radio(id).await?;
             Detail::Playlist(PlaylistDetail {
                 id: id.to_string(),

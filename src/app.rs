@@ -98,6 +98,41 @@ fn known_in_playlist(
     }
 }
 
+/// The songs of another page of `playlist` that belong after those loaded:
+/// not one removed this sign-in, nor one already listed. Liked Music lists a
+/// song once, and other playlists may repeat one, so there only a song added
+/// this sign-in counts as listed.
+fn new_on_page(
+    edits: Option<&PlaylistEdits>,
+    playlist: &crate::backend::PlaylistDetail,
+    mut tracks: Vec<crate::backend::TrackRow>,
+) -> Vec<crate::backend::TrackRow> {
+    let liked_music = playlist.id == LIKED_MUSIC;
+    let edit = |row: &crate::backend::TrackRow| {
+        let (at, edit) = edits?.get(&row.id)?;
+        (at.elapsed() < PLAYLIST_EDIT_LIFETIME).then_some(edit)
+    };
+    tracks.retain(|row| {
+        let edit = edit(row);
+        let listed = playlist.tracks.iter().any(|t| t.id == row.id);
+        !matches!(edit, Some(PlaylistEdit::Removed))
+            && !(listed && (liked_music || matches!(edit, Some(PlaylistEdit::Added(_)))))
+    });
+    // Now and then YouTube Music sends the playlist from the start again: all
+    // songs loaded but the last, then the new ones. Anything else may be
+    // songs the playlist repeats.
+    let loaded = || playlist.tracks.iter().filter(|row| edit(row).is_none());
+    let again = loaded().zip(&tracks);
+    let again = again.take_while(|(had, new)| had.id == new.id).count();
+    if again >= 10 {
+        let last_edited = playlist.tracks.last().is_some_and(|t| edit(t).is_some());
+        if again + 1 == loaded().count() + usize::from(last_edited) {
+            tracks.drain(..again);
+        }
+    }
+    tracks
+}
+
 /// Brings a playlist's loaded pages in line with edits saved this sign-in.
 /// A song added to a playlist other than Liked Music shows only once its
 /// last page is in, since that is where it goes.
@@ -106,16 +141,35 @@ fn apply_playlist_edits(edits: &PlaylistEdits, playlist: &mut crate::backend::Pl
     tracks.retain(|row| !matches!(edits.get(&row.id), Some((_, PlaylistEdit::Removed))));
     let at_top = playlist.id == LIKED_MUSIC;
     for (id, (_, edit)) in edits {
-        if let PlaylistEdit::Added(Some(row)) = edit
+        if at_top
+            && let PlaylistEdit::Added(Some(row)) = edit
             && !tracks.iter().any(|t| &t.id == id)
         {
-            if at_top {
-                tracks.insert(0, (**row).clone());
-            } else if playlist.next_page.is_none() {
-                tracks.push((**row).clone());
-            }
+            tracks.insert(0, (**row).clone());
         }
     }
+    let added = added_at_end(edits, playlist);
+    playlist.tracks.extend(added);
+}
+
+/// The songs added this sign-in that go after the last page of `playlist`,
+/// once that is in. Liked Music takes them at the top instead.
+fn added_at_end(
+    edits: &PlaylistEdits,
+    playlist: &crate::backend::PlaylistDetail,
+) -> Vec<crate::backend::TrackRow> {
+    if playlist.id == LIKED_MUSIC || playlist.next_page.is_some() {
+        return Vec::new();
+    }
+    let listed = |id: &String| playlist.tracks.iter().any(|t| &t.id == id);
+    edits
+        .iter()
+        .filter(|(id, _)| !listed(id))
+        .filter_map(|(_, (_, edit))| match edit {
+            PlaylistEdit::Added(Some(row)) => Some((**row).clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Pixels per side of the app icon build.rs renders; keep in step with its
@@ -529,29 +583,82 @@ impl App {
     /// Queues `tracks` in order, right after the playing song (`next`) or at
     /// the end. They play at once when nothing else is left to.
     fn queue_tracks(&mut self, tracks: Vec<crate::backend::PlayTrack>, next: bool) {
+        let playback = &mut self.playback;
+        let len = playback.queue.len();
+        let at = match playback.index {
+            Some(cur) if next && cur < len => cur + 1,
+            _ => len,
+        };
+        let uids = self.queue_tracks_at(tracks, at, true);
+        if next && at > 0 {
+            self.playback.play_next_uids.extend(uids);
+        }
+    }
+
+    /// Queues more songs of a picked `collection` after its entries, or at the
+    /// end when those are gone.
+    fn queue_more(&mut self, tracks: Vec<crate::backend::PlayTrack>, collection: &Collection) {
+        let playback = &self.playback;
+        let ours = |uid: &u64| collection.queued.contains(uid);
+        let play_next =
+            |uid| playback.play_next_uids.contains(uid) || collection.play_next.contains(uid);
+        let mut at = playback.queue.len();
+        if let Some(last) = playback.queue.iter().rposition(|item| ours(&item.uid)) {
+            // Not among the songs already played, nor before a song picked to
+            // play next.
+            at = last.max(playback.index.unwrap_or(0)) + 1;
+            let up_next = playback.queue[at..].iter();
+            at += up_next.take_while(|item| play_next(&item.uid)).count();
+        }
+        // Later pages carry on a queue that ran out waiting for them, not one
+        // stopped by an error or the sleep timer.
+        let current = playback.index.and_then(|i| playback.queue.get(i));
+        let ran_out = current.is_some_and(|item| self.autoplay_waits == Some(item.uid));
+        let uids = self.queue_tracks_at(tracks, at, collection.queued.is_empty() || ran_out);
+        // Shuffle turned on meanwhile puts them back together when it goes off.
+        let playback = &mut self.playback;
+        if let Some(order) = &mut playback.unshuffled_order
+            && let Some(last) = order.iter().rposition(ours)
+        {
+            // Songs already played do not matter there.
+            let up_next = playback.index.map_or(0, |cur| cur + 1);
+            let played = &playback.queue[..up_next];
+            let played = |uid: &u64| played.iter().any(|item| item.uid == *uid);
+            let rest = order[last + 1..].iter();
+            let kept = rest.take_while(|uid| played(uid) || collection.play_next.contains(uid));
+            let at = last + 1 + kept.count();
+            order.splice(at..at, uids);
+        }
+    }
+
+    /// Queues songs at `at`. If the queue had stopped right before them, they
+    /// play when `carry_on`.
+    fn queue_tracks_at(
+        &mut self,
+        tracks: Vec<crate::backend::PlayTrack>,
+        at: usize,
+        carry_on: bool,
+    ) -> Vec<u64> {
         let items: Vec<_> = tracks
             .into_iter()
             .map(|track| self.playback.alloc_item(track))
             .collect();
+        let uids = items.iter().map(|item| item.uid).collect();
         let len = self.playback.queue.len();
         let Some(cur) = self.playback.index.filter(|&cur| cur < len) else {
             self.playback.queue = items;
             self.start_queue_index(0);
-            return;
+            return uids;
         };
-        let at = if next { cur + 1 } else { len };
-        if next {
-            let uids = items.iter().map(|item| item.uid);
-            self.playback.play_next_uids.extend(uids);
-        }
         self.playback.queue.splice(at..at, items);
-        if self.playback.status == PlayStatus::Stopped && at == cur + 1 {
+        if carry_on && self.playback.status == PlayStatus::Stopped && at == cur + 1 {
             // The queue had finished: play what was added instead of
             // stranding it.
             self.start_queue_index(at);
         } else {
             self.sync_player_next();
         }
+        uids
     }
 
     /// Plays or queues an album or playlist, once its songs are here.
@@ -581,10 +688,19 @@ impl App {
             title: page.title().to_string(),
             place,
             from: (kind == DetailKind::Playlist).then(|| id.to_string()),
-            songs: None,
+            songs: Vec::new(),
+            loading: true,
+            failed: None,
+            queued: HashSet::new(),
+            play_next: HashSet::new(),
+            playlist: None,
+            pages: HashSet::new(),
         });
         let library_only = page.is_library_playlist();
-        if let Some((detail, _)) = self.detail.get_cached(kind, id, library_only) {
+        if let Some((detail, seen)) = self.detail.get_cached(kind, id, library_only) {
+            if let Some(collection) = self.playback.collections.back_mut() {
+                collection.pages = seen;
+            }
             self.collection_loaded(request, Ok(detail));
         } else {
             let auth_attempt = self.auth.is_signed_in().then_some(self.auth.attempt);
@@ -596,59 +712,150 @@ impl App {
     /// Takes in the songs of a picked album or playlist. One the user has
     /// moved on from is no longer listed, so its late answer does nothing.
     fn collection_loaded(&mut self, request: u64, result: Result<Detail, String>) {
-        let collections = &self.playback.collections;
-        let Some(at) = collections.iter().position(|c| c.request == request) else {
+        let result = result.map(|mut detail| {
+            self.patch_saved_edits(&mut detail);
+            detail
+        });
+        let mut collections = self.playback.collections.iter_mut();
+        let Some(collection) = collections.find(|c| c.request == request) else {
             return;
         };
-        let songs = result.and_then(|mut detail| {
-            self.patch_saved_edits(&mut detail);
-            let songs = ui::detail::collection_songs(&detail);
-            if songs.is_empty() {
-                let title = &self.playback.collections[at].title;
-                return Err(format!("There are no songs to play in {title}."));
+        collection.loading = false;
+        match result {
+            Ok(detail) => {
+                collection.songs = ui::detail::collection_songs(&detail);
+                // Add to queue takes all of a long playlist, page by page.
+                if let Detail::Playlist(playlist) = detail
+                    && collection.place == QueuePlace::Last
+                {
+                    collection.playlist = Some(playlist);
+                }
             }
-            Ok(songs)
-        });
-        self.playback.collections[at].songs = Some(songs);
+            Err(why) => collection.failed = Some(why),
+        }
+        self.load_collection_page(request);
         self.queue_loaded_collections();
     }
 
-    /// Queues the picked albums and playlists whose songs are here, up to
-    /// the first one still loading.
+    /// Asks for the next page of a playlist being added to the queue, if it
+    /// has one.
+    fn load_collection_page(&mut self, request: u64) {
+        let mut collections = self.playback.collections.iter_mut();
+        let Some(collection) = collections.find(|c| c.request == request) else {
+            return;
+        };
+        let playlist = collection.playlist.as_ref();
+        let Some(next) = playlist.and_then(|p| p.next_page.clone()) else {
+            return;
+        };
+        collection.pages.insert(next.token().to_string());
+        collection.loading = true;
+        let auth_attempt = self.auth.is_signed_in().then_some(self.auth.attempt);
+        self.backend
+            .load_collection_page(request, auth_attempt, next);
+    }
+
+    fn collection_page_loaded(
+        &mut self,
+        request: u64,
+        result: Result<crate::backend::PlaylistPage, String>,
+    ) {
+        let mut collections = self.playback.collections.iter_mut();
+        let Some(collection) = collections.find(|c| c.request == request) else {
+            return;
+        };
+        let Some(playlist) = &mut collection.playlist else {
+            return;
+        };
+        collection.loading = false;
+        let result = result.and_then(|page| match &page.next_page {
+            // It leads back to an earlier page.
+            Some(next) if collection.pages.contains(next.token()) => {
+                Err("Could not load more songs right now.".to_string())
+            }
+            _ => Ok(page),
+        });
+        match result {
+            Ok(page) => {
+                let edits = self.playlist_edits.get_mut(playlist_key(&playlist.id));
+                let edits = edits.map(|edits| {
+                    edits.retain(|_, (at, _)| at.elapsed() < PLAYLIST_EDIT_LIFETIME);
+                    &*edits
+                });
+                let mut tracks = new_on_page(edits, playlist, page.tracks);
+                playlist.next_page = page.next_page;
+                playlist.tracks.extend(tracks.iter().cloned());
+                if let Some(edits) = edits {
+                    tracks.extend(added_at_end(edits, playlist));
+                }
+                let artwork = playlist.artwork.as_deref();
+                let songs = tracks.iter().filter(|track| !track.id.is_empty());
+                collection.songs.extend(songs.map(|track| {
+                    crate::backend::PlayTrack::from_track_row(track, &[], None, artwork)
+                }));
+            }
+            Err(why) => {
+                collection.failed = Some(why);
+                collection.playlist = None;
+            }
+        }
+        self.load_collection_page(request);
+        self.queue_loaded_collections();
+    }
+
+    /// Queues the songs that are here of the picked albums and playlists, up
+    /// to the first one with none in the queue yet.
     fn queue_loaded_collections(&mut self) {
         // Shown last: a song that starts clears it.
         let mut failed = None;
-        while let Some(collection) = self
-            .playback
-            .collections
-            .pop_front_if(|c| c.songs.is_some())
-        {
-            if !self.require_premium() {
-                self.playback.collections.clear();
-                return;
+        let mut at = 0;
+        while let Some(mut collection) = self.playback.collections.remove(at) {
+            let songs = std::mem::take(&mut collection.songs);
+            if !songs.is_empty() {
+                if !self.require_premium() {
+                    self.playback.collections.clear();
+                    return;
+                }
+                let newest = self.playback.queue.iter().map(|item| item.uid).max();
+                match collection.place {
+                    QueuePlace::Now => {
+                        // Starting a queue drops what is on its way to the
+                        // old one; these were picked for this one.
+                        let later = std::mem::take(&mut self.playback.collections);
+                        self.apply(Action::PlayQueue {
+                            tracks: songs,
+                            start_index: 0,
+                            from: collection.from.clone(),
+                        });
+                        self.playback.collections = later;
+                    }
+                    QueuePlace::Next => self.queue_tracks(songs, true),
+                    QueuePlace::Last => self.queue_more(songs, &collection),
+                }
+                let entries = self.playback.queue.iter().map(|item| item.uid);
+                let new = entries.filter(|&uid| Some(uid) > newest);
+                collection.queued.extend(new);
             }
-            let songs = match collection.songs {
-                Some(Ok(songs)) => songs,
-                Some(Err(why)) => {
-                    failed = Some(why);
-                    continue;
+            if collection.loading {
+                // What was picked after it waits for its first songs only:
+                // the rest go after those.
+                let waits = collection.queued.is_empty();
+                self.playback.collections.insert(at, collection);
+                if waits {
+                    break;
                 }
-                None => continue,
-            };
-            match collection.place {
-                QueuePlace::Now => {
-                    // Starting a queue drops what is on its way to the old
-                    // one; these were picked for this one.
-                    let later = std::mem::take(&mut self.playback.collections);
-                    self.apply(Action::PlayQueue {
-                        tracks: songs,
-                        start_index: 0,
-                        from: collection.from,
-                    });
-                    self.playback.collections = later;
-                }
-                QueuePlace::Next => self.queue_tracks(songs, true),
-                QueuePlace::Last => self.queue_tracks(songs, false),
+                at += 1;
+            } else if let Some(why) = collection.failed {
+                failed = Some(if !collection.queued.is_empty() {
+                    format!("Only part of {} was added. {why}", collection.title)
+                } else {
+                    why
+                });
+            } else if collection.queued.is_empty() {
+                failed = Some(format!(
+                    "There are no songs to play in {}.",
+                    collection.title
+                ));
             }
         }
         if failed.is_some() {
@@ -656,6 +863,7 @@ impl App {
         }
         if self.playback.collections.is_empty()
             && let Some(uid) = self.autoplay_waits.take()
+            && self.playback.repeat == RepeatMode::Off
             && self.playback.status == PlayStatus::Stopped
             && self.playback.index_of_uid(uid) == self.playback.index
         {
@@ -857,7 +1065,10 @@ impl App {
         self.playback.position = Duration::ZERO;
         // A radio still loading would start playing again when it lands.
         self.playback.radio = Radio::None;
-        self.playback.collections.clear();
+        // So would an album or playlist, unless its first songs are here: the
+        // rest only join them.
+        let collections = &mut self.playback.collections;
+        collections.retain(|collection| !collection.queued.is_empty());
         self.autoplay_waits = None;
         self.player.stop(self.playback.generation);
     }
@@ -1825,9 +2036,6 @@ impl App {
                 self.playback.repeat = self.playback.repeat.cycled();
                 // Repeat now decides what follows, so a radio autoplay asked
                 // for before must not start; one the user asked for stays.
-                if self.playback.repeat != RepeatMode::Off {
-                    self.autoplay_waits = None;
-                }
                 if self.playback.repeat != RepeatMode::Off
                     && let Radio::Loading { request, .. } = self.playback.radio
                     && self.autoplay_request == Some(request)
@@ -1969,6 +2177,7 @@ impl App {
                 // A radio still loading is dropped too, so its late answer
                 // cannot start playback if the sign-out fails.
                 self.playback.radio = Radio::None;
+                self.playback.collections.clear();
                 self.auth.attempt += 1;
                 self.auth.status = AuthStatus::SigningOut { previous_premium };
                 self.backend.sign_out(self.auth.attempt);
@@ -2357,6 +2566,9 @@ impl App {
                     });
                 }
             }
+            Event::CollectionPageLoaded { request, result } => {
+                self.collection_page_loaded(request, result);
+            }
             Event::CollectionLoaded { request, result } => {
                 self.collection_loaded(request, result);
             }
@@ -2398,29 +2610,10 @@ impl App {
                                 if let Some(DetailLoad::Loaded(Detail::Playlist(playlist))) =
                                     &mut self.detail.current
                                 {
-                                    let mut tracks = page.tracks;
                                     let edits =
                                         self.playlist_edits.get_mut(playlist_key(&playlist.id));
-                                    let liked_music = playlist.id == LIKED_MUSIC;
-                                    tracks.retain(|row| {
-                                        let edit = edits
-                                            .as_ref()
-                                            .and_then(|edits| edits.get(&row.id))
-                                            .filter(|(at, _)| at.elapsed() < PLAYLIST_EDIT_LIFETIME)
-                                            .map(|(_, edit)| edit);
-                                        // Not a removed song. Nor one already
-                                        // listed: Liked Music lists a song
-                                        // once, and other playlists may repeat
-                                        // one, so there only a song added here.
-                                        let listed = playlist.tracks.iter().any(|t| t.id == row.id);
-                                        !matches!(edit, Some(PlaylistEdit::Removed))
-                                            && !(listed
-                                                && (liked_music
-                                                    || matches!(
-                                                        edit,
-                                                        Some(PlaylistEdit::Added(_))
-                                                    )))
-                                    });
+                                    let tracks =
+                                        new_on_page(edits.as_deref(), playlist, page.tracks);
                                     playlist.tracks.extend(tracks);
                                     playlist.next_page = page.next_page;
                                     let mut patched = false;
@@ -2828,7 +3021,9 @@ impl App {
                 | Event::LikeSaved { .. }
                 | Event::PlaylistChoicesLoaded { .. }
                 | Event::PlaylistEditSaved { .. }) => pending_radio.push(later),
-                later @ Event::CollectionLoaded { .. } => pending_collections.push(later),
+                later @ (Event::CollectionLoaded { .. } | Event::CollectionPageLoaded { .. }) => {
+                    pending_collections.push(later);
+                }
                 other => self.handle(other),
             }
         }
@@ -10843,6 +11038,192 @@ mod tests {
         app.handle(album_answer(works, &["s"]));
         assert_eq!(app.playback.current_id(), Some("s"));
         assert!(app.playback.collection_error.is_some());
+    }
+
+    #[test]
+    fn add_to_queue_takes_every_page_of_a_long_playlist() {
+        use crate::backend::{PlaylistContinuation, PlaylistDetail, PlaylistPage, TrackRow};
+        let rows = |songs: &[&str]| -> Vec<TrackRow> {
+            let tracks = songs
+                .iter()
+                .map(|id| crate::backend::PlayTrack::from_song_row(&song(id)));
+            tracks.map(|t| TrackRow::from_play_track(&t)).collect()
+        };
+        let next = |token: &str| {
+            (!token.is_empty()).then(|| PlaylistContinuation::TvBrowse {
+                token: token.into(),
+            })
+        };
+        let first = |request, songs: &[&str], token: &str| Event::CollectionLoaded {
+            request,
+            result: Ok(Detail::Playlist(PlaylistDetail {
+                id: "VLPL1".into(),
+                title: "Long".into(),
+                subtitle: String::new(),
+                artwork: None,
+                description: None,
+                tracks: rows(songs),
+                next_page: next(token),
+            })),
+        };
+        let page = |request, songs: &[&str], token: &str| Event::CollectionPageLoaded {
+            request,
+            result: Ok(PlaylistPage {
+                tracks: rows(songs),
+                next_page: next(token),
+            }),
+        };
+
+        // Songs join as they come. The first ones let later picks through,
+        // and the rest still go before those.
+        let mut app = app_with_queue(&["a"]);
+        let long = pick(&mut app, QueuePlace::Last);
+        let album = pick(&mut app, QueuePlace::Last);
+        app.handle(first(long, &["p"], "2"));
+        app.handle(album_answer(album, &["x"]));
+        assert_eq!(queue_ids(&app), "apx");
+        app.handle(page(long, &["q", "r"], "3"));
+        assert_eq!(queue_ids(&app), "apqrx");
+        assert!(app.playback.collection_notice().is_some());
+        app.handle(page(long, &["s"], ""));
+        assert_eq!(queue_ids(&app), "apqrsx");
+        assert_eq!(app.playback.collection_notice(), None);
+
+        // A page that starts the playlist over adds only what is new, also
+        // when a song was removed meanwhile. Songs the playlist repeats stay.
+        for removed in [None, Some("3"), Some("p")] {
+            let mut app = app_with_queue(&["a"]);
+            let long = pick(&mut app, QueuePlace::Last);
+            let start = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "o", "p"];
+            app.handle(first(long, &start, "2"));
+            if let Some(id) = removed {
+                let edits = app.playlist_edits.entry("PL1".into()).or_default();
+                edits.insert(id.into(), (Instant::now(), PlaylistEdit::Removed));
+            }
+            let mut over = start;
+            over[11] = "q";
+            app.handle(page(long, &over, "3"));
+            assert_eq!(queue_ids(&app), "a0123456789opq");
+            app.handle(page(
+                long,
+                &["0", "1", "2", "4", "5", "6", "7", "8", "9", "o", "r"],
+                "",
+            ));
+            assert_eq!(queue_ids(&app), "a0123456789opq012456789or");
+        }
+
+        // They stay together when the user removes or shuffles songs, but let
+        // one picked to play next go first.
+        let mut app = app_with_queue(&["a"]);
+        let long = pick(&mut app, QueuePlace::Last);
+        app.handle(first(long, &["p", "q"], "2"));
+        app.apply(Action::AddToQueue(
+            crate::backend::PlayTrack::from_song_row(&song("x")),
+        ));
+        app.apply(Action::RemoveFromQueue(app.playback.queue[2].uid));
+        app.handle(page(long, &["r"], "3"));
+        assert_eq!(queue_ids(&app), "aprx");
+        app.apply(Action::ToggleShuffle);
+        app.handle(page(long, &["s"], "4"));
+        app.apply(Action::ToggleShuffle);
+        assert_eq!(queue_ids(&app), "aprsx");
+        app.apply(Action::JumpToQueue(app.playback.queue[3].uid));
+        app.apply(Action::PlayNext(crate::backend::PlayTrack::from_song_row(
+            &song("n"),
+        )));
+        app.apply(Action::ToggleShuffle);
+        app.apply(Action::ToggleShuffle);
+        app.handle(page(long, &["t"], ""));
+        assert_eq!(queue_ids(&app), "aprsntx");
+        // Once all are there, it can be dragged like any other.
+        let uid = app.playback.queue[4].uid;
+        app.apply(Action::MoveInQueue { uid, before: None });
+        app.apply(Action::ToggleShuffle);
+        app.apply(Action::ToggleShuffle);
+        assert_eq!(queue_ids(&app), "aprstxn");
+
+        // Also when shuffle goes off, on, and off again around a page.
+        let mut app = app_with_queue(&["a"]);
+        let long = pick(&mut app, QueuePlace::Last);
+        app.handle(first(long, &["p"], "2"));
+        app.apply(Action::AddToQueue(
+            crate::backend::PlayTrack::from_song_row(&song("x")),
+        ));
+        app.apply(Action::JumpToQueue(app.playback.queue[2].uid));
+        app.apply(Action::PlayNext(crate::backend::PlayTrack::from_song_row(
+            &song("n"),
+        )));
+        for _ in 0..3 {
+            app.apply(Action::ToggleShuffle);
+        }
+        app.handle(page(long, &["q", "r"], ""));
+        app.apply(Action::ToggleShuffle);
+        assert_eq!(queue_ids(&app), "apxnqr");
+
+        // A queue that ran out waiting for a page plays on, but one that an
+        // error stopped does not.
+        for error in [None, Some("Broken".to_string())] {
+            let mut app = app_with_queue(&["a"]);
+            let long = pick(&mut app, QueuePlace::Last);
+            app.handle(first(long, &["p"], "2"));
+            app.apply(Action::JumpToQueue(app.playback.queue[1].uid));
+            let failed = error.is_some();
+            app.handle_player_event(PlayerEvent::TrackEnded {
+                generation: app.playback.generation,
+                error,
+            });
+            // Repeat only keeps Autoplay from going on.
+            app.apply(Action::CycleRepeat);
+            app.handle(page(long, &["q"], ""));
+            assert_eq!(queue_ids(&app), "apq");
+            let current = app.playback.current_id();
+            assert_eq!(current, Some(if failed { "p" } else { "q" }));
+            assert_eq!(app.playback.error.is_some(), failed);
+        }
+
+        // Nor does one the user stopped, which still gets the rest.
+        let mut app = app_with_queue(&["a"]);
+        let long = pick(&mut app, QueuePlace::Last);
+        app.handle(first(long, &["p"], "2"));
+        app.apply(Action::JumpToQueue(app.playback.queue[1].uid));
+        app.stop_playback();
+        app.handle(page(long, &["q"], ""));
+        assert_eq!(queue_ids(&app), "apq");
+        assert_eq!(app.playback.status, PlayStatus::Stopped);
+
+        // Signing out drops the rest, rather than asking to sign in for it.
+        let long = pick(&mut app, QueuePlace::Last);
+        app.handle(first(long, &["r"], "2"));
+        app.apply(Action::SignOut);
+        app.handle(page(long, &["s"], ""));
+        assert!(!app.playback.needs_sign_in_prompt);
+
+        // One that stops early keeps what came and says so.
+        let mut app = app_with_queue(&["a"]);
+        let long = pick(&mut app, QueuePlace::Last);
+        app.handle(first(long, &["t"], "2"));
+        app.handle(Event::CollectionPageLoaded {
+            request: long,
+            result: Err("No connection".into()),
+        });
+        assert_eq!(queue_ids(&app), "at");
+        let why = app.playback.collection_error.as_deref();
+        assert_eq!(why, Some("Only part of Album was added. No connection"));
+
+        // So does one whose pages lead back to an earlier one.
+        let long = pick(&mut app, QueuePlace::Last);
+        app.handle(first(long, &["u"], "2"));
+        app.handle(page(long, &["u"], "2"));
+        assert_eq!(queue_ids(&app), "atu");
+        assert_eq!(app.playback.collection_notice(), None);
+        assert!(app.playback.collection_error.is_some());
+
+        // Clear up next stops one still loading.
+        let long = pick(&mut app, QueuePlace::Last);
+        app.handle(first(long, &["w"], "2"));
+        app.apply(Action::ClearUpNext);
+        app.handle(page(long, &["y"], ""));
+        assert_eq!(queue_ids(&app), "a");
     }
 
     #[test]
