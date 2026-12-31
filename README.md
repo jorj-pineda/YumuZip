@@ -38,7 +38,8 @@ browser, Electron or telemetry.
 - Read lyrics when available or switch to the Mini player with
   `Ctrl+Shift+M` (`Cmd+Shift+M` on macOS).
 - Control playback from the keyboard: Space, the arrow keys, `S` for
-  shuffle, `R` for repeat and `=` to like a song. Settings lists every
+  shuffle, `R` for repeat and `=` to like a song. In the queue, Tab to a
+  song and press `Alt+↑` or `Alt+↓` to move it. Settings lists every
   shortcut.
 
 You can search and browse without signing in. **Playback in the app requires

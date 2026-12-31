@@ -230,6 +230,7 @@ fn contents(
                 let up_next = &playback.queue[cur + 1..];
                 let mut rows = Vec::with_capacity(up_next.len());
                 let mut drag = None;
+                let mut focused = None;
                 for item in up_next {
                     let (action, response) = draw_queue_row(
                         ui,
@@ -253,7 +254,24 @@ fn contents(
                     if response.dragged() || dropped {
                         drag = Some((item.uid, dropped));
                     }
+                    if response.has_focus() {
+                        focused = Some(rows.len());
+                    }
                     rows.push((item.uid, response.rect));
+                }
+                // Not `gained_focus`: it misses focus moved by the arrow keys.
+                let seen_id = egui::Id::new("queue_focused_song");
+                let uid = focused.map(|i| rows[i].0);
+                let seen = ui.data(|data| data.get_temp::<Option<u64>>(seen_id));
+                if seen != Some(uid) {
+                    ui.data_mut(|data| data.insert_temp(seen_id, uid));
+                    if let Some(i) = focused {
+                        let still = egui::style::ScrollAnimation::none();
+                        ui.scroll_to_rect_animation(rows[i].1, None, still);
+                    }
+                }
+                if let Some(from) = focused {
+                    move_with_keys(ui, &rows, from, actions);
                 }
                 if let Some((uid, dropped)) = drag {
                     reorder(ui, &rows, uid, dropped, palette, actions);
@@ -374,6 +392,14 @@ fn draw_queue_row(
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
     }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            egui::Stroke::new(1.5, palette.text),
+            egui::StrokeKind::Inside,
+        );
+    }
 
     let inside = egui::UiBuilder::new()
         .id(egui::Id::new(("queue_row_inner", uid)))
@@ -443,6 +469,33 @@ fn draw_queue_row(
     });
 
     (row_action, response)
+}
+
+/// Moves the up-next song that has keyboard focus, `rows[from]`, one place for
+/// each Alt+Up or Alt+Down, and keeps it in view.
+fn move_with_keys(
+    ui: &mut egui::Ui,
+    rows: &[(u64, egui::Rect)],
+    from: usize,
+    actions: &mut Vec<Action>,
+) {
+    let (up, down) = ui.input_mut(|i| {
+        (
+            i.count_and_consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp),
+            i.count_and_consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown),
+        )
+    });
+    let to = (from + down).saturating_sub(up).min(rows.len() - 1);
+    if to == from {
+        return;
+    }
+    // Moving down, it lands after the song now at `to`.
+    let before = if to > from { to + 1 } else { to };
+    actions.push(Action::MoveInQueue {
+        uid: rows[from].0,
+        before: rows.get(before).map(|&(uid, _)| uid),
+    });
+    ui.scroll_to_rect_animation(rows[to].1, None, egui::style::ScrollAnimation::none());
 }
 
 /// How close to the list's top or bottom a dragged song scrolls it.
