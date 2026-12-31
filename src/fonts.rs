@@ -5,10 +5,10 @@
 //! has rather than shipping them: nothing added to the download, no font
 //! licence to carry. If none is installed, text looks as it did before.
 //!
-//! egui keeps each font's whole file in memory (Yu Gothic is 14 MB, Hiragino
-//! ~15 MB, Malgun Gothic 13 MB, Microsoft YaHei 19 MB, Segoe UI 1 MB, macOS's
-//! Geneva 0.7 MB), so
-//! every system fallback loads only once a title, name, lyric or search query
+//! Each font's whole file stays in memory (Yu Gothic is 14 MB, Malgun Gothic
+//! 13 MB, Microsoft YaHei 19 MB, Segoe UI 1 MB; macOS's Hiragino W3 8 MB,
+//! Apple SD Gothic Neo 55 MB, Hiragino Sans GB 24 MB, Geneva 0.7 MB), so every
+//! system fallback loads only once a title, name, lyric or search query
 //! actually needs it (see [`notice`]). For CJK ideographs the Japanese font is
 //! tried first because its kanji cover much of Chinese too, and on Linux
 //! Noto Sans CJK covers Japanese, Chinese and Korean in one file.
@@ -442,7 +442,10 @@ fn read_covering(
             if !covers {
                 return None;
             }
-            let mut font = egui::FontData::from_owned(bytes);
+            // egui copies owned bytes for itself, so a font would be in memory
+            // twice. It shares static ones. Leaking them loses nothing: a
+            // loaded font stays until the app quits, and loads only once.
+            let mut font = egui::FontData::from_static(bytes.leak());
             font.index = candidate.index;
             font.tweak.y_offset_factor = candidate.drop;
             Some((index, font))
@@ -653,6 +656,15 @@ mod tests {
                 .values()
                 .all(|c| c.has('\u{A78B}') && !c.has('가') && c.has('A'))
         );
+    }
+
+    #[test]
+    fn a_loaded_font_is_in_memory_once() {
+        let inter = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/Inter-Regular.ttf");
+        let mut known = std::collections::HashMap::new();
+        let (_, font) = read_covering(&[Candidate::new(inter)], &['A'], &[], &mut known).unwrap();
+        // egui clones the data to keep its own: the clone must share the bytes.
+        assert_eq!(font.clone().font.as_ptr(), font.font.as_ptr());
     }
 
     #[test]
