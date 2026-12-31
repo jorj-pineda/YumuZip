@@ -234,6 +234,16 @@ pub enum PlaylistContinuation {
     },
 }
 
+impl PlaylistContinuation {
+    /// What tells this page from the others of its playlist.
+    pub fn token(&self) -> &str {
+        match self {
+            Self::RustyPipe { ctoken, .. } => ctoken,
+            Self::TvBrowse { token } => token,
+        }
+    }
+}
+
 /// One section (Playlists or Albums) of the signed-in user's YouTube Music
 /// library. Preserves a remaining continuation token and seen-token set when a
 /// large library exceeds the per-batch page cap so the user can browse loaded
@@ -472,6 +482,11 @@ pub enum Event {
     CollectionLoaded {
         request: u64,
         result: Result<Detail, String>,
+    },
+    /// More songs of a long playlist picked from a menu loaded.
+    CollectionPageLoaded {
+        request: u64,
+        result: Result<PlaylistPage, String>,
     },
     /// Another page of tracks for an open playlist finished loading.
     PlaylistMoreLoaded {
@@ -1621,6 +1636,18 @@ impl Backend {
                 id,
                 result,
             }
+        });
+    }
+
+    /// Like [`Self::load_playlist_more`], for a playlist picked from a menu.
+    pub fn load_collection_page(
+        &self,
+        request: u64,
+        auth_attempt: Option<u64>,
+        next: PlaylistContinuation,
+    ) {
+        self.fetch_page_as(auth_attempt, next, move |result| {
+            Event::CollectionPageLoaded { request, result }
         });
     }
 
