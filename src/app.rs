@@ -589,7 +589,7 @@ impl App {
             Some(cur) if next && cur < len => cur + 1,
             _ => len,
         };
-        let uids = self.queue_tracks_at(tracks, at, true);
+        let uids = self.queue_tracks_at(tracks, at, None, true);
         if next && at > 0 {
             self.playback.play_next_uids.extend(uids);
         }
@@ -614,29 +614,54 @@ impl App {
         // stopped by an error or the sleep timer.
         let current = playback.index.and_then(|i| playback.queue.get(i));
         let ran_out = current.is_some_and(|item| self.autoplay_waits == Some(item.uid));
-        let uids = self.queue_tracks_at(tracks, at, collection.queued.is_empty() || ran_out);
-        // Shuffle turned on meanwhile puts them back together when it goes off.
+        // Play now under shuffle shuffles the whole playlist, so its later
+        // songs go anywhere after the playing one and those to play next.
+        let shuffled = playback.shuffle && collection.place == QueuePlace::Now;
+        let mix_from = shuffled.then(|| {
+            let start = playback.index.map_or(0, |cur| cur + 1);
+            let up_next = playback.queue[start..at].iter();
+            start + up_next.take_while(|item| play_next(&item.uid)).count()
+        });
+        let carry_on = collection.queued.is_empty() || ran_out;
+        let uids = self.queue_tracks_at(tracks, at, mix_from, carry_on);
         let playback = &mut self.playback;
-        if let Some(order) = &mut playback.unshuffled_order
-            && let Some(last) = order.iter().rposition(ours)
-        {
-            // Songs already played do not matter there.
-            let up_next = playback.index.map_or(0, |cur| cur + 1);
-            let played = &playback.queue[..up_next];
-            let played = |uid: &u64| played.iter().any(|item| item.uid == *uid);
-            let rest = order[last + 1..].iter();
-            let kept = rest.take_while(|uid| played(uid) || collection.play_next.contains(uid));
-            let at = last + 1 + kept.count();
+        if collection.place == QueuePlace::Now {
+            playback.from_uids.extend(&uids);
+        }
+        // Shuffle turned on meanwhile puts them back together when it goes off.
+        if let Some(order) = &mut playback.unshuffled_order {
+            let at = if let Some(last) = order.iter().rposition(ours) {
+                // Songs already played do not matter there.
+                let up_next = playback.index.map_or(0, |cur| cur + 1);
+                let played = &playback.queue[..up_next];
+                let played = |uid: &u64| played.iter().any(|item| item.uid == *uid);
+                let rest = order[last + 1..].iter();
+                let kept = rest.take_while(|uid| played(uid) || collection.play_next.contains(uid));
+                last + 1 + kept.count()
+            } else if shuffled {
+                // Behind all that was up next, also what was added since.
+                let start = playback.index.map_or(0, |cur| cur + 1);
+                for item in &playback.queue[start..] {
+                    if !uids.contains(&item.uid) && !order.contains(&item.uid) {
+                        order.push(item.uid);
+                    }
+                }
+                order.len()
+            } else {
+                // Queued last and in order already.
+                return;
+            };
             order.splice(at..at, uids);
         }
     }
 
-    /// Queues songs at `at`. If the queue had stopped right before them, they
-    /// play when `carry_on`.
+    /// Queues songs at `at`, or mixed with those from `mix_from` up to there.
+    /// If the queue had stopped right before them, they play when `carry_on`.
     fn queue_tracks_at(
         &mut self,
         tracks: Vec<crate::backend::PlayTrack>,
         at: usize,
+        mix_from: Option<usize>,
         carry_on: bool,
     ) -> Vec<u64> {
         let items: Vec<_> = tracks
@@ -650,7 +675,13 @@ impl App {
             self.start_queue_index(0);
             return uids;
         };
-        self.playback.queue.splice(at..at, items);
+        if let Some(from) = mix_from {
+            let queued = self.playback.queue.drain(from..at).collect();
+            let mixed = ui::player_bar::mix(queued, items);
+            self.playback.queue.splice(from..from, mixed);
+        } else {
+            self.playback.queue.splice(at..at, items);
+        }
         if carry_on && self.playback.status == PlayStatus::Stopped && at == cur + 1 {
             // The queue had finished: play what was added instead of
             // stranding it.
@@ -677,8 +708,10 @@ impl App {
             self.autoplay_waits = Some(seed);
         }
         if place == QueuePlace::Now {
-            // It replaces the queue, and all still on its way there.
-            self.playback.collections.clear();
+            // It replaces the queue, and all still on its way there. Until it
+            // does, one that is partly there still gets the rest.
+            let collections = &mut self.playback.collections;
+            collections.retain(|collection| !collection.queued.is_empty());
         }
         self.playback.collection_error = None;
         self.collection_request += 1;
@@ -724,9 +757,10 @@ impl App {
         match result {
             Ok(detail) => {
                 collection.songs = ui::detail::collection_songs(&detail);
-                // Add to queue takes all of a long playlist, page by page.
+                // Play now and Add to queue take all of a long playlist, page
+                // by page.
                 if let Detail::Playlist(playlist) = detail
-                    && collection.place == QueuePlace::Last
+                    && collection.place != QueuePlace::Next
                 {
                     collection.playlist = Some(playlist);
                 }
@@ -737,8 +771,8 @@ impl App {
         self.queue_loaded_collections();
     }
 
-    /// Asks for the next page of a playlist being added to the queue, if it
-    /// has one.
+    /// Asks for the next page of a playlist being played or added to the
+    /// queue, if it has one.
     fn load_collection_page(&mut self, request: u64) {
         let mut collections = self.playback.collections.iter_mut();
         let Some(collection) = collections.find(|c| c.request == request) else {
@@ -818,10 +852,11 @@ impl App {
                 }
                 let newest = self.playback.queue.iter().map(|item| item.uid).max();
                 match collection.place {
-                    QueuePlace::Now => {
+                    QueuePlace::Now if collection.queued.is_empty() => {
                         // Starting a queue drops what is on its way to the
                         // old one; these were picked for this one.
-                        let later = std::mem::take(&mut self.playback.collections);
+                        let later = self.playback.collections.split_off(at);
+                        at = 0;
                         self.apply(Action::PlayQueue {
                             tracks: songs,
                             start_index: 0,
@@ -830,7 +865,7 @@ impl App {
                         self.playback.collections = later;
                     }
                     QueuePlace::Next => self.queue_tracks(songs, true),
-                    QueuePlace::Last => self.queue_more(songs, &collection),
+                    QueuePlace::Now | QueuePlace::Last => self.queue_more(songs, &collection),
                 }
                 let entries = self.playback.queue.iter().map(|item| item.uid);
                 let new = entries.filter(|&uid| Some(uid) > newest);
@@ -1936,9 +1971,10 @@ impl App {
                     return;
                 }
                 if let Some(index) = self.playback.index_of_uid(uid) {
+                    // One already playing still gets the rest of its songs.
                     self.playback
                         .collections
-                        .retain(|c| c.place != QueuePlace::Now);
+                        .retain(|c| c.place != QueuePlace::Now || !c.queued.is_empty());
                     self.start_queue_index(index);
                     self.queue_loaded_collections();
                 }
@@ -11040,39 +11076,47 @@ mod tests {
         assert!(app.playback.collection_error.is_some());
     }
 
-    #[test]
-    fn add_to_queue_takes_every_page_of_a_long_playlist() {
-        use crate::backend::{PlaylistContinuation, PlaylistDetail, PlaylistPage, TrackRow};
-        let rows = |songs: &[&str]| -> Vec<TrackRow> {
-            let tracks = songs
-                .iter()
-                .map(|id| crate::backend::PlayTrack::from_song_row(&song(id)));
-            tracks.map(|t| TrackRow::from_play_track(&t)).collect()
+    fn playlist_page(songs: &[&str], token: &str) -> crate::backend::PlaylistPage {
+        let tracks = songs.iter().map(|id| {
+            let track = crate::backend::PlayTrack::from_song_row(&song(id));
+            crate::backend::TrackRow::from_play_track(&track)
+        });
+        let next = || crate::backend::PlaylistContinuation::TvBrowse {
+            token: token.into(),
         };
-        let next = |token: &str| {
-            (!token.is_empty()).then(|| PlaylistContinuation::TvBrowse {
-                token: token.into(),
-            })
-        };
-        let first = |request, songs: &[&str], token: &str| Event::CollectionLoaded {
+        crate::backend::PlaylistPage {
+            tracks: tracks.collect(),
+            next_page: (!token.is_empty()).then(next),
+        }
+    }
+
+    /// The first songs of a playlist, with more under `token` unless empty.
+    fn playlist_answer(request: u64, songs: &[&str], token: &str) -> Event {
+        let page = playlist_page(songs, token);
+        Event::CollectionLoaded {
             request,
-            result: Ok(Detail::Playlist(PlaylistDetail {
+            result: Ok(Detail::Playlist(crate::backend::PlaylistDetail {
                 id: "VLPL1".into(),
                 title: "Long".into(),
                 subtitle: String::new(),
                 artwork: None,
                 description: None,
-                tracks: rows(songs),
-                next_page: next(token),
+                tracks: page.tracks,
+                next_page: page.next_page,
             })),
-        };
-        let page = |request, songs: &[&str], token: &str| Event::CollectionPageLoaded {
+        }
+    }
+
+    fn page_answer(request: u64, songs: &[&str], token: &str) -> Event {
+        Event::CollectionPageLoaded {
             request,
-            result: Ok(PlaylistPage {
-                tracks: rows(songs),
-                next_page: next(token),
-            }),
-        };
+            result: Ok(playlist_page(songs, token)),
+        }
+    }
+
+    #[test]
+    fn add_to_queue_takes_every_page_of_a_long_playlist() {
+        let (first, page) = (playlist_answer, page_answer);
 
         // Songs join as they come. The first ones let later picks through,
         // and the rest still go before those.
@@ -11224,6 +11268,111 @@ mod tests {
         app.apply(Action::ClearUpNext);
         app.handle(page(long, &["y"], ""));
         assert_eq!(queue_ids(&app), "a");
+    }
+
+    #[test]
+    fn play_now_takes_every_page_of_a_long_playlist() {
+        let play = |app: &mut App| {
+            app.apply(Action::QueueCollection {
+                page: Page::detail(DetailKind::Playlist, "VLPL1".into(), "Long".into()),
+                place: QueuePlace::Now,
+            });
+            app.collection_request
+        };
+        // The first songs replace the queue and play; the rest join them, and
+        // are the playlist's too.
+        let mut app = app_with_queue(&["a", "b"]);
+        let long = play(&mut app);
+        let album = pick(&mut app, QueuePlace::Last);
+        app.handle(playlist_answer(long, &["p", "q"], "2"));
+        app.handle(album_answer(album, &["x"]));
+        assert_eq!(queue_ids(&app), "pqx");
+        let generation = app.playback.generation;
+        app.apply(Action::JumpToQueue(app.playback.queue[1].uid));
+        app.handle(page_answer(long, &["r", "s"], "3"));
+        app.handle(page_answer(long, &["t"], ""));
+        assert_eq!(queue_ids(&app), "pqrstx");
+        assert_eq!(app.playback.current_id(), Some("q"));
+        assert_eq!(app.playback.generation, generation + 1, "q plays on");
+        assert_eq!(app.playback.collection_notice(), None);
+        app.apply(Action::JumpToQueue(app.playback.queue[4].uid));
+        assert_eq!(app.playback.playing_from(), Some("VLPL1"));
+        app.apply(Action::JumpToQueue(app.playback.queue[5].uid));
+        assert_eq!(app.playback.playing_from(), None);
+
+        // Playing something else drops the rest.
+        let long = play(&mut app);
+        app.handle(playlist_answer(long, &["p"], "2"));
+        app.apply(Action::PlayQueue {
+            tracks: vec![crate::backend::PlayTrack::from_song_row(&song("z"))],
+            start_index: 0,
+            from: None,
+        });
+        app.handle(page_answer(long, &["q"], ""));
+        assert_eq!(queue_ids(&app), "z");
+
+        // Unless that cannot load, so the playlist plays on.
+        for loads in [true, false] {
+            let long = play(&mut app);
+            app.handle(playlist_answer(long, &["p"], "2"));
+            let album = pick(&mut app, QueuePlace::Now);
+            app.handle(page_answer(long, &["q"], "3"));
+            app.handle(album_answer(album, if loads { &["x"] } else { &[] }));
+            app.handle(page_answer(long, &["r"], ""));
+            assert_eq!(queue_ids(&app), if loads { "x" } else { "pqr" });
+        }
+
+        // Shuffle mixes the later songs in, after one picked to play next and
+        // before an album added since. Turning it off puts them in order.
+        let mut app = app_with_queue(&["a"]);
+        app.apply(Action::ToggleShuffle);
+        let long = play(&mut app);
+        let album = pick(&mut app, QueuePlace::Last);
+        app.handle(playlist_answer(
+            long,
+            &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+            "2",
+        ));
+        app.handle(album_answer(album, &["x"]));
+        app.apply(Action::PlayNext(crate::backend::PlayTrack::from_song_row(
+            &song("n"),
+        )));
+        let before = queue_ids(&app);
+        let more: Vec<String> = ('A'..='Z').map(String::from).collect();
+        let more: Vec<&str> = more.iter().map(String::as_str).collect();
+        app.handle(page_answer(long, &more, ""));
+        let queue = queue_ids(&app);
+        assert!(queue.starts_with("0n") && queue.ends_with('x'), "{queue}");
+        let old: String = queue.chars().filter(|c| !c.is_uppercase()).collect();
+        assert_eq!(old, before);
+        let mixed = &queue[2..queue.len() - 1];
+        let added: String = mixed.chars().filter(|c| c.is_uppercase()).collect();
+        assert_eq!(added.len(), 26);
+        assert_ne!(added, more.concat());
+        assert!(!mixed.ends_with(&added), "mixed in, not after: {queue}");
+        app.apply(Action::ToggleShuffle);
+        assert_eq!(queue_ids(&app), format!("0n123456789{}x", more.concat()));
+
+        // Also when its first songs were removed meanwhile.
+        let mut app = app_with_queue(&["a"]);
+        app.apply(Action::ToggleShuffle);
+        let long = play(&mut app);
+        app.handle(playlist_answer(long, &["0"], "2"));
+        for id in ["x", "y"] {
+            let track = crate::backend::PlayTrack::from_song_row(&song(id));
+            app.apply(Action::AddToQueue(track));
+        }
+        app.apply(Action::JumpToQueue(app.playback.queue[1].uid));
+        app.apply(Action::RemoveFromQueue(app.playback.queue[0].uid));
+        app.handle(page_answer(long, &more, ""));
+        assert_ne!(queue_ids(&app), format!("xy{}", more.concat()));
+        app.apply(Action::ToggleShuffle);
+        assert_eq!(queue_ids(&app), format!("xy{}", more.concat()));
+
+        // Play next still takes only the first songs.
+        let long = pick(&mut app, QueuePlace::Next);
+        app.handle(playlist_answer(long, &["p"], "2"));
+        assert_eq!(app.playback.collection_notice(), None);
     }
 
     #[test]
