@@ -33,8 +33,8 @@ browser, Electron or telemetry.
 - Get suggestions as you type and search songs, artists, albums and playlists.
 - Open the queue beside the page you're browsing, start a radio station
   from a song or let autoplay pick what comes next.
-- Right-click an album or playlist on Home to play it, queue it or copy its
-  link.
+- Right-click an album or playlist on Home, in Search or in your library to
+  play it, queue it or copy its link.
 - Like a track, save it to a playlist and revisit your library.
 - Find songs you played again under History, kept on your computer.
 - Read lyrics when available or switch to the Mini player with
