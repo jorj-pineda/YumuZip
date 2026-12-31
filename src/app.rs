@@ -730,7 +730,14 @@ impl App {
             pages: HashSet::new(),
         });
         let library_only = page.is_library_playlist();
-        if let Some((detail, seen)) = self.detail.get_cached(kind, id, library_only) {
+        // The open page may have more songs than its cached copy, or none.
+        let here = match &self.detail.current {
+            Some(DetailLoad::Loaded(detail)) if self.page.same_destination(&page) => {
+                Some((detail.clone(), self.detail.seen_tv_continuations.clone()))
+            }
+            _ => self.detail.get_cached(kind, id, library_only),
+        };
+        if let Some((detail, seen)) = here {
             if let Some(collection) = self.playback.collections.back_mut() {
                 collection.pages = seen;
             }
@@ -11268,6 +11275,30 @@ mod tests {
         app.apply(Action::ClearUpNext);
         app.handle(page(long, &["y"], ""));
         assert_eq!(queue_ids(&app), "a");
+    }
+
+    #[test]
+    fn a_picked_playlist_starts_from_the_songs_its_open_page_has() {
+        let mut app = app_with_queue(&["a"]);
+        app.page = Page::detail(DetailKind::Playlist, "VLPL1".into(), "Long".into());
+        let Event::CollectionLoaded { result, .. } = playlist_answer(0, &["p", "q"], "3") else {
+            unreachable!();
+        };
+        app.detail.current = Some(DetailLoad::Loaded(result.unwrap()));
+        app.detail.seen_tv_continuations.insert("2".into());
+        app.apply(Action::QueueCollection {
+            page: app.page.clone(),
+            place: QueuePlace::Now,
+        });
+        assert_eq!(queue_ids(&app), "pq", "at once, though not cached");
+        assert_eq!(app.playback.current_id(), Some("p"));
+        let request = app.collection_request;
+        app.handle(page_answer(request, &["r"], "4"));
+        assert_eq!(queue_ids(&app), "pqr");
+        // A page that leads back to one the open page had is a loop.
+        app.handle(page_answer(request, &["p"], "2"));
+        assert_eq!(queue_ids(&app), "pqr");
+        assert!(app.playback.collection_error.is_some());
     }
 
     #[test]
