@@ -1301,6 +1301,31 @@ pub fn track_context_menu(
     play_now
 }
 
+/// The menu of an album or playlist card: `Go to artist` when its page is
+/// known, and `Copy link`.
+pub fn collection_context_menu(response: &egui::Response, row: &Row, actions: &mut Vec<Action>) {
+    context_menu(response, |ui, _| {
+        let artist = row
+            .artists
+            .iter()
+            .find_map(|a| Some((a.id.as_ref()?, &a.name)));
+        let link = crate::player::collection_url(&row.id);
+        if let Some((id, name)) = artist
+            && super::clicked(&ui.button("Go to artist"))
+        {
+            let page = Page::detail(DetailKind::Artist, id.clone(), name.clone());
+            actions.push(Action::Open(page));
+            ui.close();
+        }
+        if let Some(link) = link
+            && super::clicked(&ui.button("Copy link"))
+        {
+            ui.ctx().copy_text(link);
+            ui.close();
+        }
+    });
+}
+
 /// How a [`context_menu`] was opened, for its items.
 pub struct MenuOpened {
     /// From the keyboard or a screen reader, not by a right-click.
