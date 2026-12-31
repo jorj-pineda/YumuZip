@@ -32,7 +32,8 @@ out=$root/target/verify-yumuzip
 ui=$out/ui
 binary=$root/target/release/yumuzip
 state=$out/$run/state
-evidence=$out/$run/evidence
+# Each launch gets its own, so its shots always belong to its build.txt.
+evidence=$(cat "$state/evidence" 2>/dev/null || true)
 home=$state/home
 data=$home/Library/Application\ Support/Yumu
 
@@ -60,7 +61,9 @@ launch() {
     # This worktree's own target folder: a shared one can hold another branch's build.
     (cd "$root" && CARGO_TARGET_DIR=$root/target cargo build --release --locked)
 
+    evidence=$out/$run/evidence/$(date +%Y%m%d-%H%M%S)
     mkdir -p "$data" "$evidence"
+    echo "$evidence" >"$state/evidence"
     # Playback tools are a 100 MB download, so clone the user's when they are
     # there. Nothing else, least of all the sign-in, comes from their folder.
     local tools=$HOME/Library/Application\ Support/Yumu/tools
@@ -126,6 +129,7 @@ data_file() {
 }
 
 cleanup() {
+    [[ -e $state ]] || die "run \"$run\" has nothing to clean up"
     if running; then
         local id; id=$(pid)
         kill "$id"
