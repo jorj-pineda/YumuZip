@@ -34,7 +34,7 @@ fn page_for(row: &Row, kind: DetailKind, from_library: bool) -> Page {
         // The user's own playlists may be private: they load signed in.
         return Page::library_playlist(row.id.clone(), row.title.clone());
     }
-    if row.id.starts_with("RD") {
+    if crate::backend::is_mix(&row.id) {
         // A mix is named after its artist.
         return Page::detail(kind, row.id.clone(), format!("{} mix", row.title));
     }
@@ -347,6 +347,11 @@ mod tests {
         assert_eq!(
             page_for(&row("RDEM1"), DetailKind::Playlist, false),
             Page::detail(DetailKind::Playlist, "RDEM1".into(), "T mix".into())
+        );
+        // Made by YouTube Music's editors: a playlist, not a mix.
+        assert_eq!(
+            page_for(&row("RDCLAK1"), DetailKind::Playlist, false),
+            Page::detail(DetailKind::Playlist, "RDCLAK1".into(), "T".into())
         );
     }
 }

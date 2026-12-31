@@ -3177,6 +3177,12 @@ fn home_failure(e: &rustypipe::error::Error) -> String {
     }
 }
 
+/// Whether a playlist's id is that of a mix, an endless radio. Playlists made
+/// by YouTube Music's editors ("RDCLAK…") are not, though theirs look like it.
+pub fn is_mix(id: &str) -> bool {
+    id.starts_with("RD") && !id.starts_with("RDCLAK")
+}
+
 async fn fetch_detail(
     client: &RustyPipe,
     kind: DetailKind,
@@ -3189,7 +3195,7 @@ async fn fetch_detail(
         // A mix is a radio, not a saved playlist: its songs come from the
         // radio call, and it has no title of its own (the page keeps the
         // one it was opened with).
-        DetailKind::Playlist if id.starts_with("RD") => {
+        DetailKind::Playlist if is_mix(id) => {
             let radio = query.music_radio(id).await?;
             Detail::Playlist(PlaylistDetail {
                 id: id.to_string(),
