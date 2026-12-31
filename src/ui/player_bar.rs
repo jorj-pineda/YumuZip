@@ -71,6 +71,9 @@ pub struct Collection {
     pub failed: Option<String>,
     /// Its queue entries so far, which the next ones go after.
     pub queued: HashSet<u64>,
+    /// Queue entries that were to play next when shuffle went off, which
+    /// forgets them. The rest of the songs still go after those.
+    pub play_next: HashSet<u64>,
     /// A long playlist as far as it has loaded, to go on from.
     pub playlist: Option<PlaylistDetail>,
     /// The pages asked for, so a list that leads back to one ends there.
@@ -288,6 +291,9 @@ impl PlaybackState {
         } else {
             let original = self.unshuffled_order.take();
             let play_next = std::mem::take(&mut self.play_next_uids);
+            for collection in &mut self.collections {
+                collection.play_next.extend(&play_next);
+            }
             let Some(original) = original else {
                 return;
             };

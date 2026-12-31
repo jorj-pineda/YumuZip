@@ -595,31 +595,39 @@ impl App {
         }
     }
 
-    /// Queues more songs of a playlist after its entries in `queued`, or at
-    /// the end when those are gone.
-    fn queue_more(&mut self, tracks: Vec<crate::backend::PlayTrack>, queued: &HashSet<u64>) {
+    /// Queues more songs of a picked `collection` after its entries, or at the
+    /// end when those are gone.
+    fn queue_more(&mut self, tracks: Vec<crate::backend::PlayTrack>, collection: &Collection) {
         let playback = &self.playback;
-        let ours = |uid: &u64| queued.contains(uid);
+        let ours = |uid: &u64| collection.queued.contains(uid);
+        let play_next =
+            |uid| playback.play_next_uids.contains(uid) || collection.play_next.contains(uid);
         let mut at = playback.queue.len();
         if let Some(last) = playback.queue.iter().rposition(|item| ours(&item.uid)) {
             // Not among the songs already played, nor before a song picked to
             // play next.
             at = last.max(playback.index.unwrap_or(0)) + 1;
             let up_next = playback.queue[at..].iter();
-            at += up_next
-                .take_while(|item| playback.play_next_uids.contains(&item.uid))
-                .count();
+            at += up_next.take_while(|item| play_next(&item.uid)).count();
         }
         // Later pages carry on a queue that ran out waiting for them, not one
         // stopped by an error or the sleep timer.
         let current = playback.index.and_then(|i| playback.queue.get(i));
         let ran_out = current.is_some_and(|item| self.autoplay_waits == Some(item.uid));
-        let uids = self.queue_tracks_at(tracks, at, queued.is_empty() || ran_out);
+        let uids = self.queue_tracks_at(tracks, at, collection.queued.is_empty() || ran_out);
         // Shuffle turned on meanwhile puts them back together when it goes off.
-        if let Some(order) = &mut self.playback.unshuffled_order
+        let playback = &mut self.playback;
+        if let Some(order) = &mut playback.unshuffled_order
             && let Some(last) = order.iter().rposition(ours)
         {
-            order.splice(last + 1..last + 1, uids);
+            // Songs already played do not matter there.
+            let up_next = playback.index.map_or(0, |cur| cur + 1);
+            let played = &playback.queue[..up_next];
+            let played = |uid: &u64| played.iter().any(|item| item.uid == *uid);
+            let rest = order[last + 1..].iter();
+            let kept = rest.take_while(|uid| played(uid) || collection.play_next.contains(uid));
+            let at = last + 1 + kept.count();
+            order.splice(at..at, uids);
         }
     }
 
@@ -684,6 +692,7 @@ impl App {
             loading: true,
             failed: None,
             queued: HashSet::new(),
+            play_next: HashSet::new(),
             playlist: None,
             pages: HashSet::new(),
         });
@@ -821,7 +830,7 @@ impl App {
                         self.playback.collections = later;
                     }
                     QueuePlace::Next => self.queue_tracks(songs, true),
-                    QueuePlace::Last => self.queue_more(songs, &collection.queued),
+                    QueuePlace::Last => self.queue_more(songs, &collection),
                 }
                 let entries = self.playback.queue.iter().map(|item| item.uid);
                 let new = entries.filter(|&uid| Some(uid) > newest);
@@ -11122,8 +11131,34 @@ mod tests {
         app.apply(Action::PlayNext(crate::backend::PlayTrack::from_song_row(
             &song("n"),
         )));
+        app.apply(Action::ToggleShuffle);
+        app.apply(Action::ToggleShuffle);
         app.handle(page(long, &["t"], ""));
         assert_eq!(queue_ids(&app), "aprsntx");
+        // Once all are there, it can be dragged like any other.
+        let uid = app.playback.queue[4].uid;
+        app.apply(Action::MoveInQueue { uid, before: None });
+        app.apply(Action::ToggleShuffle);
+        app.apply(Action::ToggleShuffle);
+        assert_eq!(queue_ids(&app), "aprstxn");
+
+        // Also when shuffle goes off, on, and off again around a page.
+        let mut app = app_with_queue(&["a"]);
+        let long = pick(&mut app, QueuePlace::Last);
+        app.handle(first(long, &["p"], "2"));
+        app.apply(Action::AddToQueue(
+            crate::backend::PlayTrack::from_song_row(&song("x")),
+        ));
+        app.apply(Action::JumpToQueue(app.playback.queue[2].uid));
+        app.apply(Action::PlayNext(crate::backend::PlayTrack::from_song_row(
+            &song("n"),
+        )));
+        for _ in 0..3 {
+            app.apply(Action::ToggleShuffle);
+        }
+        app.handle(page(long, &["q", "r"], ""));
+        app.apply(Action::ToggleShuffle);
+        assert_eq!(queue_ids(&app), "apxnqr");
 
         // A queue that ran out waiting for a page plays on, but one that an
         // error stopped does not.
