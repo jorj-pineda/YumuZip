@@ -431,18 +431,16 @@ pub fn song_url(video_id: &str) -> String {
     format!("https://music.youtube.com/watch?v={video_id}")
 }
 
-/// The link to share for an album or playlist. A mix of an artist the user
-/// follows has none: it belongs to the account.
+/// The link to share for an album or playlist. Liked Music and a mix of an
+/// artist the user follows have none: they belong to the account, and anyone
+/// else would open their own.
 pub fn collection_url(id: &str) -> Option<String> {
-    if id.starts_with("RDEM") {
-        return None;
+    if id.starts_with("MPRE") {
+        return Some(format!("https://music.youtube.com/browse/{id}"));
     }
-    Some(if id.starts_with("MPRE") {
-        format!("https://music.youtube.com/browse/{id}")
-    } else {
-        let list = id.strip_prefix("VL").unwrap_or(id);
-        format!("https://music.youtube.com/playlist?list={list}")
-    })
+    let list = id.strip_prefix("VL").unwrap_or(id);
+    let personal = list == "LM" || list.starts_with("RDEM");
+    (!personal).then(|| format!("https://music.youtube.com/playlist?list={list}"))
 }
 
 /// Start yt-dlp for a YouTube Music track and return its audio as it arrives.

@@ -10,7 +10,7 @@ use eframe::egui::{self, Align, CornerRadius, Label, Layout, RichText, Stroke};
 
 use super::artwork::{self, ArtStyle, ArtworkCache};
 use super::detail::{
-    SongPlace, draw_nav_row, draw_track_credits, register_offscreen_track_credits, row_art_style,
+    SongPlace, draw_collection_row, draw_track_credits, register_offscreen_track_credits,
     track_context_menu,
 };
 use super::{Action, Page};
@@ -411,14 +411,8 @@ pub fn show(
                 .show(ui, |ui| {
                     for (index, row) in rows.iter().enumerate() {
                         if let Some(kind) = detail_kind {
-                            if draw_nav_row(ui, row, row_art_style(kind), artwork, palette, actions)
-                            {
-                                actions.push(Action::Open(Page::detail(
-                                    kind,
-                                    row.id.clone(),
-                                    row.title.clone(),
-                                )));
-                            }
+                            let page = || Page::detail(kind, row.id.clone(), row.title.clone());
+                            draw_collection_row(ui, row, kind, page, artwork, palette, actions);
                         } else if draw_song_row(
                             ui,
                             row,

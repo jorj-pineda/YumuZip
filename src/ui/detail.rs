@@ -825,7 +825,8 @@ fn show_row_section(
     ui.label(RichText::new(heading).strong().size(16.0));
     ui.add_space(4.0);
     for row in items {
-        if draw_nav_row(ui, row, art_style, artwork, palette, actions) {
+        let response = draw_nav_row(ui, row, art_style, artwork, palette, actions);
+        if super::clicked(&response) {
             actions.push(Action::Open(Page::detail(
                 kind,
                 row.id.clone(),
@@ -835,7 +836,7 @@ fn show_row_section(
     }
 }
 
-pub fn row_art_style(kind: DetailKind) -> ArtStyle {
+fn row_art_style(kind: DetailKind) -> ArtStyle {
     match kind {
         DetailKind::Artist => ArtStyle::RowCircle,
         DetailKind::Album | DetailKind::Playlist => ArtStyle::RowSquare,
@@ -843,16 +844,15 @@ pub fn row_art_style(kind: DetailKind) -> ArtStyle {
 }
 
 /// Draw a clickable list row (album, artist, or playlist) with hover highlight,
-/// optional cover thumbnail, and keyboard focus outline. Returns `true` when
-/// activated.
-pub fn draw_nav_row(
+/// optional cover thumbnail, and keyboard focus outline.
+fn draw_nav_row(
     ui: &mut egui::Ui,
     row: &Row,
     art_style: ArtStyle,
     artwork: &ArtworkCache,
     palette: &Palette,
     actions: &mut Vec<Action>,
-) -> bool {
+) -> egui::Response {
     let height = if row.artwork.is_some() { 52.0 } else { 48.0 };
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
@@ -868,7 +868,7 @@ pub fn draw_nav_row(
         // Keep the parent's auto-ID counter in sync with the skipped `new_child`
         // below so scrolling never shifts widget IDs after this row.
         ui.skip_ahead_auto_ids(1);
-        return super::clicked(&response);
+        return response;
     }
     if response.hovered() {
         ui.painter()
@@ -913,7 +913,7 @@ pub fn draw_nav_row(
             }
         });
     });
-    super::clicked(&response)
+    response
 }
 
 /// Draw clickable inline artist and album links for a song row's subtitle line,
@@ -1301,13 +1301,37 @@ pub fn track_context_menu(
     play_now
 }
 
-/// The menu of an album or playlist card: `Play now`, `Play next`,
+/// A row of a list of albums, artists or playlists, which opens `page`. An
+/// album or playlist has a menu.
+pub fn draw_collection_row(
+    ui: &mut egui::Ui,
+    row: &Row,
+    kind: DetailKind,
+    page: impl Fn() -> Page,
+    artwork: &ArtworkCache,
+    palette: &Palette,
+    actions: &mut Vec<Action>,
+) {
+    // Told apart by what they list, not only by place: a menu left open while
+    // the list changes must not act on what took the row's place.
+    let row_ui =
+        |ui: &mut egui::Ui| draw_nav_row(ui, row, row_art_style(kind), artwork, palette, actions);
+    let response = ui.push_id(&row.id, row_ui).inner;
+    if kind != DetailKind::Artist {
+        collection_context_menu(&response, row, &page, actions);
+    }
+    if super::clicked(&response) {
+        actions.push(Action::Open(page()));
+    }
+}
+
+/// The menu of an album or playlist: `Play now`, `Play next`,
 /// `Add to queue`, `Go to artist` when its page is known, and `Copy link`.
-/// `page` is what the card opens.
+/// `page` is what its card or row opens.
 pub fn collection_context_menu(
     response: &egui::Response,
     row: &Row,
-    page: &Page,
+    page: impl Fn() -> Page,
     actions: &mut Vec<Action>,
 ) {
     context_menu(response, |ui, opened| {
@@ -1322,7 +1346,7 @@ pub fn collection_context_menu(
             }
             if super::clicked(&item) {
                 actions.push(Action::QueueCollection {
-                    page: page.clone(),
+                    page: page(),
                     place,
                 });
                 ui.close();

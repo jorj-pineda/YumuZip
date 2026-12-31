@@ -195,7 +195,7 @@ fn draw_section(
                     }
                     let page = page_for(row, kind, from_library);
                     if !matches!(page.detail_key(), Some((DetailKind::Artist, _))) {
-                        collection_context_menu(&card, row, &page, actions);
+                        collection_context_menu(&card, row, || page.clone(), actions);
                     }
                     if super::clicked(&card) {
                         actions.push(Action::Open(page));

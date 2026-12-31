@@ -10932,6 +10932,61 @@ mod tests {
         assert_eq!(app.playback.collection_notice(), None);
     }
 
+    /// Right-clicks the card or row called `title` on the open page and picks
+    /// `item` from its menu. Gives nothing when the menu does not have it.
+    fn choose(
+        ctx: &egui::Context,
+        app: &mut App,
+        title: &str,
+        item: &str,
+    ) -> Option<egui::PlatformOutput> {
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 1000.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+            output.platform_output
+        };
+        // On the page: the sidebar lists the user's playlists too.
+        let node = |output: &egui::PlatformOutput, label: &str| {
+            let tree = output.accesskit_update.as_ref().expect("accesskit is on");
+            let mut nodes = tree.nodes.iter();
+            nodes.find_map(|(id, node)| {
+                let bounds = node.bounds().filter(|bounds| bounds.x0 > 220.0)?;
+                (node.label() == Some(label)).then_some((*id, bounds))
+            })
+        };
+        let (_, at) = node(&draw(app, vec![]), title).expect("it is on the page");
+        let pos = egui::pos2(at.x0 as f32 + 20.0, at.y0 as f32 + 20.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(app, vec![egui::Event::PointerMoved(pos), button(true)]);
+        draw(app, vec![button(false)]);
+        let target = node(&draw(app, vec![]), item).map(|(id, _)| id);
+        let click = target.map(|target_node| {
+            egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node,
+                data: None,
+            })
+        });
+        let output = click.map(|click| draw(app, vec![click]));
+        egui::Popup::close_all(ctx);
+        output
+    }
+
     #[test]
     fn album_and_playlist_cards_have_a_menu_and_artist_cards_do_not() {
         let ctx = egui::Context::default();
@@ -10952,59 +11007,12 @@ mod tests {
             top_artists: vec![card("UC2", "Björk")],
             charts: vec![card("VLPL1", "Top 100")],
         });
-        let draw = |app: &mut App, events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1000.0, 1000.0),
-                )),
-                events,
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
-            output.textures_delta.clear();
-            app.apply_actions();
-            output.platform_output
-        };
-        let node = |output: &egui::PlatformOutput, label: &str| {
-            let tree = output.accesskit_update.as_ref().expect("accesskit is on");
-            let mut nodes = tree.nodes.iter();
-            nodes
-                .find(|(_, node)| node.label() == Some(label))
-                .map(|(id, node)| (*id, node.bounds().expect("it is on screen")))
-        };
-        // Right-clicks `card` and picks `item` from its menu, if it has it.
-        let choose = |app: &mut App, card: &str, item: &str| {
-            let (_, at) = node(&draw(app, vec![]), card).expect("the card is shown");
-            let pos = egui::pos2(at.x0 as f32 + 20.0, at.y0 as f32 + 20.0);
-            let button = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Secondary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            draw(app, vec![egui::Event::PointerMoved(pos), button(true)]);
-            draw(app, vec![button(false)]);
-            let target = node(&draw(app, vec![]), item).map(|(id, _)| id);
-            let click = target.map(|target_node| {
-                egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
-                    action: egui::accesskit::Action::Click,
-                    target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node,
-                    data: None,
-                })
-            });
-            let output = click.map(|click| draw(app, vec![click]));
-            egui::Popup::close_all(&ctx);
-            output
-        };
-
         for (item, place) in [
             ("Play next", QueuePlace::Next),
             ("Add to queue", QueuePlace::Last),
             ("Play now", QueuePlace::Now),
         ] {
-            choose(&mut app, "Kid A", item).expect("the album's menu has it");
+            choose(&ctx, &mut app, "Kid A", item).expect("the album's menu has it");
             let picked = app.playback.collections.back().expect("it is loading");
             assert_eq!((picked.title.as_str(), picked.place), ("Kid A", place));
             assert_eq!(app.page, Page::Home, "the album does not open");
@@ -11013,13 +11021,101 @@ mod tests {
             ("Kid A", "https://music.youtube.com/browse/MPRE1"),
             ("Top 100", "https://music.youtube.com/playlist?list=PL1"),
         ] {
-            let output = choose(&mut app, card, "Copy link").expect("the menu has it");
+            let output = choose(&ctx, &mut app, card, "Copy link").expect("the menu has it");
             let copied = egui::OutputCommand::CopyText(link.into());
             assert!(output.commands.contains(&copied), "{card}");
         }
-        assert!(choose(&mut app, "Björk", "Copy link").is_none());
-        choose(&mut app, "Kid A", "Go to artist").expect("its artist is known");
+        assert!(choose(&ctx, &mut app, "Björk", "Copy link").is_none());
+        choose(&ctx, &mut app, "Kid A", "Go to artist").expect("its artist is known");
         assert_eq!(app.page.detail_key(), Some((DetailKind::Artist, "UC1")),);
+    }
+
+    #[test]
+    fn album_and_playlist_rows_have_the_menu_of_their_cards() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app_with_queue(&["a"]);
+        theme::apply(&ctx, &app.palette);
+        let row = |id: &str, title: &str| Row {
+            id: id.into(),
+            ..song(title)
+        };
+        let picks = |app: &mut App, title: &str| {
+            choose(&ctx, app, title, "Add to queue").expect("the row's menu has it");
+            let picked = app.playback.collections.back().expect("it is loading");
+            assert_eq!(picked.title, title);
+        };
+
+        app.page = Page::Search;
+        app.search.query = "a".into();
+        for (kind, id, title) in [
+            (Kind::Albums, "MPRE1", "Kid A"),
+            (Kind::Playlists, "PL1", "Top 100"),
+            (Kind::Artists, "UC2", "Björk"),
+        ] {
+            let rows = Results::Loaded(vec![row(id, title)]);
+            app.search.results.insert(kind, rows);
+        }
+        app.search.kind = Kind::Albums;
+        picks(&mut app, "Kid A");
+        app.search.kind = Kind::Playlists;
+        picks(&mut app, "Top 100");
+        app.search.kind = Kind::Artists;
+        assert!(choose(&ctx, &mut app, "Björk", "Add to queue").is_none());
+        assert_eq!(app.page, Page::Search, "nothing opened");
+
+        app.page = Page::Library;
+        let section = |rows| {
+            Ok(crate::backend::LibrarySection {
+                rows,
+                ..Default::default()
+            })
+        };
+        app.library.state = LibraryLoad::Loaded(Box::new(crate::backend::LibraryData {
+            playlists: section(vec![row("VLLM", "Liked Music"), row("VLPL2", "Late Night")]),
+            albums: section(vec![row("MPRE2", "Amnesiac")]),
+            artists: section(vec![row("UC3", "Portishead")]),
+        }));
+        app.library.tab = LibraryTab::Playlists;
+        picks(&mut app, "Liked Music");
+        picks(&mut app, "Late Night");
+        // A link to Liked Music would open someone else's own.
+        assert!(choose(&ctx, &mut app, "Liked Music", "Copy link").is_none());
+        choose(&ctx, &mut app, "Late Night", "Copy link").expect("it can be shared");
+        app.library.tab = LibraryTab::Albums;
+        picks(&mut app, "Amnesiac");
+        app.library.tab = LibraryTab::Artists;
+        assert!(choose(&ctx, &mut app, "Portishead", "Add to queue").is_none());
+        assert_eq!(app.page, Page::Library, "nothing opened");
+
+        // Rows in the same place on two tabs are told apart, so a menu left
+        // open while the tab changes does not act on the other one's row.
+        let row_id = |app: &mut App, title: &str| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 1000.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let mut nodes = tree.nodes.iter();
+            let on_page = |node: &egui::accesskit::Node| {
+                node.label() == Some(title) && node.bounds().is_some_and(|b| b.x0 > 220.0)
+            };
+            nodes.find(|(_, node)| on_page(node)).unwrap().0
+        };
+        app.library.tab = LibraryTab::Playlists;
+        let playlist = row_id(&mut app, "Liked Music");
+        app.library.tab = LibraryTab::Albums;
+        assert_ne!(playlist, row_id(&mut app, "Amnesiac"));
+        app.page = Page::Search;
+        app.search.kind = Kind::Albums;
+        let album = row_id(&mut app, "Kid A");
+        app.search.kind = Kind::Playlists;
+        assert_ne!(album, row_id(&mut app, "Top 100"));
     }
 
     #[test]
