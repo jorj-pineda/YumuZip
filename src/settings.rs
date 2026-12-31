@@ -128,9 +128,6 @@ impl UpdateChannel {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// A theme this version does not know (saved by a newer one) reads as
-    /// the default rather than discarding the other settings.
-    #[serde(deserialize_with = "theme_or_default")]
     pub theme: ThemeMode,
     /// The accent color picked instead of the theme's own, as "#rrggbb".
     #[serde(default, with = "hex_color")]
@@ -148,13 +145,13 @@ pub struct Settings {
     #[serde(default)]
     pub shuffle: bool,
     /// Whether the queue or the playing song repeats.
-    #[serde(default, deserialize_with = "repeat_or_default")]
+    #[serde(default)]
     pub repeat: RepeatMode,
     /// How Autoplay and Start radio pick follow-up songs.
-    #[serde(default, deserialize_with = "radio_mode_or_default")]
+    #[serde(default)]
     pub radio_mode: RadioMode,
     /// Which release channel to check for updates (Stable or Nightly).
-    #[serde(default, deserialize_with = "update_channel_or_default")]
+    #[serde(default)]
     pub update_channel: UpdateChannel,
     /// How large the interface is drawn, 1.0 being 100%.
     #[serde(default = "default_zoom")]
@@ -170,7 +167,6 @@ pub struct Settings {
     #[serde(default, deserialize_with = "equalizer_or_default")]
     pub equalizer: EqSettings,
     /// The speakers or headphones to play through, or the system's default.
-    #[serde(deserialize_with = "output_or_default")]
     pub output: Option<OutputDevice>,
 }
 
@@ -209,37 +205,6 @@ mod hex_color {
     }
 }
 
-fn output_or_default<'de, D: serde::Deserializer<'de>>(
-    value: D,
-) -> Result<Option<OutputDevice>, D::Error> {
-    let value = serde_json::Value::deserialize(value)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-fn theme_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<ThemeMode, D::Error> {
-    let value = serde_json::Value::deserialize(value)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-fn radio_mode_or_default<'de, D: serde::Deserializer<'de>>(
-    value: D,
-) -> Result<RadioMode, D::Error> {
-    let value = serde_json::Value::deserialize(value)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-fn repeat_or_default<'de, D: serde::Deserializer<'de>>(value: D) -> Result<RepeatMode, D::Error> {
-    let value = serde_json::Value::deserialize(value)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
-fn update_channel_or_default<'de, D: serde::Deserializer<'de>>(
-    value: D,
-) -> Result<UpdateChannel, D::Error> {
-    let value = serde_json::Value::deserialize(value)?;
-    Ok(serde_json::from_value(value).unwrap_or_default())
-}
-
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -266,13 +231,21 @@ impl Settings {
     pub fn effective_volume(&self) -> f32 {
         if self.muted { 0.0 } else { self.volume }
     }
+
     /// Load settings from `path`, falling back to defaults if the file is
-    /// missing, unreadable, or malformed.
+    /// missing, unreadable, or malformed. A value this version cannot read (a
+    /// theme saved by a newer one, say) falls back alone, keeping the others.
     pub fn load_from(path: &Path) -> Self {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
-        let mut parsed: Self = serde_json::from_str(&raw).unwrap_or_default();
+        let mut fields: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&raw).unwrap_or_default();
+        fields.retain(|name, value| {
+            let alone = serde_json::Map::from_iter([(name.clone(), value.clone())]);
+            serde_json::from_value::<Self>(alone.into()).is_ok()
+        });
+        let mut parsed: Self = serde_json::from_value(fields.into()).unwrap_or_default();
         if !parsed.volume.is_finite() {
             parsed.volume = default_volume();
         } else {
@@ -461,6 +434,48 @@ mod tests {
         assert_eq!((loaded.volume, loaded.output), (0.5, None));
         assert!(equalizer.enabled);
         assert_eq!((equalizer.gains[0], equalizer.gains[9]), (12.0, -12.0));
+    }
+
+    #[test]
+    fn one_unreadable_value_keeps_every_other_setting() {
+        let dir = TestDir::new("one-bad");
+        let path = dir.path("settings.json");
+        let saved = Settings {
+            theme: ThemeMode::Light,
+            accent: Some([0x0a, 0x8a, 0xff]),
+            volume: 0.4,
+            muted: true,
+            autoplay: false,
+            shuffle: true,
+            repeat: RepeatMode::All,
+            radio_mode: RadioMode::YouTubeRadio,
+            update_channel: UpdateChannel::Nightly,
+            zoom: 1.2,
+            color_from_art: true,
+            normalize_volume: false,
+            equalizer: EqSettings {
+                enabled: true,
+                gains: [3.0; 10],
+            },
+            output: Some(OutputDevice {
+                id: "coreaudio:headphones".into(),
+                name: "Headphones".into(),
+            }),
+        };
+        let good = serde_json::to_value(&saved).unwrap();
+        let defaults = serde_json::to_value(Settings::default()).unwrap();
+        for key in good.as_object().unwrap().keys() {
+            for bad in [serde_json::Value::Null, serde_json::json!(["?"])] {
+                let mut file = good.clone();
+                file[key] = bad.clone();
+                fs::write(&path, file.to_string()).unwrap();
+
+                let mut expected = good.clone();
+                expected[key] = defaults[key].clone();
+                let loaded = serde_json::to_value(Settings::load_from(&path)).unwrap();
+                assert_eq!(loaded, expected, "{key}: {bad}");
+            }
+        }
     }
 
     #[test]
