@@ -730,7 +730,14 @@ impl App {
             pages: HashSet::new(),
         });
         let library_only = page.is_library_playlist();
-        if let Some((detail, seen)) = self.detail.get_cached(kind, id, library_only) {
+        // The open page may have more songs than its cached copy, or none.
+        let here = match &self.detail.current {
+            Some(DetailLoad::Loaded(detail)) if self.page.same_destination(&page) => {
+                Some((detail.clone(), self.detail.seen_tv_continuations.clone()))
+            }
+            _ => self.detail.get_cached(kind, id, library_only),
+        };
+        if let Some((detail, seen)) = here {
             if let Some(collection) = self.playback.collections.back_mut() {
                 collection.pages = seen;
             }
@@ -3231,7 +3238,10 @@ impl App {
                         _ => ui::auth::show(ui, &self.auth, &self.palette, &mut self.actions),
                     },
                     Page::Detail {
-                        kind, id, title, ..
+                        kind,
+                        id,
+                        title,
+                        from_library,
                     } => ui::detail::show(
                         ui,
                         DetailTarget {
@@ -3239,6 +3249,7 @@ impl App {
                             id,
                             fallback_title: title,
                             playing_id,
+                            from_library: *from_library,
                         },
                         &self.detail,
                         &self.artwork,
@@ -5470,6 +5481,7 @@ mod tests {
                             id: "PL100",
                             fallback_title: "Big Playlist",
                             playing_id: None,
+                            from_library: false,
                         },
                         &view,
                         &ArtworkCache::default(),
@@ -5574,6 +5586,7 @@ mod tests {
                             id: "VLLM",
                             fallback_title: "Liked Music",
                             playing_id: None,
+                            from_library: false,
                         },
                         view,
                         &ArtworkCache::default(),
@@ -11268,6 +11281,60 @@ mod tests {
         app.apply(Action::ClearUpNext);
         app.handle(page(long, &["y"], ""));
         assert_eq!(queue_ids(&app), "a");
+    }
+
+    #[test]
+    fn a_picked_playlist_starts_from_the_songs_its_open_page_has() {
+        let mut app = app_with_queue(&["a"]);
+        app.page = Page::detail(DetailKind::Playlist, "VLPL1".into(), "Long".into());
+        let Event::CollectionLoaded { result, .. } = playlist_answer(0, &["p", "q"], "3") else {
+            unreachable!();
+        };
+        app.detail.current = Some(DetailLoad::Loaded(result.unwrap()));
+        app.detail.seen_tv_continuations.insert("2".into());
+        // The page's own Play button.
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx, &app.palette);
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.draw_frame(ui),
+            );
+            output.textures_delta.clear();
+            output.platform_output.accesskit_update
+        };
+        draw(&mut app, vec![]);
+        let tree = draw(&mut app, vec![]).unwrap();
+        let mut plays = tree.nodes.iter().filter(|(_, node)| {
+            // The player bar's is at the bottom.
+            node.label() == Some("Play") && node.bounds().is_some_and(|b| b.y1 < 350.0)
+        });
+        let (play, _) = plays.next().expect("the page has a Play button");
+        assert!(plays.next().is_none());
+        let click = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *play,
+            data: None,
+        });
+        draw(&mut app, vec![click]);
+        assert_eq!(queue_ids(&app), "pq", "at once, though not cached");
+        assert_eq!(app.playback.current_id(), Some("p"));
+        let request = app.collection_request;
+        app.handle(page_answer(request, &["r"], "4"));
+        assert_eq!(queue_ids(&app), "pqr");
+        // A page that leads back to one the open page had is a loop.
+        app.handle(page_answer(request, &["p"], "2"));
+        assert_eq!(queue_ids(&app), "pqr");
+        assert!(app.playback.collection_error.is_some());
     }
 
     #[test]
