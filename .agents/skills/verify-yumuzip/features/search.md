@@ -25,7 +25,7 @@ Preconditions: the baseline, and internet access.
 - **Results.** `$V key enter`, then `$V wait "Daft Punk •"`. Rows show a title, artist, album and length.
 - **Kinds.** `$V click Albums`, then `$V wait "Album • Daft Punk"`. Every row is an album.
 - **No matches.** `$V key cmd+2`, `$V key cmd+a`, `$V type "zzqqxxjjvv"`, `$V key enter`, `$V wait "No "`. The page names the open tab and the query.
-- **Proof.** `$V shot search-results` after Results and after Kinds, and one of the empty state.
+- **Proof.** `$V shot search-songs` after Results, `$V shot search-albums` after Kinds, and `$V shot search-empty` after No matches.
 
 ## Gotchas
 

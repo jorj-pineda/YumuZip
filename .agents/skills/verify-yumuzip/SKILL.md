@@ -6,8 +6,8 @@ description: Launch the real YumuZip desktop app on macOS with a disposable data
 # Verify YumuZip
 
 YumuZip's primary surface is one egui window. `scripts/yumuzip-verify` builds
-this checkout, opens it signed out on an empty data folder, and drives it. Run
-it from anywhere in the checkout:
+this checkout, opens it signed out on an empty data folder, and drives it. From
+the repository root:
 
 ```sh
 V=.agents/skills/verify-yumuzip/scripts/yumuzip-verify
@@ -78,7 +78,8 @@ sign-in, change the app or open the user's browser.
 
 ## Evidence
 
-`shot <name>` saves the window as `<name>.png` and its text as `<name>.txt`.
+`shot <name>` saves the window as `<name>.png` and its text as `<name>.txt`. Each
+name works once per launch.
 `data settings.json` (or `history.json`, `session.json`) saves a copy of what the
 app wrote. Both go to `target/verify-yumuzip/<run>/evidence/<launch time>/`,
 beside `actions.log`, `build.txt` (commit and binary hash) and `app.log`.
