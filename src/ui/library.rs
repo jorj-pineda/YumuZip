@@ -3,8 +3,8 @@
 
 use eframe::egui::{self, RichText};
 
-use super::artwork::{ArtStyle, ArtworkCache};
-use super::detail::draw_nav_row;
+use super::artwork::ArtworkCache;
+use super::detail::draw_collection_row;
 use super::{Action, Page};
 use crate::backend::{DetailKind, LibraryData, LibraryKind, PremiumStatus};
 use crate::theme::Palette;
@@ -219,33 +219,24 @@ pub fn show_signed_in(
                 .id_salt(("library_scroll", library.tab))
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    let style = if library.tab == LibraryTab::Artists {
-                        ArtStyle::RowCircle
-                    } else {
-                        ArtStyle::RowSquare
+                    let kind = match library.tab {
+                        LibraryTab::Playlists => DetailKind::Playlist,
+                        LibraryTab::Albums => DetailKind::Album,
+                        LibraryTab::Artists => DetailKind::Artist,
                     };
                     for row in &section.rows {
-                        if draw_nav_row(ui, row, style, artwork, palette, actions) {
-                            let page = match library.tab {
-                                LibraryTab::Playlists => {
-                                    Page::library_playlist(row.id.clone(), row.title.clone())
-                                }
-                                LibraryTab::Albums if row.id.starts_with("VL") => {
-                                    Page::library_playlist(row.id.clone(), row.title.clone())
-                                }
-                                LibraryTab::Albums => Page::detail(
-                                    DetailKind::Album,
-                                    row.id.clone(),
-                                    row.title.clone(),
-                                ),
-                                LibraryTab::Artists => Page::detail(
-                                    DetailKind::Artist,
-                                    row.id.clone(),
-                                    row.title.clone(),
-                                ),
-                            };
-                            actions.push(Action::Open(page));
-                        }
+                        let page = || {
+                            // The user's own playlists may be private: they
+                            // load signed in.
+                            if kind == DetailKind::Playlist
+                                || (kind == DetailKind::Album && row.id.starts_with("VL"))
+                            {
+                                Page::library_playlist(row.id.clone(), row.title.clone())
+                            } else {
+                                Page::detail(kind, row.id.clone(), row.title.clone())
+                            }
+                        };
+                        draw_collection_row(ui, row, kind, page, artwork, palette, actions);
                     }
                     if section.next_token.is_some() {
                         ui.add_space(10.0);
