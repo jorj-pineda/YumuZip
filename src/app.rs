@@ -108,15 +108,28 @@ fn new_on_page(
     mut tracks: Vec<crate::backend::TrackRow>,
 ) -> Vec<crate::backend::TrackRow> {
     let liked_music = playlist.id == LIKED_MUSIC;
+    let edit = |row: &crate::backend::TrackRow| {
+        let (at, edit) = edits?.get(&row.id)?;
+        (at.elapsed() < PLAYLIST_EDIT_LIFETIME).then_some(edit)
+    };
     tracks.retain(|row| {
-        let edit = edits
-            .and_then(|edits| edits.get(&row.id))
-            .filter(|(at, _)| at.elapsed() < PLAYLIST_EDIT_LIFETIME)
-            .map(|(_, edit)| edit);
+        let edit = edit(row);
         let listed = playlist.tracks.iter().any(|t| t.id == row.id);
         !matches!(edit, Some(PlaylistEdit::Removed))
             && !(listed && (liked_music || matches!(edit, Some(PlaylistEdit::Added(_)))))
     });
+    // Now and then YouTube Music sends the playlist from the start again: all
+    // songs loaded but the last, then the new ones. Anything else may be
+    // songs the playlist repeats.
+    let loaded = || playlist.tracks.iter().filter(|row| edit(row).is_none());
+    let again = loaded().zip(&tracks);
+    let again = again.take_while(|(had, new)| had.id == new.id).count();
+    if again >= 10 {
+        let last_edited = playlist.tracks.last().is_some_and(|t| edit(t).is_some());
+        if again + 1 == loaded().count() + usize::from(last_edited) {
+            tracks.drain(..again);
+        }
+    }
     tracks
 }
 
@@ -11066,6 +11079,29 @@ mod tests {
         app.handle(page(long, &["s"], ""));
         assert_eq!(queue_ids(&app), "apqrsx");
         assert_eq!(app.playback.collection_notice(), None);
+
+        // A page that starts the playlist over adds only what is new, also
+        // when a song was removed meanwhile. Songs the playlist repeats stay.
+        for removed in [None, Some("3"), Some("p")] {
+            let mut app = app_with_queue(&["a"]);
+            let long = pick(&mut app, QueuePlace::Last);
+            let start = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "o", "p"];
+            app.handle(first(long, &start, "2"));
+            if let Some(id) = removed {
+                let edits = app.playlist_edits.entry("PL1".into()).or_default();
+                edits.insert(id.into(), (Instant::now(), PlaylistEdit::Removed));
+            }
+            let mut over = start;
+            over[11] = "q";
+            app.handle(page(long, &over, "3"));
+            assert_eq!(queue_ids(&app), "a0123456789opq");
+            app.handle(page(
+                long,
+                &["0", "1", "2", "4", "5", "6", "7", "8", "9", "o", "r"],
+                "",
+            ));
+            assert_eq!(queue_ids(&app), "a0123456789opq012456789or");
+        }
 
         // They stay together when the user removes or shuffles songs, but let
         // one picked to play next go first.
