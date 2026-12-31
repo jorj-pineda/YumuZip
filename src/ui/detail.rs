@@ -138,6 +138,8 @@ pub struct DetailTarget<'a> {
     pub id: &'a str,
     pub fallback_title: &'a str,
     pub playing_id: Option<&'a str>,
+    /// See [`Page::Detail`].
+    pub from_library: bool,
 }
 
 pub fn show(
@@ -182,6 +184,7 @@ pub fn show(
                             &playlist.title
                         },
                         target.playing_id,
+                        target.from_library,
                         view,
                         artwork,
                         palette,
@@ -468,6 +471,7 @@ fn show_playlist(
     id: &str,
     title: &str,
     playing_id: Option<&str>,
+    from_library: bool,
     view: &DetailView,
     artwork: &ArtworkCache,
     palette: &Palette,
@@ -498,15 +502,15 @@ fn show_playlist(
                 let play = egui::Button::new(RichText::new("Play").color(palette.on_accent))
                     .fill(palette.accent);
                 if super::clicked(&ui.add(play)) {
-                    emit_play_tracks(
-                        &playlist.tracks,
-                        0,
-                        &[],
-                        None,
-                        playlist.artwork.as_deref(),
-                        Some(id),
-                        actions,
-                    );
+                    actions.push(Action::QueueCollection {
+                        page: Page::Detail {
+                            kind: DetailKind::Playlist,
+                            id: id.to_owned(),
+                            title: title.to_owned(),
+                            from_library,
+                        },
+                        place: QueuePlace::Now,
+                    });
                 }
             }
         });
