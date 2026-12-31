@@ -230,6 +230,7 @@ fn contents(
                 let up_next = &playback.queue[cur + 1..];
                 let mut rows = Vec::with_capacity(up_next.len());
                 let mut drag = None;
+                let mut focused = None;
                 for item in up_next {
                     let (action, response) = draw_queue_row(
                         ui,
@@ -253,7 +254,21 @@ fn contents(
                     if response.dragged() || dropped {
                         drag = Some((item.uid, dropped));
                     }
+                    if response.has_focus() {
+                        focused = Some(rows.len());
+                    }
                     rows.push((item.uid, response.rect));
+                }
+                // Not `gained_focus`: it misses focus moved by the arrow keys.
+                let seen_id = egui::Id::new("queue_focused_song");
+                let uid = focused.map(|i| rows[i].0);
+                let seen = ui.data(|data| data.get_temp::<Option<u64>>(seen_id));
+                if seen != Some(uid) {
+                    ui.data_mut(|data| data.insert_temp(seen_id, uid));
+                    if let Some(i) = focused {
+                        let still = egui::style::ScrollAnimation::none();
+                        ui.scroll_to_rect_animation(rows[i].1, None, still);
+                    }
                 }
                 if let Some((uid, dropped)) = drag {
                     reorder(ui, &rows, uid, dropped, palette, actions);
@@ -373,6 +388,14 @@ fn draw_queue_row(
     if row_hovered {
         ui.painter()
             .rect_filled(rect, CornerRadius::same(6), palette.surface_hover);
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(6),
+            egui::Stroke::new(1.5, palette.text),
+            egui::StrokeKind::Inside,
+        );
     }
 
     let inside = egui::UiBuilder::new()
