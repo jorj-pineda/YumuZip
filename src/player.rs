@@ -1247,6 +1247,35 @@ impl ActiveOutput {
     }
 }
 
+/// How long an output stays open after a song's last sample. Closing it can
+/// cut off what the system has yet to play, which by its own account is some
+/// 15 ms on a MacBook's speakers and 180 ms on AirPods.
+pub const TAIL: Duration = Duration::from_millis(300);
+
+/// The output of a song that ended, kept open for its [`TAIL`].
+struct Closing<T>(Option<(T, Instant)>);
+
+impl<T> Closing<T> {
+    fn after(output: Option<T>, now: Instant) -> Self {
+        Self(output.map(|output| (output, now + TAIL)))
+    }
+
+    /// For another output to open: some devices take one at a time.
+    fn close(&mut self) {
+        self.0 = None;
+    }
+
+    /// How long until it may close, if one is open.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        let (_, due) = self.0.as_ref()?;
+        Some(due.saturating_duration_since(now))
+    }
+
+    fn close_if_due(&mut self, now: Instant) {
+        self.0.take_if(|(_, due)| *due <= now);
+    }
+}
+
 /// Plays `source` through `mixer`.
 fn play_on(
     mixer: &rodio::mixer::Mixer,
@@ -1303,6 +1332,7 @@ impl Playback {
             Controls::default(),
             false,
             Arc::new(AtomicBool::new(false)),
+            &mut Closing(None),
         )
     }
 
@@ -1315,6 +1345,7 @@ impl Playback {
         controls: Controls,
         start_paused: bool,
         cancel_reader: Arc<AtomicBool>,
+        closing: &mut Closing<ActiveOutput>,
     ) -> Result<Self, PlayError> {
         let volume = volume.clamp(0.0, 1.0);
         let decoder = Track::open(
@@ -1338,6 +1369,7 @@ impl Playback {
         let output = if start_paused {
             None
         } else {
+            closing.close();
             Some(ActiveOutput::open(&stream, &gain, None, volume, &controls)?)
         };
         Ok(Self {
@@ -2278,8 +2310,11 @@ fn player_worker(
     // The armed song that took over the output, and when, until the app
     // asks to play it (it said it comes next, so it will).
     let mut handed_off: Option<(String, Instant)> = None;
+    // Until its time is up or another song is ready for the output.
+    let mut closing = Closing(None);
 
     loop {
+        closing.close_if_due(Instant::now());
         let cmd = if pending_seek.is_some() {
             // While waiting for a download to finish a seek or deferred resume,
             // stay responsive to Pause, SetVolume/Mute, newer Seeks, Stop, and Play.
@@ -2298,6 +2333,12 @@ fn player_worker(
             // Paused just after the next song took over: tell the app before
             // idling, or it would wait on the old song until the next command.
             None
+        } else if let Some(wait) = closing.wait(Instant::now()) {
+            match cmd_rx.recv_timeout(wait) {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         } else {
             // Idle (stopped or paused): block with 0% CPU until a command arrives.
             match cmd_rx.recv() {
@@ -2671,6 +2712,7 @@ fn player_worker(
                         controls.clone(),
                         start_paused,
                         cancel_flag,
+                        &mut closing,
                     );
                     startup_cancel.lock().unwrap().take();
 
@@ -2679,6 +2721,7 @@ fn player_worker(
                     }
                     match started {
                         Ok(pb) => {
+                            closing.close();
                             // Apply any volume or pause/resume update that arrived during startup.
                             pb.set_volume(f32::from_bits(desired_volume.load(Ordering::Acquire)));
                             if let Some((to, resume_id)) = from {
@@ -2783,6 +2826,7 @@ fn player_worker(
                 if let Some(armed) = pb.disarm() {
                     prefetched = Some(armed);
                 }
+                closing = Closing::after(pb.output.take(), Instant::now());
                 current = None;
                 send(PlayerEvent::TrackEnded { generation, error });
             } else {
@@ -2842,6 +2886,19 @@ mod tests {
         let heard: Vec<f32> = output.take(song.len()).map(|sample| sample * 2.0).collect();
         assert_eq!(heard[..8], song[..8]);
         assert!(heard == song, "all of it, unchanged");
+    }
+
+    #[test]
+    fn a_finished_songs_output_stays_open_for_its_tail() {
+        let start = Instant::now();
+        let output = Arc::new(());
+        let mut closing = Closing::after(Some(output.clone()), start);
+        assert_eq!(closing.wait(start), Some(TAIL));
+        closing.close_if_due(start + Duration::from_millis(200));
+        assert_eq!(Arc::strong_count(&output), 2);
+        closing.close_if_due(start + TAIL);
+        assert_eq!(Arc::strong_count(&output), 1);
+        assert_eq!(closing.wait(start + TAIL), None);
     }
 
     #[test]
