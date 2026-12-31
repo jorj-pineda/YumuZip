@@ -15,7 +15,7 @@ rustypipe = "0.11.4"
 # rustypipe and eframe; jpeg/webp added for YouTube Music thumbnails).
 # rustypipe turns on the same reqwest features; they are listed since YumuZip's
 # own requests need them too. default-tls is what gives it HTTPS.
-reqwest = { version = "0.12", default-features = false, features = ["brotli", "default-tls", "gzip", "json"] }
+reqwest = { version = "0.13", default-features = false, features = ["brotli", "default-tls", "gzip", "json"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
