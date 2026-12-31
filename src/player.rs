@@ -1229,9 +1229,6 @@ impl ActiveOutput {
             .device
             .open()
             .map_err(|e| PlayError::Output(e.to_string()))?;
-        let out = rodio::Player::connect_new(opened.sink.mixer());
-        // Set volume before appending so the first sample plays at this level.
-        out.set_volume(volume.clamp(0.0, 1.0));
         let link = Arc::new(ChainLink::default());
         // Prime the mutex here so lazy pthread allocation (macOS) never
         // happens on the audio callback.
@@ -1244,9 +1241,26 @@ impl ActiveOutput {
             end_after: controls.end_after.clone(),
             silence_remaining: 0,
         };
-        out.append(Equalized::new(chain, controls.eq.clone()));
+        let source = Equalized::new(chain, controls.eq.clone());
+        let out = play_on(opened.sink.mixer(), source, volume);
         Ok(Self { opened, out, link })
     }
+}
+
+/// Plays `source` through `mixer`.
+fn play_on(
+    mixer: &rodio::mixer::Mixer,
+    source: impl Source + Send + 'static,
+    volume: f32,
+) -> rodio::Player {
+    let (out, queue) = rodio::Player::new();
+    // Set volume before appending so the first sample plays at this level.
+    out.set_volume(volume.clamp(0.0, 1.0));
+    out.append(source);
+    // Only now: the mixer reads the format as it takes the queue, and an empty
+    // one says mono, which garbles the first 512 samples of a stereo song.
+    mixer.add(queue);
+    out
 }
 
 /// The song armed to follow the playing one on the same output.
@@ -2811,6 +2825,24 @@ fn player_worker(
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn an_output_plays_the_first_samples_in_stereo_and_at_the_set_volume() {
+        let stereo = rodio::ChannelCount::new(2).unwrap();
+        let rate = rodio::SampleRate::new(48_000).unwrap();
+        let (mixer, output) = rodio::mixer::mixer(stereo, rate);
+        // Left and right differ, and so does every frame.
+        let song: Vec<f32> = (0..2_000)
+            .flat_map(|frame| [frame as f32, -(frame as f32) - 0.5])
+            .collect();
+        let (tx, source) = ChannelPcm::new(2, 48_000);
+        tx.send(song.clone()).unwrap();
+        drop(tx);
+        let _out = play_on(&mixer, source, 0.5);
+        let heard: Vec<f32> = output.take(song.len()).map(|sample| sample * 2.0).collect();
+        assert_eq!(heard[..8], song[..8]);
+        assert!(heard == song, "all of it, unchanged");
+    }
 
     #[test]
     fn downloads_read_back_whole_across_pieces_without_slack() {
