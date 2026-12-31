@@ -307,6 +307,9 @@ fn play_queue(queue: &[Track]) -> Result<(), player::PlayError> {
         {
             eprintln!("{} stopped early: {why}", track.name);
         }
+        if playback.is_finished() && go_to == queue.len() {
+            thread::sleep(player::TAIL);
+        }
         index = go_to;
     }
     Ok(())
