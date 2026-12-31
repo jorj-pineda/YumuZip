@@ -39,13 +39,64 @@ impl Session {
     }
 
     /// The saved session, or an empty one when the file is missing or
-    /// makes no sense.
+    /// makes no sense. An unreadable song or position falls back alone,
+    /// keeping the rest of the queue.
     pub fn load_from(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
-            .filter(|session| session.index < session.queue.len())
-            .unwrap_or_default()
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(mut root) = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw)
+        else {
+            return Self::default();
+        };
+        let Some(serde_json::Value::Array(items)) = root.remove("queue") else {
+            return Self::default();
+        };
+        let Some(saved_index) = root
+            .remove("index")
+            .and_then(|value| serde_json::from_value::<usize>(value).ok())
+            .filter(|&index| index < items.len())
+        else {
+            return Self::default();
+        };
+        let mut position_secs = root
+            .remove("position_secs")
+            .and_then(|value| serde_json::from_value::<u64>(value).ok())
+            .unwrap_or(0);
+
+        let mut queue = Vec::new();
+        let mut index = 0usize;
+        let mut current_kept = false;
+        for (i, item) in items.into_iter().enumerate() {
+            let Some(track) = serde_json::from_value::<PlayTrack>(item)
+                .ok()
+                .filter(|t| !t.id.is_empty())
+            else {
+                continue;
+            };
+            if i == saved_index {
+                index = queue.len();
+                current_kept = true;
+            } else if i < saved_index {
+                index = queue.len() + 1;
+            }
+            queue.push(track);
+        }
+        if queue.is_empty() {
+            return Self::default();
+        }
+        if !current_kept {
+            index = index.min(queue.len() - 1);
+            position_secs = 0;
+        }
+        let skipped = index.saturating_sub(MAX_PLAYED);
+        queue.drain(..skipped);
+        queue.truncate(MAX_SONGS);
+        Self {
+            queue,
+            index: index - skipped,
+            position_secs,
+        }
     }
 
     /// Writes the session atomically to `path`.
@@ -99,6 +150,110 @@ mod tests {
             fs::write(&path, damaged).unwrap();
             assert_eq!(Session::load_from(&path), Session::default());
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_position_or_entry_keeps_the_rest_of_the_queue() {
+        let dir = std::env::temp_dir().join(format!("yumu-session-bad-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.json");
+        let list = songs(3);
+
+        // An unreadable position falls back to 0 without losing the queue.
+        for bad_pos in [
+            serde_json::Value::Null,
+            serde_json::json!(-5),
+            serde_json::json!("42"),
+        ] {
+            let file = serde_json::json!({
+                "queue": list,
+                "index": 1,
+                "position_secs": bad_pos,
+            });
+            fs::write(&path, file.to_string()).unwrap();
+            assert_eq!(
+                Session::load_from(&path),
+                Session {
+                    queue: list.clone(),
+                    index: 1,
+                    position_secs: 0,
+                },
+                "position_secs={bad_pos}"
+            );
+        }
+
+        // Unreadable or empty-id entries before and after the current song are
+        // skipped while keeping index pointed at the same current song.
+        let file = serde_json::json!({
+            "queue": [
+                null,
+                list[0],
+                {"id": "", "title": "Blank"},
+                list[1],
+                {"id": "bad", "title": "Bad", "duration_secs": "long"},
+                list[2],
+            ],
+            "index": 3,
+            "position_secs": 42,
+            "future_field": true,
+        });
+        fs::write(&path, file.to_string()).unwrap();
+        assert_eq!(
+            Session::load_from(&path),
+            Session {
+                queue: list.clone(),
+                index: 1,
+                position_secs: 42,
+            }
+        );
+
+        // When the current song itself cannot be read, position resets to 0
+        // and index moves to the next surviving song (or the last one).
+        let middle_bad = serde_json::json!({
+            "queue": [list[0], null, list[2]],
+            "index": 1,
+            "position_secs": 42,
+        });
+        fs::write(&path, middle_bad.to_string()).unwrap();
+        assert_eq!(
+            Session::load_from(&path),
+            Session {
+                queue: vec![list[0].clone(), list[2].clone()],
+                index: 1,
+                position_secs: 0,
+            }
+        );
+
+        let end_bad = serde_json::json!({
+            "queue": [list[0], list[1], null],
+            "index": 2,
+            "position_secs": 42,
+        });
+        fs::write(&path, end_bad.to_string()).unwrap();
+        assert_eq!(
+            Session::load_from(&path),
+            Session {
+                queue: vec![list[0].clone(), list[1].clone()],
+                index: 1,
+                position_secs: 0,
+            }
+        );
+
+        // A root that isn't an object, a bad index, or a queue with no readable
+        // songs returns the default empty session.
+        for malformed in [
+            "[]",
+            "null",
+            r#"{"queue": null, "index": 0}"#,
+            r#"{"queue": [null], "index": 0}"#,
+            r#"{"queue": [{"id": "0", "title": "Song 0"}], "index": "0"}"#,
+            r#"{"queue": [{"id": "0", "title": "Song 0"}], "index": 1}"#,
+        ] {
+            fs::write(&path, malformed).unwrap();
+            assert_eq!(Session::load_from(&path), Session::default(), "{malformed}");
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
