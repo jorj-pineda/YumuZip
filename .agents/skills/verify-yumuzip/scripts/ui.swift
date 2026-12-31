@@ -70,12 +70,16 @@ func read(_ window: Window) -> [Line] {
     }.sorted { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }
 }
 
-/// Lines that read `label`, or failing that `label` after an icon, which Vision
+/// Lines that read `label` in any case, since Vision mixes up letters such as Z
+/// and z, or failing that `label` after an icon, which Vision
 /// reads as a few stray characters ("Q Search").
 func find(_ label: String, in lines: [Line]) -> [Line] {
-    let exact = lines.filter { $0.text == label }
+    let label = label.lowercased()
+    let exact = lines.filter { $0.text.lowercased() == label }
     if !exact.isEmpty { return exact }
-    return lines.filter { $0.text.hasSuffix(" " + label) && $0.text.count <= label.count + 6 }
+    return lines.filter {
+        $0.text.lowercased().hasSuffix(" " + label) && $0.text.count <= label.count + 6
+    }
 }
 
 func describe(_ line: Line) -> String {
@@ -121,9 +125,13 @@ func click(_ point: CGPoint, in window: Window, pid: pid_t, times: Int) {
     }
 }
 
+/// Key codes on a US keyboard.
 let keyCodes: [String: CGKeyCode] = [
-    "1": 18, "2": 19, "3": 20, "4": 21, "[": 33, "]": 30, "/": 44, "=": 24, "-": 27, "0": 29,
-    "a": 0, "s": 1, "r": 15, "l": 37, "m": 46,
+    "a": 0, "b": 11, "c": 8, "d": 2, "e": 14, "f": 3, "g": 5, "h": 4, "i": 34, "j": 38, "k": 40,
+    "l": 37, "m": 46, "n": 45, "o": 31, "p": 35, "q": 12, "r": 15, "s": 1, "t": 17, "u": 32,
+    "v": 9, "w": 13, "x": 7, "y": 16, "z": 6,
+    "0": 29, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25,
+    "[": 33, "]": 30, "/": 44, "=": 24, "-": 27, " ": 49,
     "enter": 36, "tab": 48, "space": 49, "backspace": 51, "escape": 53,
     "left": 123, "right": 124, "down": 125, "up": 126,
 ]
@@ -133,7 +141,10 @@ func post(key code: CGKeyCode, flags: CGEventFlags, text: String?, pid: pid_t) {
         guard let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .privateState),
                                   virtualKey: code, keyDown: down)
         else { fail("could not make a key event") }
-        event.flags = flags
+        // Cmd is let go before the key. winit passes on a release under Cmd only
+        // to the focused window, so here the key would stay down and the app
+        // would take its next press for auto-repeat.
+        event.flags = down ? flags : flags.subtracting(.maskCommand)
         if let text {
             let units = Array(text.utf16)
             event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
@@ -195,7 +206,7 @@ case ("wait", 2):
     let deadline = Date().addingTimeInterval(seconds)
     while true {
         let lines = read(target)
-        if let line = lines.first(where: { $0.text.contains(rest[0]) }) {
+        if let line = lines.first(where: { $0.text.localizedCaseInsensitiveContains(rest[0]) }) {
             print(describe(line))
             break
         }
@@ -209,7 +220,8 @@ case ("key", 1):
     press(rest[0], pid: pid)
 case ("type", 1):
     for character in rest[0] {
-        post(key: 0, flags: [], text: String(character), pid: pid)
+        post(key: keyCodes[character.lowercased()] ?? 0, flags: [], text: String(character),
+             pid: pid)
     }
 default:
     fail("unknown command: \(arguments.joined(separator: " "))")
