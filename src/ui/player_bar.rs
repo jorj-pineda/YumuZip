@@ -604,6 +604,20 @@ impl Transport {
     }
 }
 
+/// Puts `new` songs at random places among the `old` ones, which keep their
+/// order.
+pub fn mix(old: Vec<QueueItem>, mut new: Vec<QueueItem>) -> Vec<QueueItem> {
+    shuffle_slice(&mut new);
+    let mut from_new = vec![false; old.len()];
+    from_new.resize(old.len() + new.len(), true);
+    shuffle_slice(&mut from_new);
+    let (mut old, mut new) = (old.into_iter(), new.into_iter());
+    let items = from_new.into_iter();
+    items
+        .filter_map(|is_new| if is_new { new.next() } else { old.next() })
+        .collect()
+}
+
 /// Fisher-Yates shuffle using a fresh `RandomState` seed (no extra crates).
 fn shuffle_slice<T>(slice: &mut [T]) {
     if slice.len() < 2 {

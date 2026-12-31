@@ -589,7 +589,7 @@ impl App {
             Some(cur) if next && cur < len => cur + 1,
             _ => len,
         };
-        let uids = self.queue_tracks_at(tracks, at, true);
+        let uids = self.queue_tracks_at(tracks, at, None, true);
         if next && at > 0 {
             self.playback.play_next_uids.extend(uids);
         }
@@ -614,32 +614,54 @@ impl App {
         // stopped by an error or the sleep timer.
         let current = playback.index.and_then(|i| playback.queue.get(i));
         let ran_out = current.is_some_and(|item| self.autoplay_waits == Some(item.uid));
-        let uids = self.queue_tracks_at(tracks, at, collection.queued.is_empty() || ran_out);
+        // Play now under shuffle shuffles the whole playlist, so its later
+        // songs go anywhere after the playing one and those to play next.
+        let shuffled = playback.shuffle && collection.place == QueuePlace::Now;
+        let mix_from = shuffled.then(|| {
+            let start = playback.index.map_or(0, |cur| cur + 1);
+            let up_next = playback.queue[start..at].iter();
+            start + up_next.take_while(|item| play_next(&item.uid)).count()
+        });
+        let carry_on = collection.queued.is_empty() || ran_out;
+        let uids = self.queue_tracks_at(tracks, at, mix_from, carry_on);
         let playback = &mut self.playback;
         if collection.place == QueuePlace::Now {
             playback.from_uids.extend(&uids);
         }
         // Shuffle turned on meanwhile puts them back together when it goes off.
-        if let Some(order) = &mut playback.unshuffled_order
-            && let Some(last) = order.iter().rposition(ours)
-        {
-            // Songs already played do not matter there.
-            let up_next = playback.index.map_or(0, |cur| cur + 1);
-            let played = &playback.queue[..up_next];
-            let played = |uid: &u64| played.iter().any(|item| item.uid == *uid);
-            let rest = order[last + 1..].iter();
-            let kept = rest.take_while(|uid| played(uid) || collection.play_next.contains(uid));
-            let at = last + 1 + kept.count();
+        if let Some(order) = &mut playback.unshuffled_order {
+            let at = if let Some(last) = order.iter().rposition(ours) {
+                // Songs already played do not matter there.
+                let up_next = playback.index.map_or(0, |cur| cur + 1);
+                let played = &playback.queue[..up_next];
+                let played = |uid: &u64| played.iter().any(|item| item.uid == *uid);
+                let rest = order[last + 1..].iter();
+                let kept = rest.take_while(|uid| played(uid) || collection.play_next.contains(uid));
+                last + 1 + kept.count()
+            } else if shuffled {
+                // Behind all that was up next, also what was added since.
+                let start = playback.index.map_or(0, |cur| cur + 1);
+                for item in &playback.queue[start..] {
+                    if !uids.contains(&item.uid) && !order.contains(&item.uid) {
+                        order.push(item.uid);
+                    }
+                }
+                order.len()
+            } else {
+                // Queued last and in order already.
+                return;
+            };
             order.splice(at..at, uids);
         }
     }
 
-    /// Queues songs at `at`. If the queue had stopped right before them, they
-    /// play when `carry_on`.
+    /// Queues songs at `at`, or mixed with those from `mix_from` up to there.
+    /// If the queue had stopped right before them, they play when `carry_on`.
     fn queue_tracks_at(
         &mut self,
         tracks: Vec<crate::backend::PlayTrack>,
         at: usize,
+        mix_from: Option<usize>,
         carry_on: bool,
     ) -> Vec<u64> {
         let items: Vec<_> = tracks
@@ -653,7 +675,13 @@ impl App {
             self.start_queue_index(0);
             return uids;
         };
-        self.playback.queue.splice(at..at, items);
+        if let Some(from) = mix_from {
+            let queued = self.playback.queue.drain(from..at).collect();
+            let mixed = ui::player_bar::mix(queued, items);
+            self.playback.queue.splice(from..from, mixed);
+        } else {
+            self.playback.queue.splice(at..at, items);
+        }
         if carry_on && self.playback.status == PlayStatus::Stopped && at == cur + 1 {
             // The queue had finished: play what was added instead of
             // stranding it.
@@ -11293,6 +11321,53 @@ mod tests {
             app.handle(page_answer(long, &["r"], ""));
             assert_eq!(queue_ids(&app), if loads { "x" } else { "pqr" });
         }
+
+        // Shuffle mixes the later songs in, after one picked to play next and
+        // before an album added since. Turning it off puts them in order.
+        let mut app = app_with_queue(&["a"]);
+        app.apply(Action::ToggleShuffle);
+        let long = play(&mut app);
+        let album = pick(&mut app, QueuePlace::Last);
+        app.handle(playlist_answer(
+            long,
+            &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"],
+            "2",
+        ));
+        app.handle(album_answer(album, &["x"]));
+        app.apply(Action::PlayNext(crate::backend::PlayTrack::from_song_row(
+            &song("n"),
+        )));
+        let before = queue_ids(&app);
+        let more: Vec<String> = ('A'..='Z').map(String::from).collect();
+        let more: Vec<&str> = more.iter().map(String::as_str).collect();
+        app.handle(page_answer(long, &more, ""));
+        let queue = queue_ids(&app);
+        assert!(queue.starts_with("0n") && queue.ends_with('x'), "{queue}");
+        let old: String = queue.chars().filter(|c| !c.is_uppercase()).collect();
+        assert_eq!(old, before);
+        let mixed = &queue[2..queue.len() - 1];
+        let added: String = mixed.chars().filter(|c| c.is_uppercase()).collect();
+        assert_eq!(added.len(), 26);
+        assert_ne!(added, more.concat());
+        assert!(!mixed.ends_with(&added), "mixed in, not after: {queue}");
+        app.apply(Action::ToggleShuffle);
+        assert_eq!(queue_ids(&app), format!("0n123456789{}x", more.concat()));
+
+        // Also when its first songs were removed meanwhile.
+        let mut app = app_with_queue(&["a"]);
+        app.apply(Action::ToggleShuffle);
+        let long = play(&mut app);
+        app.handle(playlist_answer(long, &["0"], "2"));
+        for id in ["x", "y"] {
+            let track = crate::backend::PlayTrack::from_song_row(&song(id));
+            app.apply(Action::AddToQueue(track));
+        }
+        app.apply(Action::JumpToQueue(app.playback.queue[1].uid));
+        app.apply(Action::RemoveFromQueue(app.playback.queue[0].uid));
+        app.handle(page_answer(long, &more, ""));
+        assert_ne!(queue_ids(&app), format!("xy{}", more.concat()));
+        app.apply(Action::ToggleShuffle);
+        assert_eq!(queue_ids(&app), format!("xy{}", more.concat()));
 
         // Play next still takes only the first songs.
         let long = pick(&mut app, QueuePlace::Next);
