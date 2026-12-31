@@ -22,9 +22,9 @@ use crate::ui::detail::{DetailLoad, DetailTarget, DetailView};
 use crate::ui::home::{HomeLoad, HomeView};
 use crate::ui::library::{LibraryLoad, LibraryTab, LibraryView};
 use crate::ui::lyrics::{LyricsLoad, LyricsView};
-use crate::ui::player_bar::{PlayStatus, PlaybackState, Radio, SleepTimer};
+use crate::ui::player_bar::{Collection, PlayStatus, PlaybackState, Radio, SleepTimer};
 use crate::ui::search::{FocusChange, Results, Search};
-use crate::ui::{self, Action, Page};
+use crate::ui::{self, Action, Page, QueuePlace};
 
 /// Whether eframe will skip drawing this frame (the window is minimized or
 /// covered), the same test eframe makes before calling only `logic`.
@@ -209,6 +209,9 @@ pub struct App {
     radio_mode: RadioMode,
     /// The radio request Autoplay started, cancelled if Autoplay is turned off.
     autoplay_request: Option<u64>,
+    /// The queue entry that ended the queue while an album or playlist was
+    /// on its way there. Autoplay follows it if none of them can.
+    autoplay_waits: Option<u64>,
     /// The queue entry whose radio the user cleared; Autoplay does not
     /// start another for it.
     radio_declined: Option<u64>,
@@ -262,6 +265,8 @@ pub struct App {
     player: PlayerController,
     /// Numbers each "Start radio", so a late answer is known.
     radio_request: u64,
+    /// Numbers each album or playlist fetched for the queue.
+    collection_request: u64,
     /// Songs played in YumuZip, newest first, for the History page.
     history: crate::history::History,
     /// The playback generation last put in History, so a song counts once.
@@ -363,6 +368,7 @@ impl App {
             outputs: None,
             radio_mode: settings.radio_mode,
             autoplay_request: None,
+            autoplay_waits: None,
             radio_declined: None,
             volume_dirty: false,
             close_requested: false,
@@ -399,6 +405,7 @@ impl App {
             backend,
             player,
             radio_request: 0,
+            collection_request: 0,
             history: crate::history::History::default(),
             history_generation: None,
             session_seen: None,
@@ -447,6 +454,9 @@ impl App {
     fn clear_signed_in_session_data(&mut self) {
         self.artwork.clear();
         self.playback.queue.clear();
+        self.playback.collections.clear();
+        self.playback.collection_error = None;
+        self.autoplay_waits = None;
         self.playback.index = None;
         self.playback.from = None;
         self.playback.unshuffled_order = None;
@@ -544,6 +554,129 @@ impl App {
         }
     }
 
+    /// Plays or queues an album or playlist, once its songs are here.
+    fn queue_collection(&mut self, page: Page, place: QueuePlace) {
+        let Some((kind, id)) = page.detail_key() else {
+            return;
+        };
+        if !self.require_premium() {
+            return;
+        }
+        // Autoplay lets what the user picked go first.
+        if let Radio::Loading { request, seed } = self.playback.radio
+            && self.autoplay_request == Some(request)
+        {
+            self.playback.radio = Radio::None;
+            self.autoplay_waits = Some(seed);
+        }
+        if place == QueuePlace::Now {
+            // It replaces the queue, and all still on its way there.
+            self.playback.collections.clear();
+        }
+        self.playback.collection_error = None;
+        self.collection_request += 1;
+        let request = self.collection_request;
+        self.playback.collections.push_back(Collection {
+            request,
+            title: page.title().to_string(),
+            place,
+            from: (kind == DetailKind::Playlist).then(|| id.to_string()),
+            songs: None,
+        });
+        let library_only = page.is_library_playlist();
+        if let Some((detail, _)) = self.detail.get_cached(kind, id, library_only) {
+            self.collection_loaded(request, Ok(detail));
+        } else {
+            let auth_attempt = self.auth.is_signed_in().then_some(self.auth.attempt);
+            self.backend
+                .load_collection(request, auth_attempt, kind, id.to_string(), library_only);
+        }
+    }
+
+    /// Takes in the songs of a picked album or playlist. One the user has
+    /// moved on from is no longer listed, so its late answer does nothing.
+    fn collection_loaded(&mut self, request: u64, result: Result<Detail, String>) {
+        let collections = &self.playback.collections;
+        let Some(at) = collections.iter().position(|c| c.request == request) else {
+            return;
+        };
+        let songs = result.and_then(|mut detail| {
+            self.patch_saved_edits(&mut detail);
+            let songs = ui::detail::collection_songs(&detail);
+            if songs.is_empty() {
+                let title = &self.playback.collections[at].title;
+                return Err(format!("There are no songs to play in {title}."));
+            }
+            Ok(songs)
+        });
+        self.playback.collections[at].songs = Some(songs);
+        self.queue_loaded_collections();
+    }
+
+    /// Queues the picked albums and playlists whose songs are here, up to
+    /// the first one still loading.
+    fn queue_loaded_collections(&mut self) {
+        // Shown last: a song that starts clears it.
+        let mut failed = None;
+        while let Some(collection) = self
+            .playback
+            .collections
+            .pop_front_if(|c| c.songs.is_some())
+        {
+            if !self.require_premium() {
+                self.playback.collections.clear();
+                return;
+            }
+            let songs = match collection.songs {
+                Some(Ok(songs)) => songs,
+                Some(Err(why)) => {
+                    failed = Some(why);
+                    continue;
+                }
+                None => continue,
+            };
+            match collection.place {
+                QueuePlace::Now => {
+                    // Starting a queue drops what is on its way to the old
+                    // one; these were picked for this one.
+                    let later = std::mem::take(&mut self.playback.collections);
+                    self.apply(Action::PlayQueue {
+                        tracks: songs,
+                        start_index: 0,
+                        from: collection.from,
+                    });
+                    self.playback.collections = later;
+                }
+                QueuePlace::Next => self.queue_tracks(songs, true),
+                QueuePlace::Last => self.queue_tracks(songs, false),
+            }
+        }
+        if failed.is_some() {
+            self.playback.collection_error = failed;
+        }
+        if self.playback.collections.is_empty()
+            && let Some(uid) = self.autoplay_waits.take()
+            && self.playback.status == PlayStatus::Stopped
+            && self.playback.index_of_uid(uid) == self.playback.index
+        {
+            self.autoplay_from_end();
+        }
+    }
+
+    /// Brings a playlist that just loaded in line with edits saved this
+    /// sign-in. Returns whether there were any.
+    fn patch_saved_edits(&mut self, detail: &mut Detail) -> bool {
+        let Detail::Playlist(playlist) = detail else {
+            return false;
+        };
+        let Some(edits) = self.playlist_edits.get_mut(playlist_key(&playlist.id)) else {
+            return false;
+        };
+        edits.retain(|_, (at, _)| at.elapsed() < PLAYLIST_EDIT_LIFETIME);
+        apply_playlist_edits(edits, playlist);
+        !edits.is_empty()
+    }
+
     fn start_queue_index(&mut self, index: usize) {
         self.start_queue_at(index, false, Duration::ZERO);
     }
@@ -576,6 +709,8 @@ impl App {
         self.playback.position = at;
         self.playback.error = None;
         self.playback.needs_sign_in_prompt = false;
+        self.playback.collection_error = None;
+        self.autoplay_waits = None;
         match &self.setup {
             Setup::Ready if follows => {
                 self.player
@@ -722,6 +857,8 @@ impl App {
         self.playback.position = Duration::ZERO;
         // A radio still loading would start playing again when it lands.
         self.playback.radio = Radio::None;
+        self.playback.collections.clear();
+        self.autoplay_waits = None;
         self.player.stop(self.playback.generation);
     }
 
@@ -994,27 +1131,40 @@ impl App {
                     // failed seek, say) no longer applies, and cannot keep a
                     // radio arriving later from playing on.
                     self.playback.error = None;
-                    // The queue ran out: carry on with songs like the last
-                    // one. The radio plays its first song when it arrives.
-                    // A radio already loading for this song will do; one for
-                    // an earlier song, or one that failed, is replaced.
-                    if let Some(i) = self.playback.index
-                        && i + 1 == self.playback.queue.len()
-                        && self.autoplay
-                        && self.auth.has_premium()
-                        && !self.playback.queue[i].track.id.is_empty()
-                        && self.radio_declined != Some(self.playback.queue[i].uid)
-                        && !matches!(
-                            self.playback.radio,
-                            Radio::Loading { seed, .. } if seed == self.playback.queue[i].uid
-                        )
-                    {
-                        self.radio_from(i);
-                        self.autoplay_request = Some(self.radio_request);
+                    if self.playback.collections.is_empty() {
+                        self.autoplay_from_end();
+                    } else {
+                        // What the user picked comes first.
+                        self.autoplay_waits = self
+                            .playback
+                            .index
+                            .and_then(|i| self.playback.queue.get(i))
+                            .map(|item| item.uid);
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    /// The queue ran out: carry on with songs like the last one. The radio
+    /// plays its first song when it arrives. A radio already loading for
+    /// this song will do; one for an earlier song, or one that failed, is
+    /// replaced.
+    fn autoplay_from_end(&mut self) {
+        if let Some(i) = self.playback.index
+            && i + 1 == self.playback.queue.len()
+            && self.autoplay
+            && self.auth.has_premium()
+            && !self.playback.queue[i].track.id.is_empty()
+            && self.radio_declined != Some(self.playback.queue[i].uid)
+            && !matches!(
+                self.playback.radio,
+                Radio::Loading { seed, .. } if seed == self.playback.queue[i].uid
+            )
+        {
+            self.radio_from(i);
+            self.autoplay_request = Some(self.radio_request);
         }
     }
 
@@ -1335,6 +1485,7 @@ impl App {
                     return;
                 }
                 if start_index < tracks.len() {
+                    self.playback.collections.clear();
                     self.playback.replace_queue(tracks, from);
                     let start_index = if self.playback.shuffle {
                         self.playback.shuffle_from(start_index)
@@ -1574,7 +1725,11 @@ impl App {
                     return;
                 }
                 if let Some(index) = self.playback.index_of_uid(uid) {
+                    self.playback
+                        .collections
+                        .retain(|c| c.place != QueuePlace::Now);
                     self.start_queue_index(index);
+                    self.queue_loaded_collections();
                 }
             }
             Action::StartRadio(track) => {
@@ -1585,6 +1740,7 @@ impl App {
                 // arrive.
                 let video_id = track.id.clone();
                 let artist_id = track.artists.first().and_then(|a| a.id.clone());
+                self.playback.collections.clear();
                 self.playback.replace_queue(vec![track], None);
                 self.start_queue_index(0);
                 self.radio_request += 1;
@@ -1607,6 +1763,7 @@ impl App {
                     return;
                 }
                 // What was up next goes at once; the radio's songs replace it.
+                self.playback.collections.clear();
                 self.playback.queue.truncate(cur + 1);
                 self.sync_player_next();
                 self.radio_from(cur);
@@ -1668,6 +1825,9 @@ impl App {
                 self.playback.repeat = self.playback.repeat.cycled();
                 // Repeat now decides what follows, so a radio autoplay asked
                 // for before must not start; one the user asked for stays.
+                if self.playback.repeat != RepeatMode::Off {
+                    self.autoplay_waits = None;
+                }
                 if self.playback.repeat != RepeatMode::Off
                     && let Radio::Loading { request, .. } = self.playback.radio
                     && self.autoplay_request == Some(request)
@@ -1695,6 +1855,7 @@ impl App {
                     self.queue_tracks(vec![track], false);
                 }
             }
+            Action::QueueCollection { page, place } => self.queue_collection(page, place),
             Action::RemoveFromQueue(uid) => {
                 let Some(remove_idx) = self.playback.index_of_uid(uid) else {
                     return;
@@ -1734,6 +1895,8 @@ impl App {
                 }
             }
             Action::ClearUpNext => {
+                self.playback.collections.clear();
+                self.autoplay_waits = None;
                 // Clearing what is up next also stops a radio still filling
                 // it, and Autoplay does not bring one back for that song.
                 if let Radio::Loading { seed, .. } = self.playback.radio {
@@ -2167,15 +2330,7 @@ impl App {
                         Ok(mut detail) => {
                             // A page patched with saved edits is not cached:
                             // it would outlive them.
-                            let mut patched = false;
-                            if let Detail::Playlist(playlist) = &mut detail
-                                && let Some(edits) =
-                                    self.playlist_edits.get_mut(playlist_key(&playlist.id))
-                            {
-                                edits.retain(|_, (at, _)| at.elapsed() < PLAYLIST_EDIT_LIFETIME);
-                                patched = !edits.is_empty();
-                                apply_playlist_edits(edits, playlist);
-                            }
+                            let patched = self.patch_saved_edits(&mut detail);
                             self.detail.retry_after_sign_out = false;
                             if detail.kind() == kind && !patched {
                                 // Cache under the requested ID and Library
@@ -2201,6 +2356,9 @@ impl App {
                         }
                     });
                 }
+            }
+            Event::CollectionLoaded { request, result } => {
+                self.collection_loaded(request, result);
             }
             Event::PlaylistMoreLoaded {
                 request,
@@ -2654,11 +2812,14 @@ impl App {
         // arrived before the click was processed.
         let mut pending_approval = None;
         // Radios wait too, so a click on Clear up next or Stop beats a radio
-        // that would start its first song.
+        // that would start its first song. Picked albums wait for a click on
+        // a queued song, which they would replace, and for a song's end, which
+        // would clear why one failed.
         // So do a song's like status and saves, so a click on the heart the
         // user saw is not read against an answer that landed in the same
         // frame.
         let mut pending_radio = Vec::new();
+        let mut pending_collections = Vec::new();
         while let Some(event) = self.backend.poll() {
             match event {
                 Event::SignInApproved { attempt } => pending_approval = Some(attempt),
@@ -2667,6 +2828,7 @@ impl App {
                 | Event::LikeSaved { .. }
                 | Event::PlaylistChoicesLoaded { .. }
                 | Event::PlaylistEditSaved { .. }) => pending_radio.push(later),
+                later @ Event::CollectionLoaded { .. } => pending_collections.push(later),
                 other => self.handle(other),
             }
         }
@@ -3069,6 +3231,10 @@ impl App {
         }
         for event in pending_track_ended {
             self.handle_player_event(event);
+            ui.ctx().request_repaint();
+        }
+        for event in pending_collections {
+            self.handle(event);
             ui.ctx().request_repaint();
         }
         self.primary_was_down = ui.ctx().input(|input| input.pointer.primary_down());
@@ -10534,6 +10700,326 @@ mod tests {
             before: None,
         });
         assert_eq!(titles(&app), ["Airbag", "Bloom", "Creep"]);
+    }
+
+    /// A signed-in app with `songs` in its queue, and the answer a fetched
+    /// album gives.
+    fn app_with_queue(songs: &[&str]) -> App {
+        let mut app = App::new(Backend::offline("offline"));
+        app.setup = Setup::Ready;
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        for id in songs {
+            app.apply(Action::AddToQueue(
+                crate::backend::PlayTrack::from_song_row(&song(id)),
+            ));
+        }
+        app
+    }
+
+    fn album_answer(request: u64, songs: &[&str]) -> Event {
+        let tracks = songs
+            .iter()
+            .map(|id| {
+                let track = crate::backend::PlayTrack::from_song_row(&song(id));
+                crate::backend::TrackRow::from_play_track(&track)
+            })
+            .collect();
+        Event::CollectionLoaded {
+            request,
+            result: Ok(Detail::Album(crate::backend::AlbumDetail {
+                id: "MPRE1".into(),
+                title: "Album".into(),
+                subtitle: String::new(),
+                artwork: None,
+                artists: vec![],
+                description: None,
+                tracks,
+            })),
+        }
+    }
+
+    fn queue_ids(app: &App) -> String {
+        let queue = app.playback.queue.iter();
+        queue.map(|item| item.track.id.as_str()).collect()
+    }
+
+    /// Picks a collection and returns the request its answer must carry.
+    fn pick(app: &mut App, place: QueuePlace) -> u64 {
+        app.apply(Action::QueueCollection {
+            page: Page::detail(DetailKind::Album, "MPRE1".into(), "Album".into()),
+            place,
+        });
+        app.collection_request
+    }
+
+    #[test]
+    fn picked_albums_reach_the_queue_in_the_order_they_were_picked() {
+        let mut app = app_with_queue(&["a", "b"]);
+        let last = pick(&mut app, QueuePlace::Last);
+        let next = pick(&mut app, QueuePlace::Next);
+        let another = pick(&mut app, QueuePlace::Last);
+        assert!(app.playback.collection_notice().is_some());
+        // The later answers wait for the first.
+        app.handle(album_answer(another, &["x", "y"]));
+        app.handle(album_answer(next, &["n", "m"]));
+        assert_eq!(queue_ids(&app), "ab");
+        app.handle(album_answer(last, &["p", "q"]));
+        assert_eq!(queue_ids(&app), "anmbpqxy");
+        assert_eq!(app.playback.current_id(), Some("a"), "a plays on");
+        assert_eq!(app.playback.collection_notice(), None);
+
+        // Play now takes over the queue, and what is picked after it follows.
+        let now = pick(&mut app, QueuePlace::Now);
+        let after = pick(&mut app, QueuePlace::Last);
+        app.handle(album_answer(now, &["s", "t"]));
+        app.handle(album_answer(after, &["u"]));
+        assert_eq!(queue_ids(&app), "stu");
+        assert_eq!(app.playback.current_id(), Some("s"));
+    }
+
+    #[test]
+    fn a_picked_album_does_not_replace_what_the_user_played_since() {
+        let mut app = app_with_queue(&["a", "b"]);
+        // A song from the queue: only Play now is given up.
+        let now = pick(&mut app, QueuePlace::Now);
+        let last = pick(&mut app, QueuePlace::Last);
+        app.handle(album_answer(last, &["p"]));
+        app.apply(Action::JumpToQueue(app.playback.queue[1].uid));
+        app.handle(album_answer(now, &["s"]));
+        assert_eq!(queue_ids(&app), "abp");
+        assert_eq!(app.playback.current_id(), Some("b"));
+
+        // Another list, and stopping: all of it is.
+        for since in [
+            Action::PlayQueue {
+                tracks: vec![crate::backend::PlayTrack::from_song_row(&song("z"))],
+                start_index: 0,
+                from: None,
+            },
+            Action::SignOut,
+        ] {
+            let now = pick(&mut app, QueuePlace::Now);
+            let last = pick(&mut app, QueuePlace::Last);
+            app.apply(since);
+            let before = queue_ids(&app);
+            app.handle(album_answer(now, &["s"]));
+            app.handle(album_answer(last, &["p"]));
+            assert_eq!(queue_ids(&app), before);
+            assert_eq!(app.playback.collection_notice(), None);
+        }
+    }
+
+    #[test]
+    fn an_album_that_cannot_load_says_why_and_lets_later_ones_through() {
+        let mut app = app_with_queue(&["a"]);
+        let fails = pick(&mut app, QueuePlace::Now);
+        let works = pick(&mut app, QueuePlace::Last);
+        app.handle(album_answer(works, &["p"]));
+        app.handle(Event::CollectionLoaded {
+            request: fails,
+            result: Err("No connection".into()),
+        });
+        assert_eq!(queue_ids(&app), "ap");
+        assert_eq!(app.playback.current_id(), Some("a"));
+        assert_eq!(
+            app.playback.collection_error.as_deref(),
+            Some("No connection")
+        );
+
+        // Nothing playable in it is a failure too.
+        let empty = pick(&mut app, QueuePlace::Last);
+        assert_eq!(app.playback.collection_error, None);
+        app.handle(album_answer(empty, &[]));
+        assert!(app.playback.collection_error.is_some());
+
+        // One that fails while an earlier one loads still says so after that
+        // one has started playing.
+        let works = pick(&mut app, QueuePlace::Now);
+        let fails = pick(&mut app, QueuePlace::Last);
+        app.handle(album_answer(fails, &[]));
+        app.handle(album_answer(works, &["s"]));
+        assert_eq!(app.playback.current_id(), Some("s"));
+        assert!(app.playback.collection_error.is_some());
+    }
+
+    #[test]
+    fn autoplay_waits_for_a_picked_album() {
+        let end = |app: &mut App| {
+            let generation = app.playback.generation;
+            app.handle_player_event(PlayerEvent::TrackEnded {
+                generation,
+                error: None,
+            });
+        };
+        let mut app = app_with_queue(&["a"]);
+        let works = pick(&mut app, QueuePlace::Last);
+        end(&mut app);
+        assert_eq!(app.playback.radio, Radio::None);
+        app.handle(album_answer(works, &["p"]));
+        assert_eq!(app.playback.current_id(), Some("p"));
+
+        // It carries on after all when the album cannot load.
+        let fails = pick(&mut app, QueuePlace::Last);
+        end(&mut app);
+        assert_eq!(app.playback.radio, Radio::None);
+        app.handle(album_answer(fails, &[]));
+        let Radio::Loading { request, .. } = app.playback.radio else {
+            panic!("autoplay fetches a radio");
+        };
+        app.handle(Event::RadioLoaded {
+            request,
+            result: Ok(vec![crate::backend::PlayTrack::from_song_row(&song("r"))]),
+        });
+        assert_eq!(app.playback.current_id(), Some("r"));
+
+        // One picked while Autoplay already looks for songs goes first too.
+        app.apply(Action::ClearUpNext);
+        end(&mut app);
+        let Radio::Loading { request, .. } = app.playback.radio else {
+            panic!("autoplay fetches a radio");
+        };
+        let works = pick(&mut app, QueuePlace::Last);
+        app.handle(Event::RadioLoaded {
+            request,
+            result: Ok(vec![crate::backend::PlayTrack::from_song_row(&song("x"))]),
+        });
+        app.handle(album_answer(works, &["q"]));
+        assert_eq!(app.playback.current_id(), Some("q"));
+    }
+
+    #[test]
+    fn clear_up_next_beats_a_picked_album_that_lands_in_the_same_frame() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app_with_queue(&["a"]);
+        theme::apply(&ctx, &app.palette);
+        app.queue_open = true;
+        let last = pick(&mut app, QueuePlace::Last);
+        // The offline backend's own answer.
+        while app.backend.poll().is_some() {}
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            output.platform_output
+        };
+        draw(&mut app, vec![]);
+        let tree = draw(&mut app, vec![]).accesskit_update.unwrap();
+        let (clear, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Clear up next"))
+            .expect("the button is shown");
+        let click = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *clear,
+            data: None,
+        });
+        app.backend.push_event_for_test(album_answer(last, &["p"]));
+        draw(&mut app, vec![click]);
+        assert_eq!(queue_ids(&app), "a");
+        assert_eq!(app.playback.collection_notice(), None);
+    }
+
+    #[test]
+    fn album_and_playlist_cards_have_a_menu_and_artist_cards_do_not() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = app_with_queue(&["a"]);
+        theme::apply(&ctx, &app.palette);
+        let card = |id: &str, title: &str| Row {
+            id: id.into(),
+            ..song(title)
+        };
+        let mut album = card("MPRE1", "Kid A");
+        album.artists = vec![crate::backend::ArtistRef {
+            id: Some("UC1".into()),
+            name: "Radiohead".into(),
+        }];
+        app.home.state = HomeLoad::Loaded(crate::backend::HomeFeed {
+            new_releases: vec![album],
+            top_artists: vec![card("UC2", "Björk")],
+            charts: vec![card("VLPL1", "Top 100")],
+        });
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 1000.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+            output.platform_output
+        };
+        let node = |output: &egui::PlatformOutput, label: &str| {
+            let tree = output.accesskit_update.as_ref().expect("accesskit is on");
+            let mut nodes = tree.nodes.iter();
+            nodes
+                .find(|(_, node)| node.label() == Some(label))
+                .map(|(id, node)| (*id, node.bounds().expect("it is on screen")))
+        };
+        // Right-clicks `card` and picks `item` from its menu, if it has it.
+        let choose = |app: &mut App, card: &str, item: &str| {
+            let (_, at) = node(&draw(app, vec![]), card).expect("the card is shown");
+            let pos = egui::pos2(at.x0 as f32 + 20.0, at.y0 as f32 + 20.0);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw(app, vec![egui::Event::PointerMoved(pos), button(true)]);
+            draw(app, vec![button(false)]);
+            let target = node(&draw(app, vec![]), item).map(|(id, _)| id);
+            let click = target.map(|target_node| {
+                egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node,
+                    data: None,
+                })
+            });
+            let output = click.map(|click| draw(app, vec![click]));
+            egui::Popup::close_all(&ctx);
+            output
+        };
+
+        for (item, place) in [
+            ("Play next", QueuePlace::Next),
+            ("Add to queue", QueuePlace::Last),
+            ("Play now", QueuePlace::Now),
+        ] {
+            choose(&mut app, "Kid A", item).expect("the album's menu has it");
+            let picked = app.playback.collections.back().expect("it is loading");
+            assert_eq!((picked.title.as_str(), picked.place), ("Kid A", place));
+            assert_eq!(app.page, Page::Home, "the album does not open");
+        }
+        for (card, link) in [
+            ("Kid A", "https://music.youtube.com/browse/MPRE1"),
+            ("Top 100", "https://music.youtube.com/playlist?list=PL1"),
+        ] {
+            let output = choose(&mut app, card, "Copy link").expect("the menu has it");
+            let copied = egui::OutputCommand::CopyText(link.into());
+            assert!(output.commands.contains(&copied), "{card}");
+        }
+        assert!(choose(&mut app, "Björk", "Copy link").is_none());
+        choose(&mut app, "Kid A", "Go to artist").expect("its artist is known");
+        assert_eq!(app.page.detail_key(), Some((DetailKind::Artist, "UC1")),);
     }
 
     #[test]

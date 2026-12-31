@@ -155,7 +155,7 @@ fn contents(
             actions.push(Action::RadioFromCurrent);
         }
         let clear = ui.add_enabled(
-            up_next_count > 0 || radio_loading,
+            up_next_count > 0 || radio_loading || !playback.collections.is_empty(),
             egui::Button::new("Clear up next"),
         );
         if super::clicked(&clear) {

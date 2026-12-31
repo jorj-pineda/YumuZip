@@ -468,6 +468,11 @@ pub enum Event {
         id: String,
         result: Result<Detail, String>,
     },
+    /// The songs of an album or playlist picked from a card's menu loaded.
+    CollectionLoaded {
+        request: u64,
+        result: Result<Detail, String>,
+    },
     /// Another page of tracks for an open playlist finished loading.
     PlaylistMoreLoaded {
         request: u64,
@@ -1490,15 +1495,42 @@ impl Backend {
         id: String,
         library_only: bool,
     ) {
-        let events = self.events.clone();
-        let window = self.window.clone();
-        let answer = move |id, result| {
-            let _ = events.send(Event::DetailLoaded {
+        self.fetch_detail_as(auth_attempt, kind, id, library_only, move |id, result| {
+            Event::DetailLoaded {
                 request,
                 kind,
                 id,
                 result,
-            });
+            }
+        });
+    }
+
+    /// Like [`Self::load_detail`], for a card's menu instead of a page.
+    pub fn load_collection(
+        &self,
+        request: u64,
+        auth_attempt: Option<u64>,
+        kind: DetailKind,
+        id: String,
+        library_only: bool,
+    ) {
+        self.fetch_detail_as(auth_attempt, kind, id, library_only, move |_, result| {
+            Event::CollectionLoaded { request, result }
+        });
+    }
+
+    fn fetch_detail_as(
+        &self,
+        auth_attempt: Option<u64>,
+        kind: DetailKind,
+        id: String,
+        library_only: bool,
+        event: impl FnOnce(String, Result<Detail, String>) -> Event + Send + 'static,
+    ) {
+        let events = self.events.clone();
+        let window = self.window.clone();
+        let answer = move |id, result| {
+            let _ = events.send(event(id, result));
             window.request_repaint();
         };
         if let Some(Err(why)) = self.client.get() {

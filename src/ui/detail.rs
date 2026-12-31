@@ -11,7 +11,7 @@ use std::collections::{HashSet, VecDeque};
 use eframe::egui::{self, Align, CornerRadius, CursorIcon, Label, Layout, RichText, Stroke};
 
 use super::artwork::{self, ArtStyle, ArtworkCache};
-use super::{Action, Page};
+use super::{Action, Page, QueuePlace};
 use crate::backend::{
     AlbumDetail, AlbumRef, ArtistDetail, ArtistRef, Detail, DetailKind, PlayTrack, PlaylistDetail,
     Row, TrackRow,
@@ -1301,15 +1301,41 @@ pub fn track_context_menu(
     play_now
 }
 
-/// The menu of an album or playlist card: `Go to artist` when its page is
-/// known, and `Copy link`.
-pub fn collection_context_menu(response: &egui::Response, row: &Row, actions: &mut Vec<Action>) {
-    context_menu(response, |ui, _| {
+/// The menu of an album or playlist card: `Play now`, `Play next`,
+/// `Add to queue`, `Go to artist` when its page is known, and `Copy link`.
+/// `page` is what the card opens.
+pub fn collection_context_menu(
+    response: &egui::Response,
+    row: &Row,
+    page: &Page,
+    actions: &mut Vec<Action>,
+) {
+    context_menu(response, |ui, opened| {
+        for (label, place) in [
+            ("Play now", QueuePlace::Now),
+            ("Play next", QueuePlace::Next),
+            ("Add to queue", QueuePlace::Last),
+        ] {
+            let item = ui.button(label);
+            if opened.just_from_keys && place == QueuePlace::Now {
+                item.request_focus();
+            }
+            if super::clicked(&item) {
+                actions.push(Action::QueueCollection {
+                    page: page.clone(),
+                    place,
+                });
+                ui.close();
+            }
+        }
         let artist = row
             .artists
             .iter()
             .find_map(|a| Some((a.id.as_ref()?, &a.name)));
         let link = crate::player::collection_url(&row.id);
+        if artist.is_some() || link.is_some() {
+            ui.separator();
+        }
         if let Some((id, name)) = artist
             && super::clicked(&ui.button("Go to artist"))
         {
@@ -1324,6 +1350,28 @@ pub fn collection_context_menu(response: &egui::Response, row: &Row, actions: &m
             ui.close();
         }
     });
+}
+
+/// The songs of a loaded album or playlist, as its page's Play button
+/// queues them.
+pub fn collection_songs(detail: &Detail) -> Vec<PlayTrack> {
+    let (tracks, artists, album, artwork) = match detail {
+        Detail::Album(album) => {
+            let album_ref = AlbumRef {
+                id: (!album.id.is_empty()).then(|| album.id.clone()),
+                name: album.title.clone(),
+            };
+            let artists = album.artists.as_slice();
+            (&album.tracks, artists, Some(album_ref), &album.artwork)
+        }
+        Detail::Playlist(list) => (&list.tracks, [].as_slice(), None, &list.artwork),
+        Detail::Artist(_) => return Vec::new(),
+    };
+    tracks
+        .iter()
+        .filter(|track| !track.id.is_empty())
+        .map(|track| PlayTrack::from_track_row(track, artists, album.as_ref(), artwork.as_deref()))
+        .collect()
 }
 
 /// How a [`context_menu`] was opened, for its items.

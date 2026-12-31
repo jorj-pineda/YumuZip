@@ -167,6 +167,17 @@ impl Page {
     }
 }
 
+/// Where songs go in the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueuePlace {
+    /// In place of the queue, playing at once.
+    Now,
+    /// Right after the playing song.
+    Next,
+    /// At the end.
+    Last,
+}
+
 /// Something the user asked for while a view was drawn.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
@@ -277,6 +288,9 @@ pub enum Action {
     PlayNext(PlayTrack),
     /// Append a track to the end of the playback queue.
     AddToQueue(PlayTrack),
+    /// Fetch the songs of the album or playlist this page shows, and play or
+    /// queue them.
+    QueueCollection { page: Page, place: QueuePlace },
     /// Remove the non-current queue entry with stable ID `u64`.
     RemoveFromQueue(u64),
     /// Move an up-next song in front of the one with `before`'s uid, or to
