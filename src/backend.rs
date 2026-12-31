@@ -1615,18 +1615,29 @@ impl Backend {
         id: String,
         next: PlaylistContinuation,
     ) {
-        let events = self.events.clone();
-        let window = self.window.clone();
-        let answer = move |id, result| {
-            let _ = events.send(Event::PlaylistMoreLoaded {
+        self.fetch_page_as(auth_attempt, next, move |result| {
+            Event::PlaylistMoreLoaded {
                 request,
                 id,
                 result,
-            });
+            }
+        });
+    }
+
+    fn fetch_page_as(
+        &self,
+        auth_attempt: Option<u64>,
+        next: PlaylistContinuation,
+        event: impl FnOnce(Result<PlaylistPage, String>) -> Event + Send + 'static,
+    ) {
+        let events = self.events.clone();
+        let window = self.window.clone();
+        let answer = move |result| {
+            let _ = events.send(event(result));
             window.request_repaint();
         };
         if let Some(Err(why)) = self.client.get() {
-            return answer(id, Err(why.clone()));
+            return answer(Err(why.clone()));
         }
         let tv_attempt = match &next {
             PlaylistContinuation::TvBrowse { .. } => {
@@ -1635,7 +1646,7 @@ impl Backend {
                     gate.active == attempt && gate.session.is_some()
                 });
                 let Some(attempt) = bound else {
-                    return answer(id, Err(tv_detail_error(TvAuthedError::StaleAttempt)));
+                    return answer(Err(tv_detail_error(TvAuthedError::StaleAttempt)));
                 };
                 Some(attempt)
             }
@@ -1650,10 +1661,9 @@ impl Backend {
                 PlaylistContinuation::TvBrowse { token } => {
                     let attempt = tv_attempt.expect("bound above for TvBrowse");
                     let Ok(http_client) = http.get_or_init(build_artwork_http_client) else {
-                        return answer(
-                            id,
-                            Err("Could not load more songs right now. Try again.".to_string()),
-                        );
+                        return answer(Err(
+                            "Could not load more songs right now. Try again.".to_string()
+                        ));
                     };
                     let http_client = http_client.clone();
                     let body = tv_continuation_body(&token);
@@ -1671,7 +1681,7 @@ impl Backend {
                             .ok_or_else(|| tv_detail_error(TvAuthedError::Unexpected)),
                         Err(err) => Err(tv_detail_error(err)),
                     };
-                    answer(id, result);
+                    answer(result);
                 }
                 PlaylistContinuation::RustyPipe {
                     ctoken,
@@ -1680,7 +1690,7 @@ impl Backend {
                 } => {
                     let client = match client.get_or_init(make_search_client) {
                         Ok(client) => client.clone(),
-                        Err(why) => return answer(id, Err(why.clone())),
+                        Err(why) => return answer(Err(why.clone())),
                     };
                     let fetched = tokio::spawn(async move {
                         fetch_playlist_more(&client, ctoken, endpoint, visitor_data).await
@@ -1691,7 +1701,7 @@ impl Backend {
                         Ok(Err(e)) => Err(detail_failure(DetailKind::Playlist, &e)),
                         Err(_) => Err(detail_no_connection(DetailKind::Playlist)),
                     };
-                    answer(id, result);
+                    answer(result);
                 }
             }
         });
