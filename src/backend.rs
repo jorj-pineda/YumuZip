@@ -3273,6 +3273,13 @@ pub(crate) fn song_count_label(n: u64) -> String {
     }
 }
 
+fn subscriber_count_label(n: u64) -> String {
+    match n {
+        1 => "1 subscriber".to_string(),
+        n => format!("{} subscribers", count(n)),
+    }
+}
+
 const TV_GUIDE_URL: &str = "https://www.youtube.com/youtubei/v1/guide?prettyPrint=false";
 const TV_BROWSE_URL: &str = "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false";
 const TV_NEXT_URL: &str = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false";
@@ -4797,9 +4804,7 @@ fn playlist_detail(p: MusicPlaylist) -> PlaylistDetail {
 }
 
 fn artist_detail(a: MusicArtist) -> ArtistDetail {
-    let subscribers = a
-        .subscriber_count
-        .map(|n| format!("{} subscribers", count(n)));
+    let subscribers = a.subscriber_count.map(subscriber_count_label);
     let description = a.description.and_then(|d| {
         let trimmed = d.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_string())
@@ -5166,9 +5171,7 @@ fn album(a: AlbumItem) -> Row {
 }
 
 fn artist(a: ArtistItem) -> Row {
-    let subscribers = a
-        .subscriber_count
-        .map(|n| format!("{} subscribers", count(n)));
+    let subscribers = a.subscriber_count.map(subscriber_count_label);
     let artwork = pick_artwork(&a.avatar, ARTWORK_ROW_TARGET_PX);
     Row {
         subtitle: dotted([Some("Artist"), subscribers.as_deref()]),
@@ -5618,6 +5621,27 @@ mod tests {
         assert_eq!(count(12_345), "12K");
         assert_eq!(count(3_450_000), "3.4M");
         assert_eq!(count(2_000_000_000), "2B");
+    }
+
+    #[test]
+    fn an_artist_with_one_subscriber_reads_as_one() {
+        let subtitles = |subscribers: u64| {
+            let row: ArtistItem = serde_json::from_value(serde_json::json!({
+                "id": "UC1", "name": "New Band", "avatar": [],
+                "subscriber_count": subscribers,
+            }))
+            .unwrap();
+            let page: MusicArtist = serde_json::from_value(serde_json::json!({
+                "id": "UC1", "name": "New Band", "header_image": [],
+                "subscriber_count": subscribers,
+                "tracks": [], "albums": [], "playlists": [], "similar_artists": [],
+            }))
+            .unwrap();
+            [artist(row).subtitle, artist_detail(page).subtitle]
+        };
+        assert_eq!(subtitles(1), ["Artist · 1 subscriber"; 2]);
+        assert_eq!(subtitles(2), ["Artist · 2 subscribers"; 2]);
+        assert_eq!(subtitles(12_345), ["Artist · 12K subscribers"; 2]);
     }
 
     #[test]
