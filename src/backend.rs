@@ -3266,7 +3266,7 @@ fn album_kind_label(kind: AlbumType) -> &'static str {
     }
 }
 
-fn song_count_label(n: u64) -> String {
+pub(crate) fn song_count_label(n: u64) -> String {
     match n {
         1 => "1 song".to_string(),
         n => format!("{} songs", count(n)),
