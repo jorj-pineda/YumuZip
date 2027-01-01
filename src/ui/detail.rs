@@ -431,7 +431,7 @@ pub fn find_id(playlist_id: &str) -> egui::Id {
 }
 
 /// The playlist page's "find" box. What is typed is kept per playlist.
-fn find_field(ui: &mut egui::Ui, playlist_id: &str) -> String {
+fn find_field(ui: &mut egui::Ui, playlist_id: &str, palette: &Palette) -> String {
     let key = find_id(playlist_id);
     let mut find = ui.data(|data| data.get_temp::<String>(key).unwrap_or_default());
     ui.horizontal(|ui| {
@@ -443,6 +443,20 @@ fn find_field(ui: &mut egui::Ui, playlist_id: &str) -> String {
         );
         if field.changed() {
             crate::fonts::notice(&find);
+        }
+        if field.gained_focus() {
+            field.scroll_to_me_animation(None, egui::style::ScrollAnimation::none());
+        }
+        // egui draws a focused TextEdit border with `selection.stroke` (white
+        // on red), which is nearly invisible on light themes. Paint the same
+        // high-contrast focus outline used on Search and other controls.
+        if field.has_focus() {
+            ui.painter().rect_stroke(
+                field.rect,
+                CornerRadius::same(6),
+                Stroke::new(1.5, palette.text),
+                egui::StrokeKind::Inside,
+            );
         }
         if !find.is_empty() && super::clicked(&ui.button("Clear")) {
             find.clear();
@@ -528,7 +542,7 @@ fn show_playlist(
     ui.add_space(4.0);
     let mut find = String::new();
     if !playlist.tracks.is_empty() {
-        find = find_field(ui, id);
+        find = find_field(ui, id, palette);
     }
     // Every word, in any of the title or credits.
     let words: Vec<String> = find.split_whitespace().map(str::to_lowercase).collect();
@@ -1851,5 +1865,48 @@ mod tests {
             }),
             "focused omitted album link must show a visible label identifying the album"
         );
+    }
+
+    #[test]
+    fn focused_playlist_find_field_paints_a_readable_focus_border_in_both_themes() {
+        for palette in [Palette::dark(), Palette::light()] {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, &palette);
+            let playlist_id = "PL_FOCUS";
+            let key = find_id(playlist_id);
+            ctx.memory_mut(|m| m.request_focus(key));
+            let frame = || egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(640.0, 480.0),
+                )),
+                ..Default::default()
+            };
+            let mut first = ctx.run_ui(frame(), |ui| {
+                find_field(ui, playlist_id, &palette);
+            });
+            first.textures_delta.clear();
+            let mut second = ctx.run_ui(frame(), |ui| {
+                find_field(ui, playlist_id, &palette);
+            });
+            second.textures_delta.clear();
+
+            assert!(
+                ctx.memory(|m| m.has_focus(key)),
+                "playlist find field should be focused"
+            );
+            let has_focus_border = second.shapes.iter().any(|clipped| {
+                matches!(
+                    &clipped.shape,
+                    egui::Shape::Rect(rect)
+                        if rect.stroke.color == palette.text && rect.stroke.width >= 1.5
+                )
+            });
+            assert!(
+                has_focus_border,
+                "focused playlist find field must paint a readable focus outline (dark={})",
+                palette.dark
+            );
+        }
     }
 }
