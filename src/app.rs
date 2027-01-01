@@ -6295,6 +6295,29 @@ mod tests {
         );
     }
 
+    // These tests send separate taps. Without a release egui treats every
+    // subsequent Enter as auto-repeat, even across unrelated frames.
+    fn release_enter_after_tap(mut events: Vec<egui::Event>) -> Vec<egui::Event> {
+        if let Some(modifiers) = events.iter().find_map(|event| match event {
+            egui::Event::Key {
+                key: egui::Key::Enter,
+                pressed: true,
+                modifiers,
+                ..
+            } => Some(*modifiers),
+            _ => None,
+        }) {
+            events.push(egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers,
+            });
+        }
+        events
+    }
+
     #[test]
     fn keyboard_shortcuts_navigate_focus_search_and_respect_text_editing() {
         let ctx = egui::Context::default();
@@ -6320,7 +6343,7 @@ mod tests {
                     egui::vec2(900.0, 600.0),
                 )),
                 time: Some(now.get()),
-                events,
+                events: release_enter_after_tap(events),
                 ..Default::default()
             }
         };
@@ -9568,8 +9591,6 @@ mod tests {
             modifiers,
         };
 
-        // Focusing the Mute button and holding Space must toggle mute only
-        // once (auto-repeated Space must not spam-activate focused buttons).
         let bar_out = run(&mut app, vec![]);
         let mute_id = bar_out
             .platform_output
@@ -9593,46 +9614,30 @@ mod tests {
             )],
         );
         assert!(!app.playback.muted);
-        // Frame 1: initial Space press toggles mute on.
-        run(
-            &mut app,
-            vec![
-                key(egui::Modifiers::NONE, egui::Key::Space),
-                egui::Event::Text(" ".into()),
-            ],
-        );
-        assert!(app.playback.muted);
-        // Frame 2: held Space auto-repeat in a separate frame must not bounce
-        // Mute back to unmuted.
-        run(
-            &mut app,
-            vec![
-                egui::Event::Key {
-                    key: egui::Key::Space,
+        for activation in [egui::Key::Space, egui::Key::Enter] {
+            let events = |pressed, repeat| {
+                let mut events = vec![egui::Event::Key {
+                    key: activation,
                     physical_key: None,
-                    pressed: true,
-                    repeat: true,
+                    pressed,
+                    repeat,
                     modifiers: egui::Modifiers::NONE,
-                },
-                egui::Event::Text(" ".into()),
-            ],
-        );
-        assert!(
-            app.playback.muted,
-            "holding Space on focused Mute button must toggle once, not bounce back"
-        );
-        run(
-            &mut app,
-            vec![egui::Event::Key {
-                key: egui::Key::Space,
-                physical_key: None,
-                pressed: false,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        // Unmute and clear widget focus so the unfocused Space test below runs cleanly.
-        app.apply(Action::ToggleMute);
+                }];
+                if pressed && activation == egui::Key::Space {
+                    events.push(egui::Event::Text(" ".into()));
+                }
+                events
+            };
+            run(&mut app, events(true, false));
+            assert!(app.playback.muted, "{activation:?} should mute");
+            run(&mut app, events(true, true));
+            assert!(
+                app.playback.muted,
+                "holding {activation:?} must keep Mute on"
+            );
+            run(&mut app, events(false, false));
+            app.apply(Action::ToggleMute);
+        }
         ctx.memory_mut(|m| {
             if let Some(id) = m.focused() {
                 m.surrender_focus(id);
@@ -12368,7 +12373,7 @@ mod tests {
                     egui::Pos2::ZERO,
                     egui::vec2(900.0, 600.0),
                 )),
-                events,
+                events: release_enter_after_tap(events),
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));

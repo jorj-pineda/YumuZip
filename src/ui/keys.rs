@@ -411,14 +411,15 @@ fn process_events_tagged(
                 modifiers,
                 ..
             } => {
-                // Outside text editing, holding Space must not spam-activate
-                // a focused button (Play/Pause, Mute, etc.) or re-toggle.
+                // Holding an activation key must not toggle a focused button twice.
                 if *repeat
                     && !editing_text
-                    && *key == Key::Space
+                    && matches!(key, Key::Space | Key::Enter)
                     && matches_exact(*modifiers, Modifiers::NONE)
                 {
-                    drop_text.push(&[" "]);
+                    if *key == Key::Space {
+                        drop_text.push(&[" "]);
+                    }
                     continue;
                 }
                 // Mirrored post-click events are held for the draw pass first
