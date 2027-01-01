@@ -224,6 +224,8 @@ pub enum Action {
     Suggest(String),
     /// Open a tab of search results.
     SearchKind(Kind),
+    /// Search the open tab again after it failed.
+    RetrySearch,
     /// Retry validating a saved Google sign-in after a transient failure.
     RetryAuthCheck,
     /// Re-check YouTube Music Premium entitlement for the signed-in account.
