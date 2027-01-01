@@ -5264,13 +5264,20 @@ fn detail_no_connection(kind: DetailKind) -> String {
 
 /// A failed album, artist, or playlist fetch, in a plain sentence.
 fn detail_failure(kind: DetailKind, e: &rustypipe::error::Error) -> String {
+    use rustypipe::error::{Error, ExtractionError};
+    let page = kind.label().to_lowercase();
     match e {
-        rustypipe::error::Error::Http(_) => detail_no_connection(kind),
-        e => format!("Could not load {}. ({e})", kind.label().to_lowercase()),
+        Error::Http(_) => detail_no_connection(kind),
+        Error::HttpStatus(code, _) => format!(
+            "YouTube Music returned an error while loading this {page} (HTTP {code}). Try again."
+        ),
+        Error::Extraction(ExtractionError::NotFound { .. }) => {
+            format!("YouTube Music could not find this {page}.")
+        }
+        _ => format!("Could not load this {page} right now. Try again."),
     }
 }
 
-/// A failed search, in a plain sentence.
 /// Aborts its task when dropped, as when the task awaiting it is aborted.
 struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
 
@@ -5285,11 +5292,15 @@ const SUGGEST_PAUSE: Duration = Duration::from_millis(200);
 /// The most suggestions shown under the search field.
 const MAX_SUGGESTIONS: usize = 7;
 
+/// A failed search, in a plain sentence.
 pub fn search_failure(e: &rustypipe::error::Error) -> String {
     match e {
         // The HTTP client's own text names URLs and sockets; say what it means.
         rustypipe::error::Error::Http(_) => NO_CONNECTION.to_string(),
-        e => format!("Could not search YouTube Music. ({e})"),
+        rustypipe::error::Error::HttpStatus(code, _) => {
+            format!("YouTube Music returned an error while searching (HTTP {code}). Try again.")
+        }
+        _ => "Could not search YouTube Music right now. Try again.".to_string(),
     }
 }
 
@@ -5561,7 +5572,35 @@ mod tests {
         let e = rustypipe::error::Error::Other("something else".into());
         assert_eq!(
             search_failure(&e),
-            "Could not search YouTube Music. (error: something else)"
+            "Could not search YouTube Music right now. Try again."
+        );
+        let e = rustypipe::error::Error::HttpStatus(503, "".into());
+        assert_eq!(
+            search_failure(&e),
+            "YouTube Music returned an error while searching (HTTP 503). Try again."
+        );
+    }
+
+    #[test]
+    fn a_page_that_does_not_load_says_why_plainly() {
+        use rustypipe::error::{Error, ExtractionError};
+        let status = Error::HttpStatus(503, "".into());
+        assert_eq!(
+            detail_failure(DetailKind::Album, &status),
+            "YouTube Music returned an error while loading this album (HTTP 503). Try again."
+        );
+        let gone = Error::Extraction(ExtractionError::NotFound {
+            id: "MPREb_123".into(),
+            msg: "404".into(),
+        });
+        assert_eq!(
+            detail_failure(DetailKind::Playlist, &gone),
+            "YouTube Music could not find this playlist."
+        );
+        let parse = Error::Extraction(ExtractionError::InvalidData("no header".into()));
+        assert_eq!(
+            detail_failure(DetailKind::Artist, &parse),
+            "Could not load this artist right now. Try again."
         );
     }
 
