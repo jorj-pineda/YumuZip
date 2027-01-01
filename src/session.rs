@@ -61,7 +61,8 @@ impl Session {
         };
         let mut position_secs = root
             .remove("position_secs")
-            .and_then(|value| serde_json::from_value::<u64>(value).ok())
+            .and_then(|value| serde_json::from_value::<u32>(value).ok())
+            .map(u64::from)
             .unwrap_or(0);
 
         let mut queue = Vec::new();
@@ -164,6 +165,7 @@ mod tests {
         for bad_pos in [
             serde_json::Value::Null,
             serde_json::json!(-5),
+            serde_json::json!(u64::MAX),
             serde_json::json!("42"),
         ] {
             let file = serde_json::json!({
