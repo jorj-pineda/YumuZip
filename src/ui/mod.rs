@@ -285,6 +285,8 @@ pub enum Action {
     /// Add the song in the Save to playlist dialog to a playlist, or remove
     /// it. Carries what the user asked for, not a flip.
     SetInPlaylist { playlist_id: String, add: bool },
+    /// Ask for the dialog's playlists again after that failed.
+    RetrySaveToPlaylist,
     /// Close the Save to playlist dialog.
     CloseSaveToPlaylist,
     /// Jump directly to the queue entry with stable ID `u64`.

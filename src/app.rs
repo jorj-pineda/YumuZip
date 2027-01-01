@@ -1917,6 +1917,19 @@ impl App {
                     );
                 }
             }
+            Action::RetrySaveToPlaylist => {
+                if let Some(save) = &mut self.save_to
+                    && matches!(save.choices, ui::save_to::Choices::Failed(_))
+                {
+                    self.save_request += 1;
+                    save.retry(self.save_request);
+                    self.backend.load_playlist_choices(
+                        save.attempt,
+                        save.track.id.clone(),
+                        save.request,
+                    );
+                }
+            }
             Action::CloseSaveToPlaylist => {
                 if let Some(save) = self.save_to.take() {
                     let next = (!self.failed_save.is_empty() && self.auth.is_signed_in())
@@ -13496,6 +13509,112 @@ mod tests {
         let ids: Vec<_> = page.tracks.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["new", "kept"]);
         assert_eq!(page.tracks[0].title, "Song new");
+    }
+
+    #[test]
+    fn a_playlist_list_that_failed_can_be_retried_in_the_dialog() {
+        use crate::ui::save_to::Choices;
+        let mut app = App::new(Backend::offline("offline"));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx, &app.palette);
+        app.auth.status = AuthStatus::SignedIn {
+            premium: PremiumStatus::Premium,
+            sign_out_error: None,
+        };
+        let focus = Some(egui::Id::new("the song's row"));
+        app.apply(Action::OpenSaveToPlaylist {
+            track: crate::backend::PlayTrack::from_song_row(&song("v1")),
+            return_focus: focus,
+        });
+        while app.backend.poll().is_some() {}
+        let answer = |request, result| Event::PlaylistChoicesLoaded {
+            video_id: "v1".into(),
+            request,
+            result,
+        };
+        let listed = || {
+            Ok(vec![crate::backend::PlaylistChoice {
+                id: "PL1".into(),
+                title: "Mine".into(),
+                contains: false,
+            }])
+        };
+        let first = app.save_request;
+        app.handle(answer(first, Err("timed out".into())));
+        // An add sent before the list failed lands meanwhile.
+        app.save_to.as_mut().unwrap().confirm("PL1", true);
+
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+            output.platform_output
+        };
+        // A modal is measured on its first frame and shown on the next.
+        draw(&mut app, vec![]);
+        let output = draw(&mut app, vec![]);
+        let tree = output.accesskit_update.expect("accesskit is on");
+        let (retry, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Retry"))
+            .expect("the dialog offers Retry");
+        let focus_retry = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *retry,
+            data: None,
+        });
+        draw(&mut app, vec![focus_retry]);
+        // Enter is pressed on it, and held down from here on.
+        let enter = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut app, vec![enter(true)]);
+
+        let save = app.save_to.as_ref().expect("the dialog is open");
+        assert!(matches!(save.choices, Choices::Loading));
+        assert_eq!(save.return_focus, focus);
+        let second = app.save_request;
+        assert_ne!(second, first);
+        assert!(
+            matches!(
+                app.backend.poll(),
+                Some(Event::PlaylistChoicesLoaded { request, .. }) if request == second
+            ),
+            "the list is asked for again"
+        );
+        // The held key closes nothing while the list loads.
+        for _ in 0..3 {
+            draw(&mut app, vec![enter(true)]);
+        }
+        assert!(app.save_to.is_some(), "the dialog stays open");
+        // Only the new answer counts.
+        app.handle(answer(first, Err("timed out".into())));
+        app.handle(answer(second, listed()));
+        let save = app.save_to.as_ref().expect("the dialog is open");
+        assert_eq!(save.listed("PL1"), Some(true), "the add is kept");
+        // Nor does it pick a playlist, until it is let go and pressed again.
+        for _ in 0..3 {
+            draw(&mut app, vec![enter(true)]);
+        }
+        assert!(app.save_edits.shown("v1", "PL1", true), "still in it");
+        draw(&mut app, vec![enter(false)]);
+        draw(&mut app, vec![enter(true)]);
+        assert!(!app.save_edits.shown("v1", "PL1", true), "now removed");
     }
 
     #[test]

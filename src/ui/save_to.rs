@@ -56,6 +56,13 @@ impl SaveTo {
         }
     }
 
+    /// The list is asked for again, as `request`.
+    pub fn retry(&mut self, request: u64) {
+        self.request = request;
+        self.choices = Choices::Loading;
+        self.focus_first = true;
+    }
+
     pub fn loaded(&mut self, request: u64, result: Result<Vec<PlaylistChoice>, String>) {
         if request != self.request || !matches!(self.choices, Choices::Loading) {
             return;
@@ -264,24 +271,31 @@ pub fn show(
         );
         ui.add_space(8.0);
         let mut focus_done = false;
+        // The key that opened the dialog or pressed Retry may still be held,
+        // and its repeats would press whatever takes the focus.
+        let released = ui.input(|i| !i.key_down(egui::Key::Enter) && !i.key_down(egui::Key::Space));
         match &save.choices {
             Choices::Loading => {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("Loading your playlists…");
                 });
-                focus_done = save.focus_first;
+                focus_done = released && save.focus_first;
             }
             Choices::Failed(why) => {
                 ui.label(RichText::new(why).color(palette.danger));
-                focus_done = std::mem::take(&mut save.focus_first);
+                ui.add_space(4.0);
+                if super::clicked(&ui.button("Retry")) {
+                    actions.push(Action::RetrySaveToPlaylist);
+                }
+                focus_done = released && std::mem::take(&mut save.focus_first);
             }
             Choices::Loaded(choices) if choices.is_empty() => {
                 ui.label("You have no playlists to save to yet.");
-                focus_done = std::mem::take(&mut save.focus_first);
+                focus_done = released && std::mem::take(&mut save.focus_first);
             }
             Choices::Loaded(choices) => {
-                let focus_first = std::mem::take(&mut save.focus_first);
+                let focus_first = released && std::mem::take(&mut save.focus_first);
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
                     .auto_shrink([false, true])
