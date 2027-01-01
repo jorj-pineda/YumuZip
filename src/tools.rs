@@ -402,9 +402,23 @@ pub(crate) async fn get(client: &reqwest::Client, url: &str) -> Result<reqwest::
         .await
         .map_err(|_| "Could not reach GitHub. Check your connection.".to_string())?;
     if !response.status().is_success() {
-        return Err(format!("GitHub answered {} for {url}", response.status()));
+        return Err(refusal(response.status(), url));
     }
     Ok(response)
+}
+
+/// Why GitHub did not send `url`, in a plain sentence. Only its API answers
+/// 403 for a rate limit; for a file, a firewall may be what refused it.
+fn refusal(status: reqwest::StatusCode, url: &str) -> String {
+    use reqwest::StatusCode;
+    let api = url.starts_with("https://api.github.com/");
+    if status == StatusCode::TOO_MANY_REQUESTS || (api && status == StatusCode::FORBIDDEN) {
+        return "GitHub rate limit reached. Try again later.".to_string();
+    }
+    format!(
+        "GitHub returned an error (HTTP {}). Try again later.",
+        status.as_u16()
+    )
 }
 
 /// Streams `url` to `path`, hashing as it goes, and fails unless the bytes
@@ -643,6 +657,38 @@ pub(crate) fn unpack(reader: impl Read + std::io::Seek, into: &Path) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_refused_download_says_why_plainly() {
+        use std::io::{BufRead, BufReader};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/yt-dlp.zip", server.local_addr().unwrap());
+        let answer = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let request = BufReader::new(stream.try_clone().unwrap());
+            request
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .for_each(drop);
+            stream
+                .write_all(b"HTTP/1.1 503 Service Unavailable\r\ncontent-length: 0\r\n\r\n")
+                .unwrap();
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let why = get(&client, &url).await.unwrap_err();
+        answer.join().unwrap();
+        assert_eq!(why, "GitHub returned an error (HTTP 503). Try again later.");
+
+        let limited = "GitHub rate limit reached. Try again later.";
+        let status = |code| reqwest::StatusCode::from_u16(code).unwrap();
+        assert_eq!(refusal(status(403), YT_DLP.latest), limited);
+        assert_eq!(refusal(status(429), YT_DLP.download), limited);
+        assert_eq!(
+            refusal(status(403), YT_DLP.download),
+            "GitHub returned an error (HTTP 403). Try again later."
+        );
+    }
 
     #[test]
     fn checksums_are_found_by_file_name() {
