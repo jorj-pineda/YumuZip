@@ -1872,7 +1872,9 @@ impl App {
                 self.backend.save_settings(self.current_settings());
             }
             Action::ToggleLyrics => {
-                self.lyrics.open = !self.lyrics.open;
+                // From the Mini player it always opens: the panel was hidden,
+                // so closing it would look like nothing happened.
+                self.lyrics.open = leaving_mini || !self.lyrics.open;
                 if self.lyrics.open {
                     self.queue_open = false;
                 }
@@ -9776,10 +9778,17 @@ mod tests {
         assert!(app.lyrics.open && !app.queue_open);
         app.apply(Action::ToggleQueue);
         assert!(app.queue_open && !app.lyrics.open);
-        // From the Mini player the shortcut shows the queue, never hides it.
+        // From the Mini player the shortcut shows the queue or lyrics, never hides them.
         app.apply(Action::ToggleMiniPlayer);
         app.apply(Action::ToggleQueue);
         assert!(!app.mini && app.queue_open);
+        app.apply(Action::ToggleLyrics);
+        assert!(app.lyrics.open && !app.queue_open);
+        app.apply(Action::ToggleMiniPlayer);
+        app.apply(Action::ToggleLyrics);
+        assert!(!app.mini && app.lyrics.open && !app.queue_open);
+        app.apply(Action::ToggleQueue);
+        assert!(app.queue_open && !app.lyrics.open);
 
         // Press/release on a Remove button keeps its stable UID-derived widget
         // identity even when a queue edit shifts the row's position between
