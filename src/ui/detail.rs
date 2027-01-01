@@ -227,7 +227,8 @@ pub fn show_history(
                 emit_play_tracks(&rows, 0, &[], None, None, None, actions);
             }
             if confirming {
-                ui.label(format!("Clear {} songs from History?", rows.len()));
+                let songs = crate::backend::song_count_label(rows.len() as u64);
+                ui.label(format!("Clear {songs} from History?"));
                 if super::clicked(&ui.button("Clear")) {
                     actions.push(Action::ClearHistory);
                     confirming = false;
@@ -1638,6 +1639,59 @@ fn draw_track_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_history_counts_one_song_as_one() {
+        let question = |songs: usize| {
+            let tracks: Vec<PlayTrack> = (0..songs)
+                .map(|n| PlayTrack {
+                    id: format!("v{n}"),
+                    title: format!("Song {n}"),
+                    subtitle: String::new(),
+                    artists: vec![],
+                    album: None,
+                    duration_secs: None,
+                    artwork: None,
+                })
+                .collect();
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let draw = |events| {
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let artwork = ArtworkCache::default();
+                    let palette = crate::theme::ThemeMode::Dark.palette();
+                    show_history(ui, &tracks, None, &artwork, &palette, &mut Vec::new());
+                });
+                output.textures_delta.clear();
+                let tree = output.platform_output.accesskit_update;
+                tree.expect("accesskit is on").nodes
+            };
+            let nodes = draw(vec![]);
+            let (clear, _) = nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some("Clear history"))
+                .expect("the button is shown");
+            let click = egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_tree: egui::accesskit::TreeId::ROOT,
+                target_node: *clear,
+                data: None,
+            };
+            draw(vec![egui::Event::AccessKitActionRequest(click)]);
+            draw(vec![])
+                .iter()
+                .filter_map(|(_, node)| node.value().or(node.label()))
+                .find(|text| text.ends_with("from History?"))
+                .expect("it asks first")
+                .to_string()
+        };
+        assert_eq!(question(1), "Clear 1 song from History?");
+        assert_eq!(question(2), "Clear 2 songs from History?");
+    }
 
     #[test]
     fn the_wikipedia_credit_is_split_from_the_description() {
