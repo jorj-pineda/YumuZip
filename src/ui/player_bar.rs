@@ -100,6 +100,7 @@ pub struct PlaybackState {
     pub position: Duration,
     pub volume: f32,
     pub muted: bool,
+    /// What unmuting goes back to: the last level settled on above zero.
     pub unmuted_volume: f32,
     pub generation: u64,
     pub seek_seq: u64,

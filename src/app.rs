@@ -1836,14 +1836,14 @@ impl App {
                 let changed = (vol - self.playback.volume).abs() >= 1e-4;
                 if changed {
                     self.playback.volume = vol;
-                    if vol > 0.0 {
-                        self.playback.muted = false;
-                        self.playback.unmuted_volume = vol;
-                    } else {
-                        self.playback.muted = true;
-                    }
+                    self.playback.muted = vol == 0.0;
                     self.player.set_volume(vol);
                     self.volume_dirty = true;
+                }
+                // Not while dragging: a drag down to zero passes every level
+                // on the way, and unmuting goes back to where it started.
+                if commit && vol > 0.0 {
+                    self.playback.unmuted_volume = vol;
                 }
                 if commit && self.volume_dirty {
                     self.volume_dirty = false;
@@ -9709,6 +9709,85 @@ mod tests {
         assert!((relaunched.playback.volume - 0.20).abs() < 1e-4);
         drop(relaunched);
         let _ = std::fs::remove_file(&settings_path);
+    }
+
+    #[test]
+    fn dragging_the_volume_to_zero_remembers_where_the_drag_started() {
+        let mut app = App::new(Backend::offline("offline"));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx, &app.palette);
+        let track = crate::backend::PlayTrack::from_song_row(&song("a"));
+        app.playback.replace_queue(vec![track], None);
+        app.playback.index = Some(0);
+        app.playback.status = PlayStatus::Paused;
+        app.apply(Action::SetVolume {
+            volume: 0.8,
+            commit: true,
+        });
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+            output.platform_output
+        };
+        draw(&mut app, vec![]);
+        let output = draw(&mut app, vec![]);
+        let tree = output.accesskit_update.expect("accesskit is on");
+        let bounds = tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::Slider)
+            .find(|(_, node)| node.max_numeric_value() == Some(100.0))
+            .and_then(|(_, node)| node.bounds())
+            .expect("the volume slider is shown");
+        let y = (bounds.y0 + bounds.y1) as f32 / 2.0;
+        let at = |share: f64| {
+            let x = bounds.x0 + (bounds.x1 - bounds.x0) * share;
+            egui::pos2(x as f32, y)
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let drag_to = |app: &mut App, shares: &[f64]| {
+            let (first, last) = (at(shares[0]), at(shares[shares.len() - 1]));
+            draw(app, vec![egui::Event::PointerMoved(first)]);
+            draw(app, vec![button(first, true)]);
+            for share in shares {
+                draw(app, vec![egui::Event::PointerMoved(at(*share))]);
+            }
+            draw(app, vec![button(last, false)]);
+            draw(app, vec![]);
+        };
+
+        // Down to silence, by way of every level between.
+        drag_to(&mut app, &[0.8, 0.5, 0.2, 0.1, 0.0]);
+        assert!(app.playback.muted);
+        assert_eq!(app.playback.volume, 0.0);
+        let saved = app.current_settings().volume;
+        assert!((saved - 0.8).abs() < 1e-4, "saved {saved}");
+        app.apply(Action::ToggleMute);
+        let restored = app.playback.volume;
+        assert!((restored - 0.8).abs() < 1e-4, "restored {restored}");
+
+        // A drag that ends above zero is the new level to come back to.
+        drag_to(&mut app, &[0.8, 0.5, 0.4]);
+        let chosen = app.playback.volume;
+        assert!((0.3..0.5).contains(&chosen), "chose {chosen}");
+        drag_to(&mut app, &[0.4, 0.2, 0.0]);
+        app.apply(Action::ToggleMute);
+        assert_eq!(app.playback.volume, chosen);
     }
 
     #[test]
