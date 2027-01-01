@@ -410,7 +410,7 @@ pub fn show(
                 Kind::Playlists => Some(DetailKind::Playlist),
             };
             egui::ScrollArea::vertical()
-                .id_salt("search_scroll")
+                .id_salt(("search_scroll", search.id, search.kind))
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     super::scrolled::moves_as_one(ui);
