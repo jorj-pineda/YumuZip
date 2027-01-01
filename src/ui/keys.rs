@@ -387,7 +387,7 @@ fn process_events_tagged(
     let mut focus_changed = false;
     // The characters plain-key shortcuts also typed, dropped so they never
     // reach a search field the same shortcut (or a later one) focuses.
-    let mut drop_text: Vec<&'static str> = Vec::new();
+    let mut drop_text: Vec<&'static [&'static str]> = Vec::new();
     let mut nav = NavShadow::new(page, back, forward);
     let mut all_actions = Vec::new();
     let mut last_focused_text_pos: Option<usize> = None;
@@ -398,9 +398,9 @@ fn process_events_tagged(
         let is_mirrored = idx >= mirrored_start;
         match &event {
             Event::Text(text)
-                if let Some(at) = drop_text
-                    .iter()
-                    .position(|typed| text.eq_ignore_ascii_case(typed)) =>
+                if let Some(at) = drop_text.iter().position(|choices| {
+                    choices.iter().any(|typed| text.eq_ignore_ascii_case(typed))
+                }) =>
             {
                 drop_text.remove(at);
             }
@@ -418,7 +418,7 @@ fn process_events_tagged(
                     && *key == Key::Space
                     && matches_exact(*modifiers, Modifiers::NONE)
                 {
-                    drop_text.push(" ");
+                    drop_text.push(&[" "]);
                     continue;
                 }
                 // Mirrored post-click events are held for the draw pass first
@@ -753,22 +753,24 @@ fn seek_by(forward: bool) -> Action {
 }
 
 /// The character a plain-key shortcut also types, if any.
-fn typed_text(key: Key, modifiers: Modifiers) -> Option<&'static str> {
+/// `Shift+=` types `+` on US layouts and `=` on layouts where `=` is shifted.
+fn typed_text(key: Key, modifiers: Modifiers) -> Option<&'static [&'static str]> {
     match key {
-        Key::Plus if plain_or_shifted(modifiers) => return Some("+"),
-        Key::Equals if plain_or_shifted(modifiers) => return Some("="),
+        Key::Plus if plain_or_shifted(modifiers) => return Some(&["+"]),
+        Key::Equals if matches_exact(modifiers, Modifiers::SHIFT) => return Some(&["=", "+"]),
+        Key::Equals if matches_exact(modifiers, Modifiers::NONE) => return Some(&["="]),
         _ => {}
     }
     if !matches_exact(modifiers, Modifiers::NONE) {
         return None;
     }
     Some(match key {
-        Key::Slash => "/",
-        Key::Space => " ",
-        Key::M => "m",
-        Key::L => "l",
-        Key::S => "s",
-        Key::R => "r",
+        Key::Slash => &["/"],
+        Key::Space => &[" "],
+        Key::M => &["m"],
+        Key::L => &["l"],
+        Key::S => &["s"],
+        Key::R => &["r"],
         _ => return None,
     })
 }
@@ -919,6 +921,8 @@ mod tests {
             Event::Text("+".into()),
             press(Key::Equals, Modifiers::SHIFT),
             Event::Text("=".into()),
+            press(Key::Equals, Modifiers::SHIFT),
+            Event::Text("+".into()),
             Event::Text("q".into()),
         ];
         let (retained, _) = process_events(events, &Page::Home, &[], &[], focus, 0);
@@ -930,5 +934,28 @@ mod tests {
             })
             .collect();
         assert_eq!(typed, ["q"]);
+
+        // Shift+= typing "+" on a US layout must not leave a stale "=" behind
+        // to swallow a real "=" typed after opening Search in the same frame.
+        let events = vec![
+            press(Key::Equals, Modifiers::SHIFT),
+            Event::Text("+".into()),
+            press(Key::Slash, Modifiers::NONE),
+            Event::Text("/".into()),
+            Event::Text("=".into()),
+        ];
+        let (retained, actions) = process_events(events, &Page::Home, &[], &[], focus, 0);
+        assert_eq!(
+            actions.pre,
+            [Action::ToggleLike, Action::Open(Page::Search)]
+        );
+        let typed: Vec<_> = retained
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(typed, ["="]);
     }
 }
