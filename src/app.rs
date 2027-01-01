@@ -721,7 +721,7 @@ impl App {
     }
 
     /// Plays or queues an album or playlist, once its songs are here.
-    fn queue_collection(&mut self, page: Page, place: QueuePlace) {
+    fn queue_collection(&mut self, page: Page, place: QueuePlace, start: usize) {
         let Some((kind, id)) = page.detail_key() else {
             return;
         };
@@ -748,6 +748,7 @@ impl App {
             request,
             title: page.title().to_string(),
             place,
+            start,
             from: (kind == DetailKind::Playlist).then(|| id.to_string()),
             songs: Vec::new(),
             loading: true,
@@ -894,7 +895,7 @@ impl App {
                         at = 0;
                         self.apply(Action::PlayQueue {
                             tracks: songs,
-                            start_index: 0,
+                            start_index: collection.start,
                             from: collection.from.clone(),
                         });
                         self.playback.collections = later;
@@ -2153,7 +2154,9 @@ impl App {
                     self.queue_tracks(vec![track], false);
                 }
             }
-            Action::QueueCollection { page, place } => self.queue_collection(page, place),
+            Action::QueueCollection { page, place, start } => {
+                self.queue_collection(page, place, start);
+            }
             Action::RemoveFromQueue(uid) => {
                 let Some(remove_idx) = self.playback.index_of_uid(uid) else {
                     return;
@@ -11342,6 +11345,7 @@ mod tests {
         app.apply(Action::QueueCollection {
             page: Page::detail(DetailKind::Album, "MPRE1".into(), "Album".into()),
             place,
+            start: 0,
         });
         app.collection_request
     }
@@ -11631,7 +11635,7 @@ mod tests {
     }
 
     #[test]
-    fn a_picked_playlist_starts_from_the_songs_its_open_page_has() {
+    fn playing_from_a_playlists_page_starts_at_once_and_takes_the_rest() {
         let mut app = app_with_queue(&["a"]);
         app.page = Page::detail(DetailKind::Playlist, "VLPL1".into(), "Long".into());
         let Event::CollectionLoaded { result, .. } = playlist_answer(0, &["p", "q"], "3") else {
@@ -11685,6 +11689,60 @@ mod tests {
         app.handle(page_answer(request, &["p"], "2"));
         assert_eq!(queue_ids(&app), "pqr");
         assert!(app.playback.collection_error.is_some());
+
+        // Double-clicking a song starts there, with the whole playlist queued
+        // around it. This one lists "p" twice and has a song that cannot play.
+        let Some(DetailLoad::Loaded(Detail::Playlist(playlist))) = &mut app.detail.current else {
+            unreachable!();
+        };
+        let mut gone = playlist.tracks[0].clone();
+        gone.id.clear();
+        playlist.tracks.insert(0, gone);
+        playlist
+            .tracks
+            .extend(playlist_page(&["p", "s"], "").tracks);
+        for shuffle in [false, true] {
+            if shuffle {
+                app.apply(Action::ToggleShuffle);
+            }
+            let tree = draw(&mut app, vec![]).unwrap();
+            let rows = tree.nodes.iter().filter(|(_, node)| {
+                // Not the player bar's title.
+                node.label() == Some("p") && node.bounds().is_some_and(|b| b.y1 < 600.0)
+            });
+            let bounds = rows.filter_map(|(_, node)| node.bounds());
+            let last = bounds.max_by(|a, b| a.y0.total_cmp(&b.y0)).unwrap();
+            let pos = egui::pos2(last.x1 as f32 - 60.0, ((last.y0 + last.y1) / 2.0) as f32);
+            // Long enough after the last click not to be a third one.
+            for _ in 0..60 {
+                draw(&mut app, vec![egui::Event::PointerMoved(pos)]);
+            }
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for pressed in [true, false, true, false] {
+                draw(&mut app, vec![button(pressed)]);
+            }
+            if !shuffle {
+                assert_eq!(queue_ids(&app), "pqps");
+                assert_eq!(app.playback.index, Some(2), "the one clicked");
+            }
+            assert_eq!(app.playback.current_id(), Some("p"));
+            let generation = app.playback.generation;
+            app.handle(page_answer(app.collection_request, &["t", "u"], ""));
+            if shuffle {
+                assert_eq!(app.playback.index, Some(0));
+                app.apply(Action::ToggleShuffle);
+                assert_eq!(queue_ids(&app), "ppqstu");
+            } else {
+                assert_eq!(queue_ids(&app), "pqpstu");
+            }
+            assert_eq!(app.playback.generation, generation, "p plays on");
+            assert_eq!(app.playback.playing_from(), Some("VLPL1"));
+        }
     }
 
     #[test]
@@ -11693,6 +11751,7 @@ mod tests {
             app.apply(Action::QueueCollection {
                 page: Page::detail(DetailKind::Playlist, "VLPL1".into(), "Long".into()),
                 place: QueuePlace::Now,
+                start: 0,
             });
             app.collection_request
         };

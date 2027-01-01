@@ -60,6 +60,8 @@ pub struct Collection {
     pub request: u64,
     pub title: String,
     pub place: QueuePlace,
+    /// The song Play now starts with, by its place in `songs`.
+    pub start: usize,
     /// The playlist's id, for [`PlaybackState::from`].
     pub from: Option<String>,
     /// Songs that are here but not in the queue yet: one picked earlier has

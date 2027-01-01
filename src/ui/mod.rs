@@ -311,8 +311,13 @@ pub enum Action {
     /// Append a track to the end of the playback queue.
     AddToQueue(PlayTrack),
     /// Fetch the songs of the album or playlist this page shows, and play or
-    /// queue them.
-    QueueCollection { page: Page, place: QueuePlace },
+    /// queue them. Play now starts with the song at `start`, counting only
+    /// those that can play.
+    QueueCollection {
+        page: Page,
+        place: QueuePlace,
+        start: usize,
+    },
     /// Remove the non-current queue entry with stable ID `u64`.
     RemoveFromQueue(u64),
     /// Move an up-next song in front of the one with `before`'s uid, or to
