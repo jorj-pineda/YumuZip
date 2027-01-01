@@ -409,8 +409,18 @@ pub fn show(
                 Kind::Artists => Some(DetailKind::Artist),
                 Kind::Playlists => Some(DetailKind::Playlist),
             };
+            // Reuse one scroll position per tab so old searches don't accumulate.
+            let salt = ("search_scroll", search.kind);
+            let id = ui.make_persistent_id(egui::IdSalt::new(salt));
+            ui.data_mut(|data| {
+                let previous = data.get_temp_mut_or(id, search.id);
+                if *previous != search.id {
+                    *previous = search.id;
+                    data.remove::<egui::scroll_area::State>(id);
+                }
+            });
             egui::ScrollArea::vertical()
-                .id_salt(("search_scroll", search.id, search.kind))
+                .id_salt(salt)
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     super::scrolled::moves_as_one(ui);

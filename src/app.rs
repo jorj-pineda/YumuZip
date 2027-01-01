@@ -8392,6 +8392,19 @@ mod tests {
             (new_y - initial_search_y).abs() < 1.0,
             "new search started at {new_y}, expected {initial_search_y}"
         );
+
+        let states = || ctx.data(|d| d.count::<egui::scroll_area::State>());
+        let before = states();
+        for n in 0..3 {
+            app.apply(Action::Search(format!("artist {n}")));
+            app.handle(searched(
+                app.search.id,
+                Kind::Albums,
+                Ok(vec![song("first")]),
+            ));
+            draw(&mut app, vec![]);
+        }
+        assert_eq!(states(), before, "scroll state grew across queries");
     }
 
     #[test]
