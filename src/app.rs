@@ -13568,19 +13568,24 @@ mod tests {
             .iter()
             .find(|(_, node)| node.label() == Some("Retry"))
             .expect("the dialog offers Retry");
-        draw(
-            &mut app,
-            vec![egui::Event::AccessKitActionRequest(
-                egui::accesskit::ActionRequest {
-                    action: egui::accesskit::Action::Click,
-                    target_tree: egui::accesskit::TreeId::ROOT,
-                    target_node: *retry,
-                    data: None,
-                },
-            )],
-        );
+        let focus_retry = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: egui::accesskit::Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: *retry,
+            data: None,
+        });
+        draw(&mut app, vec![focus_retry]);
+        // Enter is pressed on it, and held down from here on.
+        let enter = |pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        draw(&mut app, vec![enter(true)]);
 
-        let save = app.save_to.as_ref().expect("the dialog stays open");
+        let save = app.save_to.as_ref().expect("the dialog is open");
         assert!(matches!(save.choices, Choices::Loading));
         assert_eq!(save.return_focus, focus);
         let second = app.save_request;
@@ -13592,11 +13597,24 @@ mod tests {
             ),
             "the list is asked for again"
         );
+        // The held key closes nothing while the list loads.
+        for _ in 0..3 {
+            draw(&mut app, vec![enter(true)]);
+        }
+        assert!(app.save_to.is_some(), "the dialog stays open");
         // Only the new answer counts.
         app.handle(answer(first, Err("timed out".into())));
         app.handle(answer(second, listed()));
-        let save = app.save_to.as_ref().expect("the dialog stays open");
+        let save = app.save_to.as_ref().expect("the dialog is open");
         assert_eq!(save.listed("PL1"), Some(true), "the add is kept");
+        // Nor does it pick a playlist, until it is let go and pressed again.
+        for _ in 0..3 {
+            draw(&mut app, vec![enter(true)]);
+        }
+        assert!(app.save_edits.shown("v1", "PL1", true), "still in it");
+        draw(&mut app, vec![enter(false)]);
+        draw(&mut app, vec![enter(true)]);
+        assert!(!app.save_edits.shown("v1", "PL1", true), "now removed");
     }
 
     #[test]
