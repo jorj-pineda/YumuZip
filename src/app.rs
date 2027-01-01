@@ -8205,7 +8205,7 @@ mod tests {
     }
 
     #[test]
-    fn scrolling_home_does_not_scroll_search_results() {
+    fn home_and_each_search_result_list_scroll_independently() {
         use crate::backend::HomeFeed;
 
         let ctx = egui::Context::default();
@@ -8255,7 +8255,7 @@ mod tests {
             .collect();
         app.search
             .results
-            .insert(Kind::Albums, Results::Loaded(search_albums));
+            .insert(Kind::Albums, Results::Loaded(search_albums.clone()));
 
         let mut now = 0.0_f64;
         let mut draw = |app: &mut App, events: Vec<egui::Event>| {
@@ -8356,6 +8356,55 @@ mod tests {
             (reopened_search_y - initial_search_y).abs() < 1.0,
             "scrolling Home must not move Search's scroll position (was {initial_search_y}, now {reopened_search_y})"
         );
+
+        draw(
+            &mut app,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -160.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        for _ in 0..10 {
+            draw(&mut app, vec![]);
+        }
+        let scrolled_y = search_top(&draw(&mut app, vec![]));
+        assert!(
+            scrolled_y < initial_search_y - 100.0,
+            "Albums should scroll"
+        );
+        app.search
+            .results
+            .insert(Kind::Playlists, Results::Loaded(search_albums.clone()));
+        app.apply(Action::SearchKind(Kind::Playlists));
+        let playlists_y = search_top(&draw(&mut app, vec![]));
+        assert!(
+            (playlists_y - initial_search_y).abs() < 1.0,
+            "Playlists started at {playlists_y}, expected {initial_search_y}"
+        );
+        app.apply(Action::SearchKind(Kind::Albums));
+        assert!((search_top(&draw(&mut app, vec![])) - scrolled_y).abs() < 1.0);
+        app.apply(Action::Search("another artist".into()));
+        app.handle(searched(app.search.id, Kind::Albums, Ok(search_albums)));
+        let new_y = search_top(&draw(&mut app, vec![]));
+        assert!(
+            (new_y - initial_search_y).abs() < 1.0,
+            "new search started at {new_y}, expected {initial_search_y}"
+        );
+
+        let states = || ctx.data(|d| d.count::<egui::scroll_area::State>());
+        let before = states();
+        for n in 0..3 {
+            app.apply(Action::Search(format!("artist {n}")));
+            app.handle(searched(
+                app.search.id,
+                Kind::Albums,
+                Ok(vec![song("first")]),
+            ));
+            draw(&mut app, vec![]);
+        }
+        assert_eq!(states(), before, "scroll state grew across queries");
     }
 
     #[test]
