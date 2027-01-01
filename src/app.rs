@@ -343,6 +343,8 @@ pub struct App {
     save_edits: ui::save_to::PlaylistEdits,
     /// The request for the dialog's playlist list.
     save_request: u64,
+    /// The reason last given for refusing a song, while it may still show.
+    refusal: Option<&'static str>,
     /// The song row to give the keyboard focus back to after the dialog.
     focus_after_dialog: Option<egui::Id>,
     /// A song whose save failed while another song's dialog was open; its
@@ -470,6 +472,7 @@ impl App {
             save_to: None,
             save_edits: ui::save_to::PlaylistEdits::default(),
             save_request: 0,
+            refusal: None,
             focus_after_dialog: None,
             failed_save: Vec::new(),
             like_seen: None,
@@ -541,10 +544,38 @@ impl App {
     }
 
     fn require_premium(&mut self) -> bool {
-        if self.auth.has_premium() {
+        let Some((why, prompt)) = self.premium_refusal() else {
             return true;
+        };
+        self.playback.error = Some(why.to_string());
+        self.playback.needs_sign_in_prompt = prompt;
+        self.refusal = Some(why);
+        false
+    }
+
+    /// Keeps the reason a song was refused in step with the sign-in: gone
+    /// once it can play, or the new reason when that changed.
+    fn sync_refusal(&mut self) {
+        let Some(shown) = self.refusal else {
+            return;
+        };
+        if self.playback.error.as_deref() != Some(shown) {
+            // Something else is shown by now.
+            self.refusal = None;
+        } else if self.require_premium() {
+            self.refusal = None;
+            self.playback.error = None;
+            self.playback.needs_sign_in_prompt = false;
         }
-        let (msg, prompt) = match &self.auth.status {
+    }
+
+    /// Why a song cannot play with the current sign-in, if it cannot, and
+    /// whether to offer the Library to do something about it.
+    fn premium_refusal(&self) -> Option<(&'static str, bool)> {
+        if self.auth.has_premium() {
+            return None;
+        }
+        Some(match &self.auth.status {
             AuthStatus::Checking
             | AuthStatus::SignedIn {
                 premium: PremiumStatus::Checking,
@@ -565,10 +596,7 @@ impl App {
                 "Sign in with a YouTube Music Premium account to play songs.",
                 true,
             ),
-        };
-        self.playback.error = Some(msg.to_string());
-        self.playback.needs_sign_in_prompt = prompt;
-        false
+        })
     }
 
     fn sync_player_next(&self) {
@@ -3103,6 +3131,7 @@ impl App {
         // the next song's title.
         self.sync_lyrics();
         self.sync_save_to();
+        self.sync_refusal();
         self.sync_for_you();
         ui::set_can_save_to_playlists(ui.ctx(), self.auth.is_signed_in());
         if self.mini {
@@ -9054,6 +9083,66 @@ mod tests {
             result: Ok(true),
         });
         assert_eq!(app.auth.status, AuthStatus::SignedOut);
+    }
+
+    #[test]
+    fn why_a_song_was_refused_follows_the_sign_in() {
+        let mut app = App::new(Backend::offline("offline"));
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, &app.palette);
+        let draw = |app: &mut App| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+        };
+        let signed_in = |premium| AuthStatus::SignedIn {
+            premium,
+            sign_out_error: None,
+        };
+        let play = || Action::PlayQueue {
+            tracks: vec![crate::backend::PlayTrack::from_song_row(&song("a"))],
+            start_index: 0,
+            from: None,
+        };
+        let shown = |app: &App| app.playback.error.clone().unwrap_or_default();
+
+        // Picked while the account is still being checked, as at launch.
+        app.auth.status = signed_in(PremiumStatus::Checking);
+        app.apply(play());
+        draw(&mut app);
+        assert!(shown(&app).starts_with("Checking"), "{}", shown(&app));
+        app.handle(Event::PremiumChecked {
+            attempt: app.auth.attempt,
+            request: app.auth.premium_request,
+            result: Ok(true),
+        });
+        draw(&mut app);
+        assert_eq!(app.playback.error, None, "the check is over");
+
+        // It was a free account: say so, and offer the Library.
+        app.auth.status = signed_in(PremiumStatus::Checking);
+        app.apply(play());
+        app.auth.status = signed_in(PremiumStatus::Free);
+        draw(&mut app);
+        assert!(shown(&app).contains("requires"), "{}", shown(&app));
+        assert!(app.playback.needs_sign_in_prompt);
+
+        // Signing in with Premium answers the request to do so.
+        app.auth.status = AuthStatus::SignedOut;
+        app.apply(play());
+        draw(&mut app);
+        assert!(shown(&app).starts_with("Sign in"), "{}", shown(&app));
+        app.auth.status = signed_in(PremiumStatus::Premium);
+        draw(&mut app);
+        assert_eq!(app.playback.error, None);
+        assert!(!app.playback.needs_sign_in_prompt);
+
+        // An error about the song itself stays.
+        app.auth.status = AuthStatus::SignedOut;
+        app.apply(play());
+        app.playback.error = Some("Could not seek".into());
+        app.auth.status = signed_in(PremiumStatus::Premium);
+        draw(&mut app);
+        assert_eq!(shown(&app), "Could not seek");
     }
 
     #[test]
