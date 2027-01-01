@@ -56,6 +56,13 @@ impl SaveTo {
         }
     }
 
+    /// The list is asked for again, as `request`.
+    pub fn retry(&mut self, request: u64) {
+        self.request = request;
+        self.choices = Choices::Loading;
+        self.focus_first = true;
+    }
+
     pub fn loaded(&mut self, request: u64, result: Result<Vec<PlaylistChoice>, String>) {
         if request != self.request || !matches!(self.choices, Choices::Loading) {
             return;
@@ -274,6 +281,10 @@ pub fn show(
             }
             Choices::Failed(why) => {
                 ui.label(RichText::new(why).color(palette.danger));
+                ui.add_space(4.0);
+                if super::clicked(&ui.button("Retry")) {
+                    actions.push(Action::RetrySaveToPlaylist);
+                }
                 focus_done = std::mem::take(&mut save.focus_first);
             }
             Choices::Loaded(choices) if choices.is_empty() => {
