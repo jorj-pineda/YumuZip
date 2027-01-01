@@ -1517,17 +1517,14 @@ impl App {
 
     fn apply(&mut self, action: Action) {
         // Going somewhere in the app needs the full window to show it.
-        let leaving_mini = self.mini;
-        if self.mini
-            && matches!(
-                action,
-                Action::Open(_)
-                    | Action::GoBack
-                    | Action::GoForward
-                    | Action::ToggleQueue
-                    | Action::ToggleLyrics
-            )
-        {
+        let leaving_mini = self.mini
+            && match &action {
+                Action::Open(_) | Action::ToggleQueue | Action::ToggleLyrics => true,
+                Action::GoBack => !self.back.is_empty(),
+                Action::GoForward => !self.forward.is_empty(),
+                _ => false,
+            };
+        if leaving_mini {
             self.mini = false;
             self.window_mode_dirty = true;
         }
@@ -14770,5 +14767,34 @@ mod tests {
                 .is_empty()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn back_and_forward_with_empty_history_do_not_leave_the_mini_player() {
+        let mut app = App::new(Backend::offline("offline"));
+        app.apply(Action::ToggleMiniPlayer);
+        app.window_mode_dirty = false;
+
+        // With nowhere to go back or forward, stay in the Mini player.
+        app.apply(Action::GoBack);
+        assert!(app.mini && !app.window_mode_dirty);
+        app.apply(Action::GoForward);
+        assert!(app.mini && !app.window_mode_dirty);
+
+        // Once there is a page to go back to, GoBack leaves the Mini player.
+        app.apply(Action::Open(Page::Library));
+        assert!(!app.mini && app.page == Page::Library);
+        app.apply(Action::ToggleMiniPlayer);
+        app.window_mode_dirty = false;
+        app.apply(Action::GoForward);
+        assert!(app.mini && !app.window_mode_dirty);
+        app.apply(Action::GoBack);
+        assert!(!app.mini && app.window_mode_dirty && app.page == Page::Home);
+
+        // And GoForward leaves the Mini player when forward history exists.
+        app.apply(Action::ToggleMiniPlayer);
+        app.window_mode_dirty = false;
+        app.apply(Action::GoForward);
+        assert!(!app.mini && app.window_mode_dirty && app.page == Page::Library);
     }
 }
