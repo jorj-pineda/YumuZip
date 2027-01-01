@@ -920,8 +920,7 @@ impl Backend {
             // A failure clears the list, so terms for older text do not stay.
             let terms = match (&mut fetched.0).await {
                 Ok(Ok(suggestion)) => {
-                    let mut terms = suggestion.terms;
-                    terms.truncate(MAX_SUGGESTIONS);
+                    let terms = suggestion_terms(suggestion.terms);
                     for term in &terms {
                         crate::fonts::notice(term);
                     }
@@ -5295,6 +5294,20 @@ const SUGGEST_PAUSE: Duration = Duration::from_millis(200);
 /// The most suggestions shown under the search field.
 const MAX_SUGGESTIONS: usize = 7;
 
+fn suggestion_terms(terms: Vec<String>) -> Vec<String> {
+    let mut unique = Vec::new();
+    for term in terms {
+        if unique.contains(&term) {
+            continue;
+        }
+        unique.push(term);
+        if unique.len() == MAX_SUGGESTIONS {
+            break;
+        }
+    }
+    unique
+}
+
 /// A failed search, in a plain sentence.
 pub fn search_failure(e: &rustypipe::error::Error) -> String {
     match e {
@@ -5566,6 +5579,15 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn suggestions_keep_the_first_seven_distinct_terms_in_order() {
+        let terms = ["a", "c", "a", "b", "c", "d", "e", "f", "g", "h"];
+        assert_eq!(
+            suggestion_terms(terms.map(String::from).into()),
+            ["a", "c", "b", "d", "e", "f", "g"]
+        );
     }
 
     #[test]
