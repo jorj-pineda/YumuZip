@@ -1675,6 +1675,13 @@ impl App {
                     self.fetch(kind);
                 }
             }
+            Action::RetrySearch => {
+                let kind = self.search.kind;
+                if matches!(self.search.results.get(&kind), Some(Results::Failed(_))) {
+                    self.artwork.clear_failed();
+                    self.fetch(kind);
+                }
+            }
             Action::RetryAuthCheck => {
                 if matches!(self.auth.status, AuthStatus::CheckFailed(_)) {
                     self.check_auth();
@@ -4316,6 +4323,74 @@ mod tests {
         app.apply(Action::Search("bjork".into()));
         assert_eq!(app.search.results.len(), 1);
         assert_eq!(app.search.results[&Kind::Songs], Results::Loading);
+    }
+
+    #[test]
+    fn a_failed_search_can_be_retried_without_losing_the_other_tabs() {
+        let mut app = App::new(Backend::offline("offline"));
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        theme::apply(&ctx, &app.palette);
+        app.apply(Action::Open(Page::Search));
+        app.apply(Action::Search("radiohead".into()));
+        app.apply(Action::SearchKind(Kind::Albums));
+        while app.backend.poll().is_some() {}
+        app.handle(searched(1, Kind::Songs, Ok(vec![song("Reckoner")])));
+        app.handle(searched(1, Kind::Albums, Err("timed out".into())));
+        // Words typed since are not what failed.
+        app.search.typed = "bjork".into();
+
+        let draw = |app: &mut App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.draw_frame(ui));
+            output.textures_delta.clear();
+            app.apply_actions();
+            output.platform_output
+        };
+        let output = draw(&mut app, vec![]);
+        let tree = output.accesskit_update.expect("accesskit is on");
+        let (retry, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Retry"))
+            .expect("a failed search offers Retry");
+        draw(
+            &mut app,
+            vec![egui::Event::AccessKitActionRequest(
+                egui::accesskit::ActionRequest {
+                    action: egui::accesskit::Action::Click,
+                    target_tree: egui::accesskit::TreeId::ROOT,
+                    target_node: *retry,
+                    data: None,
+                },
+            )],
+        );
+
+        assert_eq!(app.search.query, "radiohead");
+        assert_eq!(app.search.results[&Kind::Albums], Results::Loading);
+        assert_eq!(
+            app.search.results[&Kind::Songs],
+            Results::Loaded(vec![song("Reckoner")])
+        );
+        assert!(
+            matches!(
+                app.backend.poll(),
+                Some(Event::Searched {
+                    search: 1,
+                    kind: Kind::Albums,
+                    ..
+                })
+            ),
+            "only the failed tab is asked for again"
+        );
+        assert!(app.backend.poll().is_none());
     }
 
     #[test]

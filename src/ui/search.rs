@@ -389,6 +389,10 @@ pub fn show(
         }
         Some(Results::Failed(why)) => {
             ui.colored_label(ui.visuals().error_fg_color, why);
+            ui.add_space(8.0);
+            if super::clicked(&ui.button("Retry")) {
+                actions.push(Action::RetrySearch);
+            }
         }
         Some(Results::Loaded(rows)) if rows.is_empty() => {
             let none = format!(
